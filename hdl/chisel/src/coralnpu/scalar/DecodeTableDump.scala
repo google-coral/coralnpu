@@ -16,6 +16,7 @@ package coralnpu
 
 import coralnpu.float.FloatInstruction
 import coralnpu.rvv.RvvInstruction
+import coralnpu.rvv.VmeInstruction
 import java.io.PrintWriter
 import java.nio.charset.StandardCharsets
 
@@ -67,7 +68,12 @@ object DecodeTableDump {
         RvvInstruction.table(p)
       else Seq()
 
-    val table = DecodeInstruction.table(p) ++ floatTable ++ rvvTable
+    val vmeTable =
+      if (p.enableVme)
+        VmeInstruction.table(p)
+      else Seq()
+
+    val table = DecodeInstruction.table(p) ++ floatTable ++ rvvTable ++ vmeTable
 
     val machineCsrs = Seq(
       CsrAddress.MSTATUS,
@@ -102,7 +108,14 @@ object DecodeTableDump {
         )
       else Seq()
 
-    val csrs = machineCsrs ++ floatCsrs ++ rvvCsrs
+    val vmeCsrs =
+      if (p.enableVme)
+        Seq(
+          CsrAddress.MTYPE
+        )
+      else Seq()
+
+    val csrs = machineCsrs ++ floatCsrs ++ rvvCsrs ++ vmeCsrs
 
     val out = new PrintWriter(outputPath, StandardCharsets.UTF_8.name())
     try {

@@ -131,6 +131,7 @@ chisel_library(
         "rvv/RvvDecode.scala",
         "rvv/RvvInstruction.scala",
         "rvv/RvvInterface.scala",
+        "rvv/VmeInstruction.scala",
     ],
     resources = [
         # FPNew
@@ -987,4 +988,26 @@ genrule(
     outs = ["alphabet_rvv_core_mini_axi.json"],
     cmd = "$(location :decode_table_dump) --config=rvv_core_mini_axi --output=$@",
     tools = [":decode_table_dump"],
+)
+
+genrule(
+    name = "alphabet_vme_core_mini_axi",
+    outs = ["alphabet_vme_core_mini_axi.json"],
+    cmd = "$(location :decode_table_dump) --config=vme_core_mini_axi --output=$@",
+    tools = [":decode_table_dump"],
+)
+
+chisel_test(
+    name = "coralnpu_vme_instruction_test",
+    size = "small",
+    srcs = [
+        "rvv/VmeInstructionTest.scala",
+    ],
+    deps = [
+        ":coralnpu_base",
+        ":coralnpu_float",
+        ":coralnpu_rvv",
+        ":coralnpu_scalar",
+        "//hdl/chisel/src/common:testing",
+    ],
 )
