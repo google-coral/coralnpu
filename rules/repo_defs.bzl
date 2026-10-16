@@ -417,24 +417,41 @@ def define_internal_check(root_file = "@coralnpu_hw//:BUILD.bazel"):
     )
 
 def _synthesis_internal_repository_impl(rctx):
-    path = rctx.path(rctx.attr.path)
-    if path.exists and len(path.readdir()) > 0:
+    env_path = rctx.os.environ.get("CORALNPU_SYNTHESIS_INTERNAL_PATH", "").strip()
+    target_path = env_path if env_path else rctx.attr.path
+    path = rctx.path(target_path)
+    required_files = [
+        path.get_child("BUILD"),
+        path.get_child("libs").get_child("gf22").get_child("BUILD"),
+        path.get_child("libs").get_child("tsmc12ffc").get_child("BUILD"),
+        path.get_child("libs").get_child("gf12lpp").get_child("BUILD"),
+    ]
+    has_valid_libs = path.exists and all([f.exists for f in required_files])
+    if has_valid_libs:
         for entry in path.readdir():
             rctx.symlink(entry, entry.basename)
-
-    # ALWAYS ensure dummy packages exist so Bazel loading phase never crashes on missing BUILD files.
-    if not path.get_child("libs").exists or not path.get_child("libs").get_child("gf12lpp").exists or not path.get_child("libs").get_child("gf12lpp").get_child("BUILD").exists:
+    elif env_path:
+        fail(
+            "CORALNPU_SYNTHESIS_INTERNAL_PATH='{}' is missing required ".format(env_path) +
+            "synthesis_internal BUILD files.",
+        )
+    else:
         rctx.file("BUILD.bazel", "exports_files(glob(['**']))\n")
         rctx.file("libs/BUILD.bazel", "exports_files(glob(['**']))\n")
-        rctx.file("libs/gf12lpp/BUILD.bazel", "exports_files(glob(['**']))\n")
-        rctx.file("libs/gf22/BUILD.bazel", "exports_files(glob(['**']))\n")
         rctx.file("libs/tsmc12ffc/BUILD.bazel", "exports_files(glob(['**']))\n")
+        rctx.file("libs/gf22/BUILD.bazel", "exports_files(glob(['**']))\n")
+        rctx.file("libs/gf12lpp/BUILD.bazel", "exports_files(glob(['**']))\n")
+
+# Override via CORALNPU_SYNTHESIS_INTERNAL_PATH to use an alternate library path.
+# See internal-only (non-public) CI documentation for mount paths and dataset updates.
+_DEFAULT_SYNTHESIS_INTERNAL_PATH = "/edacloud/nfs/cerebrahw/cerebrahw-libs-west4"
 
 synthesis_internal_repository = repository_rule(
     implementation = _synthesis_internal_repository_impl,
     local = True,
+    environ = ["CORALNPU_SYNTHESIS_INTERNAL_PATH"],
     attrs = {
-        "path": attr.string(default = "/edacloud/nfs/cerebrahw/cerebrahw-libs-west4"),
+        "path": attr.string(default = _DEFAULT_SYNTHESIS_INTERNAL_PATH),
     },
 )
 
@@ -443,7 +460,7 @@ def define_synthesis_internal():
     maybe(
         synthesis_internal_repository,
         name = "synthesis_internal",
-        path = "/edacloud/nfs/cerebrahw/cerebrahw-libs-west4",
+        path = _DEFAULT_SYNTHESIS_INTERNAL_PATH,
     )
 
 def define_sim_repos():
