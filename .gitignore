@@ -16,7 +16,9 @@ tests/uvm/rtl
 tests/uvm/sim_work
 tests/uvm/vc_hdrs.h
 # python
-__pycache__
+__pycache__/
+*.pyc
+.pytest_cache/
 # downloaded bitstreams
 fpga/bitstreams
 # toolchain builds

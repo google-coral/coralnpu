@@ -38,8 +38,8 @@ if [[ "${DEST_ARG}" = /* ]]; then
 else
   DEST_SV="$(pwd)/${DEST_ARG}"
 fi
-TARGET="//hdl/chisel/src/coralnpu:rvv_core_mini_axi_cc_library_emit_verilog"
-EMITTED_REL="bazel-bin/hdl/chisel/src/coralnpu/RvvCoreMiniAxi.sv"
+TARGET="//hdl/chisel/src/coralnpu/prod:RvvCoreMiniAxi.sv"
+EMITTED_REL="bazel-bin/hdl/chisel/src/coralnpu/prod/RvvCoreMiniAxi.sv"
 
 echo "========================================================================"
 echo " Generating SystemVerilog for RvvCoreMiniAxi via Bazel Chisel Emission"

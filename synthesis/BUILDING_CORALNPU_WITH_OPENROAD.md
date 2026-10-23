@@ -16,13 +16,13 @@ This document provides the reproduction procedure, physical implementation param
 
 ### Prerequisites
 
-* **Docker** engine with container image `openroad/orfs:latest` (pinning a tested image tag or digest is recommended for long-term reproducibility, as `run_parallel_synth.sh` invokes internal ORFS Tcl scripts directly).
+* **Docker** engine with the `openroad/orfs` container image (defaults to `openroad/orfs:latest` to pick up security and tool updates, parameterized via `ORFS_IMAGE`; each build records the resolved image digest in `work/results/.../build_metadata.txt` for reproducible reruns).
 * **Bazel** and a host C compiler (`gcc` or `clang`), **required on the host** for a clean checkout to elaborate the SystemVerilog RTL (`RvvCoreMiniAxi.sv`) from Chisel source code (`RvvCoreMiniAxi.sv` is gitignored and not checked into the repository).
 * **Recommended Host Resources**: 16+ CPU cores, 64+ GB RAM, and 20+ GB free disk space (see [Hardware Parallelism & Resource Tuning](#hardware-parallelism--resource-tuning) below to scale down on smaller workstations).
 
 ### Step 1: Emit SystemVerilog RTL on the Host
 
-Because Bazel is not installed inside `openroad/orfs:latest`, you must generate `synthesis/rvv_core_mini/asap7/RvvCoreMiniAxi.sv` from the CoralNPU repository root before launching the container:
+Because Bazel is not installed inside the OpenROAD Docker image, you must generate `synthesis/rvv_core_mini/asap7/RvvCoreMiniAxi.sv` from the CoralNPU repository root before launching the container:
 
 ```bash
 ./synthesis/rvv_core_mini/emit_rtl.sh
@@ -33,6 +33,14 @@ Because Bazel is not installed inside `openroad/orfs:latest`, you must generate 
 The physical implementation flow is fully containerized. Execute the complete synthesis and place-and-route (PnR) flow from the CoralNPU repository root:
 
 ```bash
+# Default to openroad/orfs:latest; override ORFS_IMAGE with a recorded
+# openroad/orfs@sha256:<digest> from build_metadata.txt to reproduce a prior run.
+ORFS_IMAGE="${ORFS_IMAGE:-openroad/orfs:latest}"
+docker pull "${ORFS_IMAGE}"
+ORFS_IMAGE_DIGEST="$(docker image inspect \
+  --format='{{if .RepoDigests}}{{index .RepoDigests 0}}{{else}}{{.Id}}{{end}}' \
+  "${ORFS_IMAGE}" 2>/dev/null || echo "${ORFS_IMAGE}")"
+
 # Enforce least privilege by running the container as the unprivileged host
 # user (-u) rather than root, redirecting writable state to /tmp.
 docker run --rm \
@@ -40,12 +48,15 @@ docker run --rm \
   -e HOME=/tmp \
   -e XDG_CACHE_HOME=/tmp/cache \
   -e XDG_CONFIG_HOME=/tmp/config \
+  -e ORFS_IMAGE_DIGEST="${ORFS_IMAGE_DIGEST}" \
   -v $(pwd):/work \
-  openroad/orfs:latest \
+  "${ORFS_IMAGE}" \
   /work/synthesis/rvv_core_mini/asap7/run_full_flow.sh \
     --rerun \
     --clock-period 5000
 ```
+
+**Reproducible Builds**: Every run logs `ORFS_IMAGE_DIGEST` (along with the Yosys version and clock period) to `synthesis/rvv_core_mini/asap7/work/results/asap7/RvvCoreMiniAxi/<variant>/build_metadata.txt`. To reproduce an earlier build exactly, export `ORFS_IMAGE=<recorded-digest>` before running the command above.
 
 > **Note on Subsequent Runs**: When `.odb` checkpoints already exist in `synthesis/rvv_core_mini/asap7/work/results/`, invoking `run_full_flow.sh` in a non-interactive container without a stage flag will abort with an error. Always specify `--rerun` (for a clean build), `--resume` (to continue from the latest completed checkpoint), `--from <stage>`, or pass `-it` to `docker run` for interactive stage selection.
 
@@ -54,16 +65,22 @@ docker run --rm \
 By default, `run_parallel_synth.sh` spawns `MAX_PARALLEL_JOBS=16` concurrent Yosys/ABC worker processes, and `run_full_flow.sh` defaults to `NUM_CORES=64` and `ROUTING_CORES=64`. To prevent CPU contention or out-of-memory (OOM) kills on smaller machines, override these environment variables in `docker run`:
 
 ```bash
+ORFS_IMAGE="${ORFS_IMAGE:-openroad/orfs:latest}"
+ORFS_IMAGE_DIGEST="$(docker image inspect \
+  --format='{{if .RepoDigests}}{{index .RepoDigests 0}}{{else}}{{.Id}}{{end}}' \
+  "${ORFS_IMAGE}" 2>/dev/null || echo "${ORFS_IMAGE}")"
+
 docker run --rm \
   -u $(id -u):$(id -g) \
   -e HOME=/tmp \
   -e XDG_CACHE_HOME=/tmp/cache \
   -e XDG_CONFIG_HOME=/tmp/config \
+  -e ORFS_IMAGE_DIGEST="${ORFS_IMAGE_DIGEST}" \
   -e MAX_PARALLEL_JOBS=8 \
   -e NUM_CORES=16 \
   -e ROUTING_CORES=16 \
   -v $(pwd):/work \
-  openroad/orfs:latest \
+  "${ORFS_IMAGE}" \
   /work/synthesis/rvv_core_mini/asap7/run_full_flow.sh \
     --rerun \
     --clock-period 5000
@@ -98,7 +115,7 @@ The master driver script `synthesis/rvv_core_mini/asap7/run_full_flow.sh` provid
 * `--rerun`: Forces a full clean rerun from scratch without interactive prompting.
 * `--resume`: Automatically detects the latest valid `.odb` checkpoint and resumes downstream stages.
 * `--clock-period <ps>`: Overrides target clock period in picoseconds (default: `5000` ps / 200 MHz).
-* `--synth-only`: Stops immediately after partition stitching (Stages 1–3) without invoking OpenROAD PnR.
+* `--synth-only`: Stops after partition stitching and `1_synth.odb` / STA report generation (`do-1_synth`), skipping OpenROAD PnR.
 * `--dry-run`: Prints stage commands and environment variables without execution.
 
 ---
@@ -172,6 +189,7 @@ All run outputs, logs, and reports are generated under `synthesis/rvv_core_mini/
   * `6_final.def`: Final routed DEF layout.
   * `6_final.v`: Final post-route gate-level Verilog netlist.
   * `6_final.spef`: Extracted post-route SPEF parasitics.
+  * `build_metadata.txt`: Recorded container image digest (`ORFS_IMAGE_DIGEST`), tool version, and flow parameters for reproduction.
 * **DRC & Post-Route STA Reports (`reports/asap7/RvvCoreMiniAxi/base/`)**:
   * `5_2_route_drc.rpt`: TritonRoute detailed routing DRC verification report (confirm 0 violations).
   * `6_finish.rpt`: Post-route multi-corner OpenSTA timing, skew, power, and area summary report.

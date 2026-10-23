@@ -12,12 +12,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+export DESIGN_DIR             := $(patsubst %/,%,$(dir $(abspath $(lastword $(MAKEFILE_LIST)))))
 export PLATFORM               = asap7
 export DESIGN_NAME            = RvvCoreMiniAxi
 export DESIGN_NICKNAME        = RvvCoreMiniAxi
 
-export VERILOG_FILES         ?= $(DESIGN_HOME)/RvvCoreMiniAxi.sv $(PLATFORM_DIR)/verilog/fakeram_512x128.sv $(PLATFORM_DIR)/verilog/fakeram_2048x128.sv
-export SDC_FILE              ?= $(DESIGN_HOME)/constraint.sdc
+export VERILOG_FILES         ?= $(DESIGN_DIR)/RvvCoreMiniAxi.sv $(PLATFORM_DIR)/verilog/fakeram_512x128.sv $(PLATFORM_DIR)/verilog/fakeram_2048x128.sv
+export SDC_FILE              ?= $(DESIGN_DIR)/constraint.sdc
 export CLK_PERIOD_PS         ?= 5000
 
 export ADDITIONAL_LEFS        = $(PLATFORM_DIR)/lef/fakeram_512x128.lef $(PLATFORM_DIR)/lef/fakeram_2048x128.lef
@@ -48,6 +49,10 @@ export SEC_CHECK              = 0
 export WC_LIB_FILES           = $(WC_NLDM_LIB_FILES) $(ADDITIONAL_LIBS)
 export BC_LIB_FILES           = $(BC_NLDM_LIB_FILES) $(ADDITIONAL_LIBS)
 export TC_LIB_FILES           = $(TC_NLDM_LIB_FILES) $(ADDITIONAL_LIBS)
+
+# Synthesis corner mapping (ASAP7 RVT FF baseline for 200 MHz fast flow)
+export SYNTH_LIB_FILES       ?= $(BC_LIB_FILES)
+export SYNTH_DFF_LIB_FILE   ?= $(BC_NLDM_DFF_LIB_FILE)
 
 # Standard Physical Design Configuration
 export ASAP7_USE_VT                       = RVT

@@ -15,20 +15,28 @@
 yosys -import
 
 set results_dir $::env(RESULTS_DIR)
-set top_design "RvvCoreMiniAxi"
+if { [info exists ::env(DESIGN_NAME)] } {
+  set top_design $::env(DESIGN_NAME)
+} else {
+  set top_design "RvvCoreMiniAxi"
+}
 
-# Explicit child partition manifest
-set expected_partitions [list \
-  "rvv_backend_mac_unit_0" "rvv_backend_mac_unit_1" \
-  "rvv_backend_falu_unit_0" "rvv_backend_falu_unit_1" \
-  "rvv_backend_alu_unit_0" "rvv_backend_alu_unit_1" \
-  "rvv_backend_div" "rvv_backend_pmtrdt" "rvv_backend_vrf" \
-  "rvv_backend_dispatch" "rvv_backend_rob" "RvvFrontEnd" \
-  "LsuV3" "SCore" "rvv_backend" \
-]
+# Child partition manifest
+if { [info exists ::env(PARTITION_NAMES)] } {
+  set expected_partitions $::env(PARTITION_NAMES)
+} else {
+  set expected_partitions [list \
+    "rvv_backend_mac_unit_0" "rvv_backend_mac_unit_1" \
+    "rvv_backend_falu_unit_0" "rvv_backend_falu_unit_1" \
+    "rvv_backend_alu_unit_0" "rvv_backend_alu_unit_1" \
+    "rvv_backend_div" "rvv_backend_pmtrdt" "rvv_backend_vrf" \
+    "rvv_backend_dispatch" "rvv_backend_rob" "RvvFrontEnd" \
+    "LsuV3" "SCore" "rvv_backend" \
+  ]
+}
 
 puts "=== Reading Partition Netlists ==="
-set top_netlist "$results_dir/1_2_yosys_RvvCoreMiniAxi.v"
+set top_netlist "$results_dir/1_2_yosys_${top_design}.v"
 if { ![file exists $top_netlist] } {
   error "Missing top-level netlist: $top_netlist"
 }
@@ -49,17 +57,14 @@ read_verilog -defer $::env(PLATFORM_DIR)/verilog/fakeram_512x128.sv
 read_verilog -defer $::env(PLATFORM_DIR)/verilog/fakeram_2048x128.sv
 
 puts "=== Reading Liberty Files for Cell Blackboxes ==="
-if { [info exists ::env(LIB_FILES)] && [llength $::env(LIB_FILES)] > 0 } {
-  foreach lib $::env(LIB_FILES) {
-    if { [file exists $lib] } {
-      read_liberty -lib $lib
-    }
+if { ![info exists ::env(LIB_FILES)] || [llength $::env(LIB_FILES)] == 0 } {
+  error "LIB_FILES environment variable is missing or empty"
+}
+foreach lib $::env(LIB_FILES) {
+  if { ![file exists $lib] } {
+    error "Liberty file not found: $lib"
   }
-} else {
-  set lib_dir "$::env(PLATFORM_DIR)/lib/NLDM"
-  foreach lib [glob -nocomplain "$lib_dir/*.lib" "$lib_dir/*.lib.gz"] {
-    read_liberty -lib $lib
-  }
+  read_liberty -lib $lib
 }
 
 puts "=== Elaborating Unified Hierarchy ==="

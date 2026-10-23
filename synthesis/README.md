@@ -18,11 +18,15 @@ synthesis/
 └── rvv_core_mini/
     ├── emit_rtl.sh                 # On-demand Bazel/Chisel SystemVerilog RTL generation
     └── asap7/
+        ├── BUILD                   # Bazel targets for synthesis library and RTL drift test
         ├── config.mk               # Floorplan, utilization, and routing layer configuration
         ├── constraint.sdc          # STA clock, uncertainty, and I/O timing constraints
-        ├── run_full_flow.sh        # End-to-end multi-stage pipeline driver
-        ├── run_parallel_synth.sh   # 16-partition parallel Yosys synthesis orchestrator
-        └── stitch_partitions.tcl   # Gate-level netlist stitching and hierarchy validation
+        ├── run_full_flow.py        # End-to-end multi-stage pipeline driver
+        ├── run_full_flow.sh        # Shell wrapper forwarding to run_full_flow.py
+        ├── run_parallel_synth.py   # 16-partition parallel Yosys synthesis orchestrator
+        ├── run_parallel_synth.sh   # Shell wrapper forwarding to run_parallel_synth.py
+        ├── stitch_partitions.tcl   # Gate-level netlist stitching and hierarchy validation
+        └── synthesis_partition_map_drift_test.py # Presubmit RTL partition hierarchy check
 ```
 
 ---
@@ -31,7 +35,7 @@ synthesis/
 
 ### Prerequisites
 
-* **Docker** (recommended for hermetic execution with `openroad/orfs:latest`)
+* **Docker** (recommended for hermetic execution with `openroad/orfs:latest`, parameterized via `ORFS_IMAGE`; resolved image digests are recorded in `work/results/.../build_metadata.txt` for reproducible runs)
 * **Bazel** and a host C compiler (`gcc` or `clang`) (required on the host to generate the SystemVerilog netlist from Chisel source code)
 
 ### Step 1: Generate RTL from Chisel
@@ -42,27 +46,34 @@ From the CoralNPU repository root (`hw/coralnpu`), generate the top-level System
 ./synthesis/rvv_core_mini/emit_rtl.sh
 ```
 
-> **Note**: When running directly on a host with `bazel` in `PATH`, `run_full_flow.sh` automatically invokes `emit_rtl.sh` if `RvvCoreMiniAxi.sv` is missing. When running via Docker (`openroad/orfs:latest`), Bazel is not available inside the container, so Step 1 must be run on the host first.
+> **Note**: When running directly on a host with `bazel` in `PATH`, `run_full_flow.sh` automatically invokes `emit_rtl.sh` if `RvvCoreMiniAxi.sv` is missing. When running via Docker, Bazel is not available inside the container, so Step 1 must be run on the host first.
 
 ### Step 2: Execute Physical Design Flow via Docker
 
 Run the complete 16-partition synthesis, floorplanning, placement, CTS, and routing flow:
 
 ```bash
+ORFS_IMAGE="${ORFS_IMAGE:-openroad/orfs:latest}"
+docker pull "${ORFS_IMAGE}"
+ORFS_IMAGE_DIGEST="$(docker image inspect \
+  --format='{{if .RepoDigests}}{{index .RepoDigests 0}}{{else}}{{.Id}}{{end}}' \
+  "${ORFS_IMAGE}" 2>/dev/null || echo "${ORFS_IMAGE}")"
+
 docker run --rm \
   -u $(id -u):$(id -g) \
   -e HOME=/tmp \
   -e XDG_CACHE_HOME=/tmp/cache \
   -e XDG_CONFIG_HOME=/tmp/config \
+  -e ORFS_IMAGE_DIGEST="${ORFS_IMAGE_DIGEST}" \
   -v $(pwd):/work \
-  openroad/orfs:latest \
+  "${ORFS_IMAGE}" \
   /work/synthesis/rvv_core_mini/asap7/run_full_flow.sh \
     --rerun
 ```
 
-> **Note**: On subsequent runs where checkpoints already exist in `work/results/`, pass `--rerun` (for a clean rebuild), `--resume` (to continue from the latest checkpoint), `--from <stage>`, or add `-it` to `docker run` for interactive stage selection. To limit CPU/memory usage on smaller workstations, pass `-e MAX_PARALLEL_JOBS=<N> -e NUM_CORES=<N> -e ROUTING_CORES=<N>`.
+> **Note**: To reproduce an earlier build, export `ORFS_IMAGE=<digest>` from `work/results/asap7/RvvCoreMiniAxi/<variant>/build_metadata.txt`. On subsequent runs where checkpoints already exist in `work/results/`, pass `--rerun` (for a clean rebuild), `--resume` (to continue from the latest checkpoint), `--from <stage>`, or add `-it` to `docker run` for interactive stage selection. To limit CPU/memory usage on smaller workstations, pass `-e MAX_PARALLEL_JOBS=<N> -e NUM_CORES=<N> -e ROUTING_CORES=<N>`.
 
-Or run directly if OpenROAD and Yosys are available in your local environment:
+Or run directly if OpenROAD and Yosys are available in your local environment (untested; Docker is recommended):
 
 ```bash
 ./synthesis/rvv_core_mini/asap7/run_full_flow.sh
