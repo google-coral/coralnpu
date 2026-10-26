@@ -68,13 +68,53 @@ object CsrAddress extends ChiselEnum {
   def isReadOnly(index: UInt): Bool = index(11, 10) === 3.U
 
   def isSupported(index: UInt, xlen: Int): Bool = {
-    val (address, known) = safe(index)
-    val rv32Only         = if (xlen == 64) {
-      address.isOneOf(MSTATUSH, MCYCLEH, MINSTRETH, CYCLEH, INSTRETH)
-    } else { false.B }
-    known && index =/= RESERVED.asUInt && !rv32Only
+    val (_, known) = safe(index)
+    val pmu        = PmuCsrAddress.decode(index, xlen)
+    val rv32Only   = if (xlen == 64) index === MSTATUSH.asUInt else false.B
+    Mux(pmu.matches, pmu.supported, known && index =/= RESERVED.asUInt && !rv32Only)
   }
 
   def canAccess(index: UInt, xlen: Int, write: Bool): Bool =
     isSupported(index, xlen) && !(write && isReadOnly(index))
+}
+
+object PmuCsrAddress {
+  val cycleSlot   = 0
+  val instretSlot = 2
+
+  // Aliases and RV32 halves share an architectural slot, independent of physical storage
+  case class Decoded(
+    counter: Bool,
+    inhibit: Bool,
+    slot: UInt,
+    high: Bool,
+    readOnly: Bool,
+    xlen: Int
+  ) {
+    def matches: Bool   = counter || inhibit
+    def supported: Bool = matches && (if (xlen == 32) true.B else !high)
+    def writable: Bool  = supported && !readOnly
+  }
+
+  def decode(index: UInt, xlen: Int): Decoded = {
+    def inRange(first: CsrAddress.Type, last: CsrAddress.Type): Bool =
+      index >= first.asUInt && index <= last.asUInt
+
+    val low = inRange(CsrAddress.MCYCLE, CsrAddress.MINSTRET) ||
+      inRange(CsrAddress.CYCLE, CsrAddress.INSTRET)
+    val high = inRange(CsrAddress.MCYCLEH, CsrAddress.MINSTRETH) ||
+      inRange(CsrAddress.CYCLEH, CsrAddress.INSTRETH)
+    val slot = index(4, 0)
+    // Slot 1 is time (not implemented in hart)
+    val counter = (low || high) && slot =/= 1.U
+    val inhibit = index === CsrAddress.MCOUNTINHIBIT.asUInt
+    Decoded(
+      counter,
+      inhibit,
+      slot,
+      high,
+      CsrAddress.isReadOnly(index),
+      xlen
+    )
+  }
 }
