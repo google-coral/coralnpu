@@ -425,16 +425,7 @@ class Csr(p: Parameters) extends Module {
   val rs1 = io.rs1.data
 
   // Helper to compute local write data to avoid global rdata/wdata timing paths
-  private def localWdata(reg_val: UInt): UInt = {
-    val padded = reg_val.pad(p.xlen)
-    MuxLookup(req.bits.op, 0.U(p.xlen.W))(
-      Seq(
-        CsrOp.CSRRW -> rs1,
-        CsrOp.CSRRS -> (padded | rs1),
-        CsrOp.CSRRC -> (padded & ~rs1)
-      )
-    )
-  }
+  private def localWdata(reg_val: UInt): UInt = CsrOp.writeData(req.bits.op, reg_val, rs1)
 
   // WARL legalization for FS and VS: Coral NPU does not support disabling the
   // extension units (00 -> 11 Dirty).
@@ -562,18 +553,12 @@ class Csr(p: Parameters) extends Module {
       )
   )
 
-  val wdata = MuxLookup(req.bits.op, 0.U)(
-    Seq(
-      CsrOp.CSRRW -> rs1,
-      CsrOp.CSRRS -> (rdata | rs1),
-      CsrOp.CSRRC -> (rdata & ~rs1)
-    )
-  )
+  val wdata = CsrOp.writeData(req.bits.op, rdata, rs1)
 
   val mtvec_w = Cat(localWdata(mtvec)(p.programCounterBits - 1, 2), 0.U(2.W))
 
   val is_csr_write =
-    req.valid && !(req.bits.op.isOneOf(CsrOp.CSRRS, CsrOp.CSRRC) && req.bits.rs1 === 0.U)
+    req.valid && CsrOp.writesRegister(req.bits.op, req.bits.rs1)
 
   val float_dirty_event = Option.when(p.enableFloat) {
     (is_csr_write && (fflagsEn || frmEn || fcsrEn)) ||
