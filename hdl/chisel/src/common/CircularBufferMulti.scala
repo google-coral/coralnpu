@@ -22,14 +22,14 @@ class CircularBufferMulti[T <: Data](t: T, n: Int, capacity: Int) extends Module
   require(isPow2(n))
   require(isPow2(capacity))
   val io = IO(new Bundle {
-    val enqValid = Input(UInt(log2Ceil(n + 1).W))
+    val enqValid = Input(UInt(unsignedBitLength(n).W))
     val enqData  = Input(Vec(n, t))
 
-    val nEnqueued = Output(UInt(log2Ceil(capacity + 1).W))
-    val nSpace    = Output(UInt(log2Ceil(capacity + 1).W))
+    val nEnqueued = Output(UInt(unsignedBitLength(capacity).W))
+    val nSpace    = Output(UInt(unsignedBitLength(capacity).W))
 
     val dataOut  = Output(Vec(n, t))
-    val deqReady = Input(UInt(log2Ceil(n + 1).W))
+    val deqReady = Input(UInt(unsignedBitLength(n).W))
 
     val flush = Input(Bool())
   })
