@@ -152,10 +152,6 @@ object DebugCause extends ChiselEnum {
   val other        = 7.U(3.W)
 }
 
-class CsrCounters(p: Parameters) extends Bundle {
-  val nRetired = UInt(log2Ceil(p.retirementLanes + 1).W)
-}
-
 class CsrBruIO(p: Parameters) extends Bundle {
   val in = new Bundle {
     val mode   = Valid(CsrMode())
@@ -184,7 +180,8 @@ class CsrBruIO(p: Parameters) extends Bundle {
 }
 
 class Csr(p: Parameters) extends Module {
-  val io = IO(new Bundle {
+  val pmu = IO(new PmuCsrIO(p))
+  val io  = IO(new Bundle {
     // Reset and shutdown.
     val csr = new CsrInOutIO(p)
 
@@ -204,8 +201,6 @@ class Csr(p: Parameters) extends Module {
     val vme_vs_dirty = Option.when(p.enableVme)(Input(Bool()))
     val vme_fp_dirty = Option.when(p.enableVme && p.enableFloat)(Input(Bool()))
     val mstatus_ms   = Option.when(p.enableVme)(Output(UInt(2.W)))
-
-    val counters = Input(new CsrCounters(p))
 
     // Pipeline Control.
     val halted = Output(Bool())
@@ -292,17 +287,6 @@ class Csr(p: Parameters) extends Module {
   val mepc         = RegInit(0.U(p.programCounterBits.W))
   val mhartid      = RegInit(p.hartId.U(p.xlen.W))
 
-  // mcountinhibit (0x320): WARL; only CY (bit 0) and IR (bit 2) are writable.
-  // Bit 1 is hardwired zero per RISC-V Privileged Spec; HPM31:3 are unimplemented (0).
-  val mcountinhibitMask = "h5".U(p.xlen.W)
-  val mcountinhibit_cy  = RegInit(false.B)
-  val mcountinhibit_ir  = RegInit(false.B)
-  val mcountinhibit     = Cat(0.U((p.xlen - 3).W), mcountinhibit_ir, false.B, mcountinhibit_cy)
-  val mcycle            = RegInit(0.U(64.W))
-  val minstret          = RegInit(0.U(64.W))
-  val minstretThisCycle_delayed = Wire(UInt(64.W))
-  val minstret_val              = minstret + minstretThisCycle_delayed
-
   // MXLEN, I,M,X extensions
   val misaValue = (if (p.xlen == 32) BigInt(0x40801100L) else BigInt("8000000000801100", 16)) |
     (if (p.enableFloat) { BigInt(1) << 5 }
@@ -331,29 +315,30 @@ class Csr(p: Parameters) extends Module {
   val ms_val     = ms.getOrElse(0.U(2.W))
   val mstatus_sd = (fs_val === 3.U) || (vs_val === 3.U) || (ms_val === 3.U)
 
+  val pmuEn = PmuCsrAddress.decode(req.bits.index, p.xlen).supported
+
   // Decode the Index.
   val (csr_address, _) = CsrAddress.safe(req.bits.index)
   assert(!(req.valid && !CsrAddress.isSupported(req.bits.index, p.xlen)))
-  val fflagsEn        = csr_address === CsrAddress.FFLAGS
-  val frmEn           = csr_address === CsrAddress.FRM
-  val fcsrEn          = csr_address === CsrAddress.FCSR
-  val vstartEn        = Option.when(p.enableRvv) { csr_address === CsrAddress.VSTART }
-  val vlEn            = Option.when(p.enableRvv) { csr_address === CsrAddress.VL }
-  val vtypeEn         = Option.when(p.enableRvv) { csr_address === CsrAddress.VTYPE }
-  val vxrmEn          = Option.when(p.enableRvv) { csr_address === CsrAddress.VXRM }
-  val vxsatEn         = Option.when(p.enableRvv) { csr_address === CsrAddress.VXSAT }
-  val vcsrEn          = Option.when(p.enableRvv) { csr_address === CsrAddress.VCSR }
-  val mstatusEn       = csr_address === CsrAddress.MSTATUS
-  val misaEn          = csr_address === CsrAddress.MISA
-  val mieEn           = csr_address === CsrAddress.MIE
-  val mtvecEn         = csr_address === CsrAddress.MTVEC
-  val mstatushEn      = csr_address === CsrAddress.MSTATUSH
-  val mcountinhibitEn = csr_address === CsrAddress.MCOUNTINHIBIT
-  val mscratchEn      = csr_address === CsrAddress.MSCRATCH
-  val mepcEn          = csr_address === CsrAddress.MEPC
-  val mcauseEn        = csr_address === CsrAddress.MCAUSE
-  val mtvalEn         = csr_address === CsrAddress.MTVAL
-  val mipEn           = csr_address === CsrAddress.MIP
+  val fflagsEn   = csr_address === CsrAddress.FFLAGS
+  val frmEn      = csr_address === CsrAddress.FRM
+  val fcsrEn     = csr_address === CsrAddress.FCSR
+  val vstartEn   = Option.when(p.enableRvv) { csr_address === CsrAddress.VSTART }
+  val vlEn       = Option.when(p.enableRvv) { csr_address === CsrAddress.VL }
+  val vtypeEn    = Option.when(p.enableRvv) { csr_address === CsrAddress.VTYPE }
+  val vxrmEn     = Option.when(p.enableRvv) { csr_address === CsrAddress.VXRM }
+  val vxsatEn    = Option.when(p.enableRvv) { csr_address === CsrAddress.VXSAT }
+  val vcsrEn     = Option.when(p.enableRvv) { csr_address === CsrAddress.VCSR }
+  val mstatusEn  = csr_address === CsrAddress.MSTATUS
+  val misaEn     = csr_address === CsrAddress.MISA
+  val mieEn      = csr_address === CsrAddress.MIE
+  val mtvecEn    = csr_address === CsrAddress.MTVEC
+  val mstatushEn = csr_address === CsrAddress.MSTATUSH
+  val mscratchEn = csr_address === CsrAddress.MSCRATCH
+  val mepcEn     = csr_address === CsrAddress.MEPC
+  val mcauseEn   = csr_address === CsrAddress.MCAUSE
+  val mtvalEn    = csr_address === CsrAddress.MTVAL
+  val mipEn      = csr_address === CsrAddress.MIP
   // Debug CSRs.
   val tselectEn   = csr_address === CsrAddress.TSELECT
   val tdata1En    = csr_address === CsrAddress.TDATA1
@@ -373,17 +358,6 @@ class Csr(p: Parameters) extends Module {
   val mcontext7En = csr_address === CsrAddress.MCONTEXT7
   val mpcEn       = csr_address === CsrAddress.MPC
   val mspEn       = csr_address === CsrAddress.MSP
-  // M-mode performance CSRs and unprivileged read-only shadows.
-  // Per RISC-V Privileged Spec, cycle/instret[h] alias mcycle/minstret[h]
-  // directly; time/timeh (0xC01/0xC81) remain unimplemented and trap.
-  val mcycleEn    = csr_address === CsrAddress.MCYCLE
-  val minstretEn  = csr_address === CsrAddress.MINSTRET
-  val mcyclehEn   = csr_address === CsrAddress.MCYCLEH
-  val minstrethEn = csr_address === CsrAddress.MINSTRETH
-  val cycleEn     = csr_address === CsrAddress.CYCLE
-  val instretEn   = csr_address === CsrAddress.INSTRET
-  val cyclehEn    = csr_address === CsrAddress.CYCLEH
-  val instrethEn  = csr_address === CsrAddress.INSTRETH
   // Vector CSRs.
   val vlenbEn = Option.when(p.enableRvv) { csr_address === CsrAddress.VLENB }
   // Matrix CSRs (Zvt). Read-only; updated by mset* through the RVV frontend.
@@ -477,48 +451,40 @@ class Csr(p: Parameters) extends Module {
   val rdata = MuxUpTo1H(
     0.U(p.xlen.W),
     Seq(
-      fflagsEn        -> fflagsWord(fflags),
-      frmEn           -> frmWord(frm),
-      fcsrEn          -> fcsrWord(fcsr),
-      mstatusEn       -> mstatusWord(mstatus_mie, mstatus_mpie, fs_val, vs_val, ms_val, mstatus_sd),
-      misaEn          -> misa,
-      mieEn           -> mie,
-      mipEn           -> mip,
-      mtvecEn         -> mtvec,
-      mcountinhibitEn -> mcountinhibit,
-      mscratchEn      -> mscratch,
-      mepcEn          -> mepc,
-      mcauseEn        -> mcause,
-      mtvalEn         -> mtval,
-      mcontext0En     -> mcontext0,
-      mcontext1En     -> mcontext1,
-      mcontext2En     -> mcontext2,
-      mcontext3En     -> mcontext3,
-      mcontext4En     -> mcontext4,
-      mcontext5En     -> mcontext5,
-      mcontext6En     -> mcontext6,
-      mcontext7En     -> mcontext7,
-      mpcEn           -> mpc,
-      mspEn           -> msp,
-      (mcycleEn || cycleEn)     -> (if (p.xlen == 32) mcycle(31, 0) else mcycle),
-      (minstretEn || instretEn) -> (if (p.xlen == 32) minstret_val(31, 0) else minstret_val),
-      mvendoridEn               -> mvendorid,
-      marchidEn                 -> Cat(0.U((p.xlen - 1).W), marchid),
-      mimpidEn                  -> Cat(0.U((p.xlen - 1).W), mimpid),
-      mhartidEn                 -> mhartid,
-      kisaEn                    -> kisa,
-      kscm0En                   -> kscm(31, 0),
-      kscm1En                   -> kscm(63, 32),
-      kscm2En                   -> kscm(95, 64),
-      kscm3En                   -> kscm(127, 96),
-      kscm4En                   -> kscm(159, 128)
-    ) ++ (if (p.xlen == 32)
-            Seq(
-              (mcyclehEn || cyclehEn)     -> mcycle(63, 32),
-              (minstrethEn || instrethEn) -> minstret_val(63, 32),
-              mstatushEn                  -> 0.U(32.W)
-            )
-          else Seq()) ++
+      fflagsEn    -> fflagsWord(fflags),
+      frmEn       -> frmWord(frm),
+      fcsrEn      -> fcsrWord(fcsr),
+      mstatusEn   -> mstatusWord(mstatus_mie, mstatus_mpie, fs_val, vs_val, ms_val, mstatus_sd),
+      misaEn      -> misa,
+      mieEn       -> mie,
+      mipEn       -> mip,
+      mtvecEn     -> mtvec,
+      mscratchEn  -> mscratch,
+      mepcEn      -> mepc,
+      mcauseEn    -> mcause,
+      mtvalEn     -> mtval,
+      mcontext0En -> mcontext0,
+      mcontext1En -> mcontext1,
+      mcontext2En -> mcontext2,
+      mcontext3En -> mcontext3,
+      mcontext4En -> mcontext4,
+      mcontext5En -> mcontext5,
+      mcontext6En -> mcontext6,
+      mcontext7En -> mcontext7,
+      mpcEn       -> mpc,
+      mspEn       -> msp,
+      pmuEn       -> pmu.response.readData,
+      mvendoridEn -> mvendorid,
+      marchidEn   -> Cat(0.U((p.xlen - 1).W), marchid),
+      mimpidEn    -> Cat(0.U((p.xlen - 1).W), mimpid),
+      mhartidEn   -> mhartid,
+      kisaEn      -> kisa,
+      kscm0En     -> kscm(31, 0),
+      kscm1En     -> kscm(63, 32),
+      kscm2En     -> kscm(95, 64),
+      kscm3En     -> kscm(127, 96),
+      kscm4En     -> kscm(159, 128)
+    ) ++ (if (p.xlen == 32) Seq(mstatushEn -> 0.U(32.W)) else Seq()) ++
       Option
         .when(p.enableRvv) {
           Seq(
@@ -559,6 +525,13 @@ class Csr(p: Parameters) extends Module {
 
   val is_csr_write =
     req.valid && CsrOp.writesRegister(req.bits.op, req.bits.rs1)
+
+  // Command is already registered, operand comes from execute-stage register-file/DM mux
+  pmu.request.valid        := req.valid && pmuEn
+  pmu.request.bits.address := req.bits.index
+  pmu.request.bits.op      := req.bits.op
+  pmu.request.bits.operand := rs1
+  pmu.request.bits.write   := is_csr_write
 
   val float_dirty_event = Option.when(p.enableFloat) {
     (is_csr_write && (fflagsEn || frmEn || fcsrEn)) ||
@@ -618,10 +591,6 @@ class Csr(p: Parameters) extends Module {
     when(mieEn) { mie := wdata & "h888".U }
     when(mtvecEn) { mtvec := mtvec_w }
     // Writes to mstatush are ignored (hardwired zero)
-    when(is_csr_write && mcountinhibitEn) {
-      mcountinhibit_cy := wdata(0)
-      mcountinhibit_ir := wdata(2)
-    }
     when(mscratchEn) { mscratch := wdata }
     when(mepcEn) { mepc := mepcWord(localWdata(mepc)) }
     when(mcauseEn) { mcause := wdata }
@@ -659,63 +628,9 @@ class Csr(p: Parameters) extends Module {
   val trigger_match       = trigger_enabled && io.dm.current_pc === tdata2
   val in_debug            = mode === CsrMode.Debug
   val entering_debug_mode = !in_debug && (io.dm.debug_req || trigger_match)
-
-  // mcycle implementation
-  val mcycle_inc_en =
-    !(mcountinhibit_cy || ((in_debug || entering_debug_mode) && dcsr.stopcount))
-  if (p.xlen == 32) {
-    val mcycle_lo_written = is_csr_write && mcycleEn
-    val mcycle_hi_written = is_csr_write && mcyclehEn
-    mcycle := MuxCase(
-      mcycle,
-      Seq(
-        mcycle_hi_written -> Cat(wdata, mcycle(31, 0)),
-        mcycle_lo_written -> Cat(mcycle(63, 32), wdata),
-        mcycle_inc_en     -> (mcycle + 1.U)
-      )
-    )
-  } else {
-    val mcycle_inc     = Mux(mcycle_inc_en, 1.U(64.W), 0.U(64.W))
-    val mcycle_written = is_csr_write && mcycleEn
-    mcycle := Mux(mcycle_written, wdata, mcycle + mcycle_inc)
-  }
-
-  // minstret implementation
-  // Delay IR inhibit by 1 cycle to match RetirementBuffer deqReady_reg latency.
-  val minstret_inhibit = RegNext(mcountinhibit_ir, false.B)
-  if (p.xlen == 32) {
-    val minstret_lo_written = is_csr_write && minstretEn
-    val minstret_hi_written = is_csr_write && minstrethEn
-    val minstret_written    = minstret_lo_written || minstret_hi_written
-    // Delay write mask by 1 cycle to match the retirement buffer latency
-    // and prevent dropping retired instructions during CSR writes.
-    val minstret_written_delayed = RegNext(minstret_written, false.B)
-    minstretThisCycle_delayed := Mux(
-      minstret_written_delayed || minstret_inhibit,
-      0.U,
-      io.counters.nRetired
-    )
-    minstret := MuxCase(
-      minstret,
-      Seq(
-        minstret_hi_written                 -> Cat(wdata, minstret(31, 0)),
-        minstret_lo_written                 -> Cat(minstret(63, 32), wdata),
-        (minstretThisCycle_delayed =/= 0.U) -> (minstret + minstretThisCycle_delayed)
-      )
-    )
-  } else {
-    val minstret_written         = is_csr_write && minstretEn
-    val minstret_written_delayed = RegNext(minstret_written, false.B)
-    minstretThisCycle_delayed := Mux(
-      minstret_written_delayed || minstret_inhibit,
-      0.U,
-      io.counters.nRetired
-    )
-    minstret := Mux(minstret_written, wdata, minstret + minstretThisCycle_delayed)
-  }
-
-  val exiting_debug_mode = in_debug && (io.dm.resume_req)
-  mode := MuxCase(
+  val exiting_debug_mode  = in_debug && (io.dm.resume_req)
+  pmu.stopCycle := (in_debug || entering_debug_mode) && dcsr.stopcount
+  mode          := MuxCase(
     mode,
     Seq(
       entering_debug_mode  -> CsrMode.Debug,
@@ -855,10 +770,10 @@ class Csr(p: Parameters) extends Module {
   io.csr.out.value(1) := mepc
   io.csr.out.value(2) := mtval
   io.csr.out.value(3) := mcause
-  io.csr.out.value(4) := mcycle(31, 0)
-  io.csr.out.value(5) := mcycle(63, 32)
-  io.csr.out.value(6) := minstret(31, 0)
-  io.csr.out.value(7) := minstret(63, 32)
+  io.csr.out.value(4) := pmu.status.cycle(31, 0)
+  io.csr.out.value(5) := pmu.status.cycle(63, 32)
+  io.csr.out.value(6) := pmu.status.instret(31, 0)
+  io.csr.out.value(7) := pmu.status.instret(63, 32)
   io.csr.out.value(8) := mcontext0
 
   // Write port.
@@ -883,18 +798,18 @@ class Csr(p: Parameters) extends Module {
     Seq(
       mstatusEn -> mstatusWord(wdata(3), wdata(7), next_fs, next_vs, next_ms, next_sd),
 
-      mieEn           -> (wdata & "h888".U),
-      mtvecEn         -> mtvec_w,
-      mepcEn          -> mepcWord(localWdata(mepc)),
-      misaEn          -> misa,
-      mstatushEn      -> 0.U,
-      mcountinhibitEn -> (wdata & mcountinhibitMask),
-      mipEn           -> mip,
-      fflagsEn        -> fflagsWord(wdata),
-      frmEn           -> frmWord(localWdata(frm)),
-      fcsrEn          -> fcsrWord(fcsr_w),
-      tdata1En        -> LegalizeTdata1(wdata).asWord,
-      tinfoEn         -> tinfo
+      mieEn      -> (wdata & "h888".U),
+      mtvecEn    -> mtvec_w,
+      mepcEn     -> mepcWord(localWdata(mepc)),
+      misaEn     -> misa,
+      mstatushEn -> 0.U,
+      mipEn      -> mip,
+      fflagsEn   -> fflagsWord(wdata),
+      frmEn      -> frmWord(localWdata(frm)),
+      fcsrEn     -> fcsrWord(fcsr_w),
+      tdata1En   -> LegalizeTdata1(wdata).asWord,
+      tinfoEn    -> tinfo,
+      pmuEn      -> pmu.response.writeData
     ) ++ Option
       .when(p.enableRvv) {
         Seq(
