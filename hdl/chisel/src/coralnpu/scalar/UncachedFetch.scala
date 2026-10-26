@@ -389,7 +389,7 @@ class Fetcher(p: Parameters) extends Module {
   txidAllocator.io.free.valid := reorderBuffer.io.freeTxid.valid
   txidAllocator.io.free.bits  := reorderBuffer.io.freeTxid.bits
 
-  val outstanding = RegInit(0.U(log2Ceil(maxConcurrentTx + 1).W))
+  val outstanding = RegInit(0.U(unsignedBitLength(maxConcurrentTx).W))
   val tlDFire     = io.tlul.d.fire
   outstanding := MuxCase(
     outstanding,

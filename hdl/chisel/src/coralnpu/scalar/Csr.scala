@@ -22,7 +22,7 @@ import coralnpu.float.CsrFloatIO
 class CsrRvvIO(p: Parameters) extends Bundle {
   // To Csr from RvvCore
   val vstart = Input(UInt(log2Ceil(p.rvvVlen).W))
-  val vl     = Input(UInt(log2Ceil(p.rvvVlen + 1).W))
+  val vl     = Input(UInt(unsignedBitLength(p.rvvVlen).W))
   val vtype  = Input(UInt(p.xlen.W))
   val vxrm   = Input(UInt(2.W))
   val vxsat  = Input(Bool())
@@ -217,7 +217,7 @@ object DebugCause extends ChiselEnum {
 }
 
 class CsrCounters(p: Parameters) extends Bundle {
-  val nRetired = UInt(log2Ceil(p.retirementLanes + 1).W)
+  val nRetired = UInt(unsignedBitLength(p.retirementLanes).W)
 }
 
 class CsrBruIO(p: Parameters) extends Bundle {
