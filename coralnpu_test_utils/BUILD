@@ -92,6 +92,14 @@ py_library(
     ],
 )
 
+py_test(
+    name = "core_mini_axi_interface_unit_test",
+    srcs = ["core_mini_axi_interface_unit_test.py"],
+    deps = [
+        ":core_mini_axi_sim_interface",
+    ],
+)
+
 py_library(
     name = "core_mini_axi_pyocd_gdbserver",
     srcs = [

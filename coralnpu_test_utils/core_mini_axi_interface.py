@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from collections import deque
 import cocotb
 import itertools
 import math
@@ -157,6 +158,473 @@ class _SafeClock:
         return _noop()
 
 
+def _validate_axi_bus_config(
+    read_delay_cycles=0,
+    write_delay_cycles=0,
+    max_tx=None,
+    ext_bus_width_bits=None,
+):
+    """Validates AXI bus latency, concurrency, and width Python parameters."""
+    if read_delay_cycles is None:
+        read_delay_cycles = 0
+    if write_delay_cycles is None:
+        write_delay_cycles = 0
+
+    if (isinstance(read_delay_cycles, bool)
+            or not isinstance(read_delay_cycles, int)
+            or read_delay_cycles < 0):
+        raise ValueError(
+            f"read_delay_cycles must be an int >= 0, got {read_delay_cycles!r}"
+        )
+    if (isinstance(write_delay_cycles, bool)
+            or not isinstance(write_delay_cycles, int)
+            or write_delay_cycles < 0):
+        raise ValueError(
+            "write_delay_cycles must be an int >= 0, "
+            f"got {write_delay_cycles!r}"
+        )
+    if max_tx is not None and (isinstance(max_tx, bool)
+                               or not isinstance(max_tx, int) or max_tx < 1):
+        raise ValueError(f"max_tx must be an int >= 1 or None, got {max_tx!r}")
+    if ext_bus_width_bits is not None and (
+            isinstance(ext_bus_width_bits, bool)
+            or not isinstance(ext_bus_width_bits, int)
+            or ext_bus_width_bits < 8 or ext_bus_width_bits % 8 != 0):
+        raise ValueError(
+            "ext_bus_width_bits must be a positive multiple of 8 or None, "
+            f"got {ext_bus_width_bits!r}"
+        )
+
+    return (
+        read_delay_cycles,
+        write_delay_cycles,
+        max_tx,
+        ext_bus_width_bits,
+    )
+
+
+def _compute_beat_cycles(
+    size_code: int,
+    ext_bus_width_bits: int | None,
+    native_bus_bytes: int = 16,
+) -> int:
+    """Computes external-bus cycles needed to transfer one AXI beat."""
+    ext_bytes = (
+        native_bus_bytes if ext_bus_width_bits is None else
+        (ext_bus_width_bits // 8)
+    )
+    tx_bytes = 1 << size_code
+    return max(1, (tx_bytes + ext_bytes - 1) // ext_bytes)
+
+
+def _read_byte_masks(
+    addr: int,
+    size: int,
+    burst_len: int = 0,
+    bus_bytes: int = 16,
+) -> dict[int, int]:
+    """Returns per-line byte bitmasks accessed by an AXI INCR read."""
+    beat_bytes = 1 << size
+    line_mask = ~(bus_bytes - 1)
+    lane_mask = bus_bytes - 1
+    masks: dict[int, int] = {}
+    cur = addr
+    aligned_upper = ((addr >> size) + 1) << size
+    for beat_idx in range(burst_len + 1):
+        end = aligned_upper if beat_idx == 0 else cur + beat_bytes
+        for byte_addr in range(cur, end):
+            line = byte_addr & line_mask
+            masks[line] = masks.get(line, 0) | (1 << (byte_addr & lane_mask))
+        cur = end
+    return masks
+
+
+def _write_byte_masks(
+    addr: int,
+    strb_masks: list[int],
+    bus_bytes: int = 16,
+) -> dict[int, int]:
+    """Returns per-line byte bitmasks written by an AXI write using WSTRB."""
+    line_start = addr & ~(bus_bytes - 1)
+    masks: dict[int, int] = {}
+    for beat_idx, strb in enumerate(strb_masks):
+        if strb:
+            line = line_start + beat_idx * bus_bytes
+            masks[line] = masks.get(line, 0) | strb
+    return masks
+
+
+def _find_byte_overlap(
+    masks_a: dict[int, int],
+    masks_b: dict[int, int],
+) -> tuple[int, int] | None:
+    """Returns (line_base, overlap_mask) if two byte-mask maps intersect."""
+    for line, mask_a in masks_a.items():
+        overlap = mask_a & masks_b.get(line, 0)
+        if overlap:
+            return (line, overlap)
+    return None
+
+
+class _AxiInFlightTracker:
+    """Tracks in-flight AXI master transactions and computes READY backpressure."""
+
+    def __init__(self, max_tx: int | None):
+        self.max_tx = max_tx
+        self.reset()
+
+    def reset(self) -> None:
+        self.inflight_reads = 0
+        self.inflight_aw = 0
+        self.inflight_w = 0
+        self.w_burst_active = False
+        self.rr_prefer_write = False
+        # When max_tx == 1, start in wait-for-valid (READY=0) so simultaneous
+        # ARVALID and AWVALID on cycle 0 cannot consume 2 slots at once.
+        can_pre_accept_both = self.max_tx is None or self.max_tx >= 2
+        self.ar_ready = can_pre_accept_both
+        self.aw_ready = can_pre_accept_both
+        self.w_ready = can_pre_accept_both
+
+    @property
+    def inflight_tx(self) -> int:
+        return self.inflight_reads + max(self.inflight_aw, self.inflight_w)
+
+    def on_r_complete(self, count: int) -> None:
+        self.inflight_reads = max(0, self.inflight_reads - count)
+
+    def on_b_complete(self, count: int) -> None:
+        self.inflight_aw = max(0, self.inflight_aw - count)
+        self.inflight_w = max(0, self.inflight_w - count)
+
+    def on_ar_accept(self) -> None:
+        self.inflight_reads += 1
+
+    def on_aw_accept(self) -> None:
+        self.inflight_aw += 1
+
+    def on_w_accept(self, w_last: int) -> None:
+        if not self.w_burst_active:
+            self.inflight_w += 1
+        self.w_burst_active = (w_last == 0)
+
+    def update_ready(
+        self,
+        ar_valid: bool,
+        aw_valid: bool,
+        w_valid: bool,
+    ) -> tuple[bool, bool, bool]:
+        if self.max_tx is None:
+            self.ar_ready = True
+            self.aw_ready = True
+            self.w_ready = True
+            return (True, True, True)
+
+        free_slots = self.max_tx - self.inflight_tx
+        aw_completing = self.inflight_aw < self.inflight_w
+        w_completing = (
+            self.inflight_w < self.inflight_aw
+        ) or self.w_burst_active
+
+        if free_slots >= 2:
+            ar_ready = True
+            new_write_ready = True
+        elif free_slots <= 0:
+            ar_ready = False
+            new_write_ready = False
+        else:
+            ar_req = ar_valid
+            w_req = (not aw_completing
+                     and aw_valid) or (not w_completing and w_valid)
+            if ar_req and w_req:
+                if self.rr_prefer_write:
+                    ar_ready = False
+                    new_write_ready = True
+                else:
+                    ar_ready = True
+                    new_write_ready = False
+                self.rr_prefer_write = not self.rr_prefer_write
+            elif ar_req:
+                ar_ready = True
+                new_write_ready = False
+            elif w_req:
+                ar_ready = False
+                new_write_ready = True
+            else:
+                # Pure wait-for-valid on the last free slot: symmetric and
+                # costs 0 extra cycles for positive-edge registered VALID.
+                ar_ready = False
+                new_write_ready = False
+
+        self.ar_ready = ar_ready
+        self.aw_ready = aw_completing or new_write_ready
+        self.w_ready = w_completing or new_write_ready
+        return (self.ar_ready, self.aw_ready, self.w_ready)
+
+
+class _AxiHazardTracker:
+    """Detects overlapping in-flight R-W, W-R, and W-W byte hazards."""
+
+    def __init__(self, enabled: bool = True, bus_bytes: int = 16):
+        self.enabled = enabled
+        self.bus_bytes = bus_bytes
+        self.reset()
+
+    def reset(self) -> None:
+        self._active_reads: deque[tuple[int, int, dict[int, int]]] = deque()
+        self._active_writes: deque[tuple[int, int, dict[int, int]]] = deque()
+        self._pending_aw: deque[tuple[int, int]] = deque()
+        self._current_w_strbs: list[int] = []
+        self._pending_w: deque[list[int]] = deque()
+
+    def on_r_complete(self, count: int) -> None:
+        if not self.enabled:
+            return
+        for _ in range(min(count, len(self._active_reads))):
+            self._active_reads.popleft()
+
+    def on_b_complete(self, count: int) -> None:
+        if not self.enabled:
+            return
+        for _ in range(min(count, len(self._active_writes))):
+            self._active_writes.popleft()
+
+    def on_ar_accept(
+        self, axi_id: int, addr: int, size: int, burst_len: int
+    ) -> None:
+        if not self.enabled:
+            return
+        r_masks = _read_byte_masks(
+            addr, size, burst_len, bus_bytes=self.bus_bytes
+        )
+        for w_id, w_addr, w_masks in self._active_writes:
+            conflict = _find_byte_overlap(r_masks, w_masks)
+            if conflict is not None:
+                line, mask = conflict
+                raise AssertionError(
+                    f"AXI RAW/WAR hazard: in-flight read (id={axi_id}, "
+                    f"addr=0x{addr:08x}) overlaps active write (id={w_id}, "
+                    f"addr=0x{w_addr:08x}) at line 0x{line:08x} "
+                    f"(byte_mask=0x{mask:04x})"
+                )
+        self._active_reads.append((axi_id, addr, r_masks))
+
+    def on_aw_accept(self, axi_id: int, addr: int) -> None:
+        if not self.enabled:
+            return
+        self._pending_aw.append((axi_id, addr))
+        self._pair_pending_writes()
+
+    def on_w_accept(self, strb_mask: int, w_last: int) -> None:
+        if not self.enabled:
+            return
+        self._current_w_strbs.append(strb_mask)
+        if w_last == 1:
+            self._pending_w.append(self._current_w_strbs)
+            self._current_w_strbs = []
+            self._pair_pending_writes()
+
+    def _pair_pending_writes(self) -> None:
+        while self._pending_aw and self._pending_w:
+            aw_id, aw_addr = self._pending_aw.popleft()
+            strb_masks = self._pending_w.popleft()
+            w_masks = _write_byte_masks(
+                aw_addr, strb_masks, bus_bytes=self.bus_bytes
+            )
+            for r_id, r_addr, r_masks in self._active_reads:
+                conflict = _find_byte_overlap(w_masks, r_masks)
+                if conflict is not None:
+                    line, mask = conflict
+                    raise AssertionError(
+                        f"AXI WAR/RAW hazard: in-flight write (id={aw_id}, "
+                        f"addr=0x{aw_addr:08x}) overlaps active read "
+                        f"(id={r_id}, addr=0x{r_addr:08x}) at line "
+                        f"0x{line:08x} (byte_mask=0x{mask:04x})"
+                    )
+            for prev_id, prev_addr, prev_masks in self._active_writes:
+                conflict = _find_byte_overlap(w_masks, prev_masks)
+                if conflict is not None:
+                    line, mask = conflict
+                    raise AssertionError(
+                        f"AXI WAW hazard: in-flight write (id={aw_id}, "
+                        f"addr=0x{aw_addr:08x}) overlaps active write "
+                        f"(id={prev_id}, addr=0x{prev_addr:08x}) at line "
+                        f"0x{line:08x} (byte_mask=0x{mask:04x})"
+                    )
+            self._active_writes.append((aw_id, aw_addr, w_masks))
+
+
+class _HalfDuplexBusScheduler:
+    """Unified 1-port half-duplex scheduler for external AXI reads and writes."""
+
+    def __init__(
+        self,
+        read_delay_cycles: int = 0,
+        write_delay_cycles: int = 0,
+        ext_bus_width_bits: int | None = None,
+        native_bus_bytes: int = 16,
+    ):
+        self.read_delay_cycles = read_delay_cycles
+        self.write_delay_cycles = write_delay_cycles
+        self.ext_bus_width_bits = ext_bus_width_bits
+        self.native_bus_bytes = native_bus_bytes
+        self.reset()
+
+    def reset(self) -> None:
+        self._pending_reads: deque[dict] = deque()
+        self._pending_aw: deque[dict] = deque()
+        self._current_w_beats: list[dict] = []
+        self._completed_w_bursts: deque[tuple[list[dict], int]] = deque()
+        self._pending_writes: deque[dict] = deque()
+        self._active_bus_op: dict | None = None
+        self._b_delay_queue: deque[tuple[int, dict]] = deque()
+        self._next_bus_cycle = 0
+        self._rr_prefer_write = False
+
+    @property
+    def has_pending(self) -> bool:
+        return bool(
+            self._pending_reads or self._pending_aw or self._current_w_beats
+            or self._completed_w_bursts or self._pending_writes
+            or self._active_bus_op is not None or self._b_delay_queue
+        )
+
+    def enqueue_read(self, ardata: dict) -> None:
+        entry = {
+            "ardata": ardata,
+            "ready_cycle": ardata["accept_cycle"] + self.read_delay_cycles,
+            "next_beat": 0,
+        }
+        self._pending_reads.append(entry)
+
+    def enqueue_aw(self, awdata: dict) -> None:
+        self._pending_aw.append(awdata)
+        self._pair_writes()
+
+    def enqueue_w(self, wdata: dict) -> None:
+        self._current_w_beats.append(wdata)
+        if int(wdata["last"]) == 1:
+            self._completed_w_bursts.append(
+                (self._current_w_beats, wdata["accept_cycle"])
+            )
+            self._current_w_beats = []
+            self._pair_writes()
+
+    def _pair_writes(self) -> None:
+        while self._pending_aw and self._completed_w_bursts:
+            awdata = self._pending_aw.popleft()
+            w_beats, last_w_cycle = self._completed_w_bursts.popleft()
+            assert len(w_beats) == awdata["len"] + 1
+            req_cycle = max(awdata["accept_cycle"], last_w_cycle)
+            self._pending_writes.append({
+                "awdata": awdata,
+                "w_beats": w_beats,
+                "req_cycle": req_cycle,
+            })
+
+    def _complete_bus_op(
+        self,
+        op: dict,
+        cur_cycle: int,
+        ready_reads: list[tuple[dict, int]],
+    ) -> None:
+        if op["kind"] == "read_beat":
+            ready_reads.append((op["ardata"], op["beat_idx"]))
+        else:
+            b_done_cycle = cur_cycle + self.write_delay_cycles
+            self._b_delay_queue.append((b_done_cycle, op["write_tx"]))
+
+    def step(self,
+             cur_cycle: int) -> tuple[list[tuple[dict, int]], list[dict]]:
+        """Advances the shared bus by one cycle and returns ready R beats and W txs."""
+        ready_reads: list[tuple[dict, int]] = []
+        ready_writes: list[dict] = []
+
+        # 1. Finish an in-progress multi-cycle narrow-bus transfer if due.
+        if (self._active_bus_op is not None
+                and cur_cycle >= self._active_bus_op["done_cycle"]):
+            self._complete_bus_op(self._active_bus_op, cur_cycle, ready_reads)
+            self._active_bus_op = None
+
+        # 2. Arbitrate the shared half-duplex bus if free on cur_cycle.
+        if (self._active_bus_op is None and cur_cycle >= self._next_bus_cycle):
+            r_ready = (
+                bool(self._pending_reads)
+                and self._pending_reads[0]["ready_cycle"] <= cur_cycle
+            )
+            w_ready = (
+                bool(self._pending_writes)
+                and self._pending_writes[0]["req_cycle"] <= cur_cycle
+            )
+            chosen = None
+            if r_ready and w_ready:
+                r_cyc = self._pending_reads[0]["ready_cycle"]
+                w_cyc = self._pending_writes[0]["req_cycle"]
+                if r_cyc < w_cyc:
+                    chosen = "read"
+                elif w_cyc < r_cyc:
+                    chosen = "write"
+                else:
+                    chosen = "write" if self._rr_prefer_write else "read"
+                    self._rr_prefer_write = not self._rr_prefer_write
+            elif r_ready:
+                chosen = "read"
+            elif w_ready:
+                chosen = "write"
+
+            if chosen == "read":
+                entry = self._pending_reads[0]
+                ardata = entry["ardata"]
+                beat_idx = entry["next_beat"]
+                entry["next_beat"] += 1
+                if entry["next_beat"] > ardata["len"]:
+                    self._pending_reads.popleft()
+                cost = _compute_beat_cycles(
+                    ardata["size"],
+                    self.ext_bus_width_bits,
+                    self.native_bus_bytes,
+                )
+                done_cycle = cur_cycle + cost - 1
+                self._next_bus_cycle = cur_cycle + cost
+                op = {
+                    "kind": "read_beat",
+                    "ardata": ardata,
+                    "beat_idx": beat_idx,
+                    "done_cycle": done_cycle,
+                }
+                if done_cycle == cur_cycle:
+                    self._complete_bus_op(op, cur_cycle, ready_reads)
+                else:
+                    self._active_bus_op = op
+            elif chosen == "write":
+                write_tx = self._pending_writes.popleft()
+                awdata = write_tx["awdata"]
+                beat_cost = _compute_beat_cycles(
+                    awdata["size"],
+                    self.ext_bus_width_bits,
+                    self.native_bus_bytes,
+                )
+                total_cost = beat_cost * (awdata["len"] + 1)
+                done_cycle = cur_cycle + total_cost - 1
+                self._next_bus_cycle = cur_cycle + total_cost
+                op = {
+                    "kind": "write",
+                    "write_tx": write_tx,
+                    "done_cycle": done_cycle,
+                }
+                if done_cycle == cur_cycle:
+                    self._complete_bus_op(op, cur_cycle, ready_reads)
+                else:
+                    self._active_bus_op = op
+
+        # 3. Drain completed writes whose write_delay_cycles has elapsed.
+        while (self._b_delay_queue and self._b_delay_queue[0][0] <= cur_cycle):
+            _, write_tx = self._b_delay_queue.popleft()
+            ready_writes.append(write_tx)
+
+        return (ready_reads, ready_writes)
+
+
 # This class simulates a memory-mapped AXI interface. Programs compiled with
 # the `coralnpu_v2_binary` rule will have access to TCM (Tightly-Coupled Memory)
 # and simulated external memory (`EXTMEM`).
@@ -184,13 +652,41 @@ class CoreMiniAxiInterface:
         ext_mem_base_addr=0x20000000,
         ext_mem_size=(4 * 1024 * 1024),
         read_delay_cycles=0,
+        write_delay_cycles=0,
+        max_tx=None,
+        ext_bus_width_bits=None,
+        check_hazards=True,
         **kwargs
     ):
+        """Initializes the CoreMiniAxiInterface cocotb testbench bridge.
+
+        External memory responses on ``io_axi_master`` pass through a unified
+        1-port half-duplex bus scheduler with a 2-cycle baseline handshake
+        pipeline (AR/AW+W at cycle E0 -> R/B latched by DUT at cycle E2).
+        With delays and narrow-bus serialization, effective handshake latency
+        is ``2 + delay_cycles + (beat_cycles - 1)``.
+        """
         # Allow overriding clock_ns from plusargs or environment.
         if "CLOCK_NS" in cocotb.plusargs:
-            clock_ns = float(cocotb.plusargs["CLOCK_NS"])
+            clock_ns_raw = str(cocotb.plusargs["CLOCK_NS"]).strip()
+            if clock_ns_raw:
+                clock_ns = float(clock_ns_raw)
         elif "COCOTB_CLOCK_NS" in os.environ:
-            clock_ns = float(os.environ["COCOTB_CLOCK_NS"])
+            clock_ns_raw = os.environ["COCOTB_CLOCK_NS"].strip()
+            if clock_ns_raw:
+                clock_ns = float(clock_ns_raw)
+
+        (
+            read_delay_cycles,
+            write_delay_cycles,
+            max_tx,
+            ext_bus_width_bits,
+        ) = _validate_axi_bus_config(
+            read_delay_cycles=read_delay_cycles,
+            write_delay_cycles=write_delay_cycles,
+            max_tx=max_tx,
+            ext_bus_width_bits=ext_bus_width_bits,
+        )
 
         self.dut = dut
         self.dut.io_aclk.value = 0
@@ -230,6 +726,18 @@ class CoreMiniAxiInterface:
         self.memory_base_addr = ext_mem_base_addr
         self.memory = np.zeros([ext_mem_size], dtype=np.uint8)
         self.read_delay_cycles = read_delay_cycles
+        self.write_delay_cycles = write_delay_cycles
+        self.max_tx = max_tx
+        self.ext_bus_width_bits = ext_bus_width_bits
+        self.check_hazards = check_hazards
+        self._inflight = _AxiInFlightTracker(self.max_tx)
+        self._hazard_tracker = _AxiHazardTracker(enabled=self.check_hazards)
+        self._bus_scheduler = _HalfDuplexBusScheduler(
+            read_delay_cycles=self.read_delay_cycles,
+            write_delay_cycles=self.write_delay_cycles,
+            ext_bus_width_bits=self.ext_bus_width_bits,
+        )
+        self._reset_inflight_state()
         self.master_arfifo = Queue()
         self.master_awfifo = Queue()
         self.master_rfifo = Queue()
@@ -242,6 +750,14 @@ class CoreMiniAxiInterface:
         self.slave_bfifo = Queue()
         self._agents = []
 
+    def _reset_inflight_state(self):
+        self._cycle = 0
+        self._pending_r_complete = 0
+        self._pending_b_complete = 0
+        self._inflight.reset()
+        self._hazard_tracker.reset()
+        self._bus_scheduler.reset()
+
     def _start_agents(self):
         self._agents = [
             cocotb.start_soon(self._monitor_agent()),
@@ -250,8 +766,6 @@ class CoreMiniAxiInterface:
             cocotb.start_soon(self.slave_awagent()),
             cocotb.start_soon(self.slave_wagent()),
             cocotb.start_soon(self.slave_aragent()),
-            cocotb.start_soon(self.memory_write_agent()),
-            cocotb.start_soon(self.memory_read_agent()),
         ]
 
     async def init(self):
@@ -316,14 +830,72 @@ class CoreMiniAxiInterface:
                 await RisingEdge(self.dut.io_aclk)
                 self.axi_slave_write_data.clear_valid()
 
+    def _emit_read_beat(self, ardata: dict, beat_idx: int) -> None:
+        data = self.read_memory(ardata)
+        if data is None:
+            rdata = {
+                "id": ardata["id"],
+                "data": 0,
+                "resp": AxiResp.SLVERR,
+                "last": 1 if (beat_idx == ardata["len"]) else 0,
+            }
+        else:
+            rdata = {
+                "id": ardata["id"],
+                "data": convert_to_binary_value(data),
+                "resp": AxiResp.OKAY,
+                "last": 1 if (beat_idx == ardata["len"]) else 0,
+            }
+        self.master_rfifo.put_nowait(rdata)
+
+    def _commit_write_tx(self, write_tx: dict) -> None:
+        awdata = write_tx["awdata"]
+        data = []
+        strb = []
+        for wdata in write_tx["w_beats"]:
+            line = np.frombuffer(wdata["data"], dtype=np.uint8)
+            data.append(list(reversed(line)))
+            strb.append(list(reversed(wdata["strb"])))
+        ret = self.write_memory({
+            "addr": awdata["addr"],
+            "size": awdata["size"],
+            "len": awdata["len"],
+            "data": data,
+            "strb": strb,
+        })
+        bdata = {
+            "id": awdata["id"],
+            "resp": AxiResp.OKAY if ret else AxiResp.SLVERR,
+        }
+        self.master_bfifo.put_nowait(bdata)
+
     async def _monitor_agent(self):
+        self._reset_inflight_state()
         self.dut.io_axi_slave_write_resp_ready.value = 1
         self.dut.io_axi_slave_read_data_ready.value = 1
-        self.dut.io_axi_master_read_addr_ready.value = 1
-        self.dut.io_axi_master_write_addr_ready.value = 1
-        self.dut.io_axi_master_write_data_ready.value = 1
+        self.dut.io_axi_master_read_addr_ready.value = int(
+            self._inflight.ar_ready
+        )
+        self.dut.io_axi_master_write_addr_ready.value = int(
+            self._inflight.aw_ready
+        )
+        self.dut.io_axi_master_write_data_ready.value = int(
+            self._inflight.w_ready
+        )
         while True:
             await RisingEdge(self.dut.io_aclk)
+            cur_cycle = self._cycle
+            self._cycle += 1
+
+            if self._pending_r_complete > 0:
+                self._inflight.on_r_complete(self._pending_r_complete)
+                self._hazard_tracker.on_r_complete(self._pending_r_complete)
+                self._pending_r_complete = 0
+            if self._pending_b_complete > 0:
+                self._inflight.on_b_complete(self._pending_b_complete)
+                self._hazard_tracker.on_b_complete(self._pending_b_complete)
+                self._pending_b_complete = 0
+
             # slave_bagent
             if self.dut.io_axi_slave_write_resp_valid.value == 1:
                 try:
@@ -363,74 +935,112 @@ class CoreMiniAxiInterface:
                     print("X seen in slave_ragent: " + str(e))
 
             # master_aragent
-            if self.dut.io_axi_master_read_addr_valid.value == 1:
+            if (self.dut.io_axi_master_read_addr_valid.value == 1
+                    and self._inflight.ar_ready):
                 try:
-                    ardata = dict()
-                    ardata[
-                        "id"
-                    ] = self.dut.io_axi_master_read_addr_bits_id.value.to_unsigned(
-                    )
-                    ardata[
-                        "addr"
-                    ] = self.dut.io_axi_master_read_addr_bits_addr.value.to_unsigned(
-                    )
-                    ardata[
-                        "size"
-                    ] = self.dut.io_axi_master_read_addr_bits_size.value.to_unsigned(
-                    )
-                    ardata[
-                        "len"
-                    ] = self.dut.io_axi_master_read_addr_bits_len.value.to_unsigned(
-                    )
-                    ardata[
-                        "burst"
-                    ] = self.dut.io_axi_master_read_addr_bits_burst.value.to_unsigned(
-                    )
-                    await self.master_arfifo.put(ardata)
+                    ardata = {
+                        "id":
+                        self.dut.io_axi_master_read_addr_bits_id.value.
+                        to_unsigned(),
+                        "addr":
+                        self.dut.io_axi_master_read_addr_bits_addr.value.
+                        to_unsigned(),
+                        "size":
+                        self.dut.io_axi_master_read_addr_bits_size.value.
+                        to_unsigned(),
+                        "len":
+                        self.dut.io_axi_master_read_addr_bits_len.value.
+                        to_unsigned(),
+                        "burst":
+                        self.dut.io_axi_master_read_addr_bits_burst.value.
+                        to_unsigned(),
+                        "accept_cycle":
+                        cur_cycle,
+                    }
                 except Exception as e:
                     print("X seen in master_aragent: " + str(e))
-                    raise e
+                    raise
+                self._hazard_tracker.on_ar_accept(
+                    ardata["id"], ardata["addr"], ardata["size"], ardata["len"]
+                )
+                self._inflight.on_ar_accept()
+                self._bus_scheduler.enqueue_read(ardata)
 
             # master_awagent
-            if self.dut.io_axi_master_write_addr_valid.value == 1:
+            if (self.dut.io_axi_master_write_addr_valid.value == 1
+                    and self._inflight.aw_ready):
                 try:
-                    awdata = dict()
-                    awdata[
-                        "id"
-                    ] = self.dut.io_axi_master_write_addr_bits_id.value.to_unsigned(
-                    )
-                    awdata[
-                        "addr"
-                    ] = self.dut.io_axi_master_write_addr_bits_addr.value.to_unsigned(
-                    )
-                    awdata[
-                        "size"
-                    ] = self.dut.io_axi_master_write_addr_bits_size.value.to_unsigned(
-                    )
-                    awdata[
-                        "len"
-                    ] = self.dut.io_axi_master_write_addr_bits_len.value.to_unsigned(
-                    )
-                    await self.master_awfifo.put(awdata)
+                    awdata = {
+                        "id":
+                        self.dut.io_axi_master_write_addr_bits_id.value.
+                        to_unsigned(),
+                        "addr":
+                        self.dut.io_axi_master_write_addr_bits_addr.value.
+                        to_unsigned(),
+                        "size":
+                        self.dut.io_axi_master_write_addr_bits_size.value.
+                        to_unsigned(),
+                        "len":
+                        self.dut.io_axi_master_write_addr_bits_len.value.
+                        to_unsigned(),
+                        "accept_cycle":
+                        cur_cycle,
+                    }
                 except Exception as e:
                     print("X seen in master_awagent: " + str(e))
+                    raise
+                self._inflight.on_aw_accept()
+                self._hazard_tracker.on_aw_accept(awdata["id"], awdata["addr"])
+                self._bus_scheduler.enqueue_aw(awdata)
 
             # master_wagent
-            if self.dut.io_axi_master_write_data_valid.value == 1:
+            if (self.dut.io_axi_master_write_data_valid.value == 1
+                    and self._inflight.w_ready):
                 try:
-                    wdata = dict()
-                    wdata[
-                        "data"
-                    ] = self.dut.io_axi_master_write_data_bits_data.value.to_bytes(
-                        byteorder="big"
-                    )
-                    wdata["strb"
-                          ] = self.dut.io_axi_master_write_data_bits_strb.value
-                    wdata["last"
-                          ] = self.dut.io_axi_master_write_data_bits_last.value
-                    await self.master_wfifo.put(wdata)
+                    strb_val = self.dut.io_axi_master_write_data_bits_strb.value
+                    last_val = self.dut.io_axi_master_write_data_bits_last.value
+                    strb_mask = strb_val.to_unsigned()
+                    w_last = int(last_val)
+                    wdata = {
+                        "data":
+                        self.dut.io_axi_master_write_data_bits_data.value.
+                        to_bytes(byteorder="big"),
+                        "strb":
+                        strb_val,
+                        "last":
+                        w_last,
+                        "accept_cycle":
+                        cur_cycle,
+                    }
                 except Exception as e:
                     print("X seen in master_wagent: " + str(e))
+                    raise
+                self._inflight.on_w_accept(w_last)
+                self._hazard_tracker.on_w_accept(strb_mask, w_last)
+                self._bus_scheduler.enqueue_w(wdata)
+
+            ready_reads, ready_writes = self._bus_scheduler.step(cur_cycle)
+            for ardata, beat_idx in ready_reads:
+                self._emit_read_beat(ardata, beat_idx)
+            for write_tx in ready_writes:
+                self._commit_write_tx(write_tx)
+
+            if self.max_tx is not None:
+                await FallingEdge(self.dut.io_aclk)
+                ar_ready, aw_ready, w_ready = self._inflight.update_ready(
+                    ar_valid=(
+                        self.dut.io_axi_master_read_addr_valid.value == 1
+                    ),
+                    aw_valid=(
+                        self.dut.io_axi_master_write_addr_valid.value == 1
+                    ),
+                    w_valid=(
+                        self.dut.io_axi_master_write_data_valid.value == 1
+                    ),
+                )
+                self.dut.io_axi_master_read_addr_ready.value = int(ar_ready)
+                self.dut.io_axi_master_write_addr_ready.value = int(aw_ready)
+                self.dut.io_axi_master_write_data_ready.value = int(w_ready)
 
     async def slave_aragent(self, timeout=4096):
         self.axi_slave_read_addr.clear_valid()
@@ -451,29 +1061,6 @@ class CoreMiniAxiInterface:
                 await RisingEdge(self.dut.io_aclk)
                 self.axi_slave_read_addr.clear_valid()
 
-    async def memory_read_agent(self):
-        while True:
-            ardata = await self.master_arfifo.get()
-            if self.read_delay_cycles > 0:
-                await ClockCycles(self.dut.io_aclk, self.read_delay_cycles)
-            data = self.read_memory(ardata)
-            if data is None:
-                for i in range(0, ardata["len"] + 1):
-                    rdata = dict()
-                    rdata["id"] = ardata["id"]
-                    rdata["data"] = 0
-                    rdata["resp"] = AxiResp.SLVERR
-                    rdata["last"] = 1 if (i == ardata["len"]) else 0
-                    await self.master_rfifo.put(rdata)
-            else:
-                for i in range(0, ardata["len"] + 1):
-                    rdata = dict()
-                    rdata["id"] = ardata["id"]
-                    rdata["data"] = convert_to_binary_value(data)
-                    rdata["resp"] = AxiResp.OKAY
-                    rdata["last"] = 1 if (i == ardata["len"]) else 0
-                    await self.master_rfifo.put(rdata)
-
     async def master_ragent(self, timeout=4096):
         self.axi_master_read_data.clear_valid()
         while True:
@@ -484,6 +1071,8 @@ class CoreMiniAxiInterface:
             while True:
                 await FallingEdge(self.dut.io_aclk)
                 if self.axi_master_read_data.ready_signal.value == 1:
+                    if int(rdata["last"]) == 1:
+                        self._pending_r_complete += 1
                     break
                 timeout_count += 1
                 if timeout_count >= timeout:
@@ -492,32 +1081,6 @@ class CoreMiniAxiInterface:
             if self.master_rfifo.empty():
                 await RisingEdge(self.dut.io_aclk)
                 self.axi_master_read_data.clear_valid()
-
-    async def memory_write_agent(self):
-        while True:
-            awdata = await self.master_awfifo.get()
-            data = []
-            strb = []
-            while True:
-                wdata = await self.master_wfifo.get()
-                line = np.frombuffer(wdata["data"], dtype=np.uint8)
-                data.append(list(reversed(line)))
-                strb.append(list(reversed(wdata["strb"])))
-                if wdata["last"]:
-                    break
-            assert len(data) == awdata["len"] + 1
-            assert len(strb) == awdata["len"] + 1
-            ret = self.write_memory({
-                "addr": awdata["addr"],
-                "size": awdata["size"],
-                "len": awdata["len"],
-                "data": data,
-                "strb": strb,
-            })
-            bdata = dict()
-            bdata["id"] = awdata["id"]
-            bdata["resp"] = AxiResp.OKAY if ret else AxiResp.SLVERR
-            await self.master_bfifo.put(bdata)
 
     async def master_bagent(self, timeout=4096):
         self.axi_master_write_resp.clear_valid()
@@ -529,6 +1092,7 @@ class CoreMiniAxiInterface:
             while True:
                 await FallingEdge(self.dut.io_aclk)
                 if self.axi_master_write_resp.ready_signal.value == 1:
+                    self._pending_b_complete += 1
                     break
                 timeout_count += 1
                 if timeout_count >= timeout:
@@ -543,6 +1107,7 @@ class CoreMiniAxiInterface:
         for task in self._agents:
             task.kill()
         self._agents = []
+        self._reset_inflight_state()
 
         # 2. Purge all Python AXI FIFO queues across the reset boundary
         for q in [
