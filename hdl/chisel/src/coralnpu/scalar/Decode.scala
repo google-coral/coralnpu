@@ -1119,7 +1119,8 @@ class DispatchV2(p: Parameters) extends Dispatch(p) {
       val is_vcsr_csr  = csr_address === CsrAddress.VCSR
       val is_debug_csr = csr_bits_index(11, 4) === 0x7b.U
       val csr_op_valid =
-        csr_address_valid && !is_csr_rv32_only && (!is_vcsr_csr || p.enableRvv.B) &&
+        csr_address_valid && csr_address =/= CsrAddress.RESERVED && !is_csr_rv32_only &&
+          (!is_vcsr_csr || p.enableRvv.B) &&
           !(is_csr_write && is_csr_read_only) && (!is_debug_csr || io.debug_mode)
       // Stall reads of vxsat (0x009), vcsr (0x00F), and (when VME is enabled)
       // mtype (0xC23) until the vector unit is idle. These CSRs can be
