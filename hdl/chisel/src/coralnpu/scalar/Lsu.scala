@@ -50,7 +50,7 @@ class Lsu(p: Parameters) extends Module {
     val fault = Valid(new LsuFaultInfo(p))
 
     // RVV config state
-    val vlUpdate      = Option.when(p.enableRvv)(Output(Valid(UInt(log2Ceil(p.rvvVlen + 1).W))))
+    val vlUpdate      = Option.when(p.enableRvv)(Output(Valid(UInt(BitWidthForInt(p.rvvVlen)))))
     val ffLoadActive  = Option.when(p.enableRvv)(Output(Bool()))
     val queueCapacity = Output(UInt(3.W))
     val active        = Output(Bool())
@@ -197,7 +197,7 @@ class LsuUOp(p: Parameters) extends Bundle {
   val emul_data_orig = Option.when(p.enableRvv) { UInt(3.W) }
   val nfields        = Option.when(p.enableRvv) { UInt(3.W) }
   val strict         = Option.when(p.enableRvv) { Bool() }
-  val vl             = Option.when(p.enableRvv) { UInt(log2Ceil(p.rvvVlen + 1).W) }
+  val vl             = Option.when(p.enableRvv) { UInt(BitWidthForInt(p.rvvVlen)) }
   val vstart         = Option.when(p.enableRvv) { UInt(log2Ceil(p.rvvVlen).W) }
   // Whether or not a vector L/S instruction is masked. Unused in other ops.
   val masked         = Option.when(p.enableRvv) { Bool() }
@@ -1838,7 +1838,7 @@ class LsuSuperSlot(p: Parameters) extends Module {
     val active          = Bool()
     val storeComplete   = Bool()
     val fault           = Output(Valid(new LsuFaultInfo(p)))
-    val vlUpdate        = Option.when(p.enableRvv)(Output(Valid(UInt(log2Ceil(p.rvvVlen + 1).W))))
+    val vlUpdate        = Option.when(p.enableRvv)(Output(Valid(UInt(BitWidthForInt(p.rvvVlen)))))
     val ffActive        = Option.when(p.enableRvv)(Output(Bool()))
   })
 
@@ -2096,7 +2096,7 @@ class LsuV3(p: Parameters) extends Lsu(p) {
   val flushCmd = RegInit(MakeInvalid(new FlushCmd(p)))
 
   // Accept instructions based on available space.
-  val validSums = io.req.map(_.valid).scan(0.U(log2Ceil(p.instructionLanes + 1).W))(_ + _)
+  val validSums = io.req.map(_.valid).scan(0.U(BitWidthForInt(p.instructionLanes)))(_ + _)
   for (i <- 0 until p.instructionLanes) {
     io.req(i).ready := (validSums(i) < rs.io.nSpace) && !flushCmd.valid
   }
@@ -2192,7 +2192,7 @@ class LsuV3(p: Parameters) extends Lsu(p) {
 
   if (p.enableRvv) {
     val rsEntries = math.max(4, p.instructionLanes)
-    val rsFfCount = RegInit(0.U(log2Ceil(rsEntries + 1).W))
+    val rsFfCount = RegInit(0.U(BitWidthForInt(rsEntries)))
     val rsFfEnq   = PopCount(ops.map(o => o.valid && o.bits.faultOnlyFirst.get))
     val rsFfDeq   = (slot.io.uop.fire && slot.io.uop.bits.faultOnlyFirst.get).asUInt
     rsFfCount := Mux(rs.io.flush, 0.U, rsFfCount + rsFfEnq - rsFfDeq)
