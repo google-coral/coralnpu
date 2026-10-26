@@ -64,4 +64,17 @@ object CsrAddress extends ChiselEnum {
   val KSCM2         = Value(0xfcc.U(12.W))
   val KSCM3         = Value(0xfd0.U(12.W))
   val KSCM4         = Value(0xfd4.U(12.W))
+
+  def isReadOnly(index: UInt): Bool = index(11, 10) === 3.U
+
+  def isSupported(index: UInt, xlen: Int): Bool = {
+    val (address, known) = safe(index)
+    val rv32Only         = if (xlen == 64) {
+      address.isOneOf(MSTATUSH, MCYCLEH, MINSTRETH, CYCLEH, INSTRETH)
+    } else { false.B }
+    known && index =/= RESERVED.asUInt && !rv32Only
+  }
+
+  def canAccess(index: UInt, xlen: Int, write: Bool): Bool =
+    isSupported(index, xlen) && !(write && isReadOnly(index))
 }

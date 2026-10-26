@@ -332,8 +332,8 @@ class Csr(p: Parameters) extends Module {
   val mstatus_sd = (fs_val === 3.U) || (vs_val === 3.U) || (ms_val === 3.U)
 
   // Decode the Index.
-  val (csr_address, csr_address_valid) = CsrAddress.safe(req.bits.index)
-  assert(!(req.valid && !csr_address_valid))
+  val (csr_address, _) = CsrAddress.safe(req.bits.index)
+  assert(!(req.valid && !CsrAddress.isSupported(req.bits.index, p.xlen)))
   val fflagsEn        = csr_address === CsrAddress.FFLAGS
   val frmEn           = csr_address === CsrAddress.FRM
   val fcsrEn          = csr_address === CsrAddress.FCSR
@@ -907,9 +907,7 @@ class Csr(p: Parameters) extends Module {
       .getOrElse(Seq())
   )
 
-  val is_read_only = req.bits.index(11, 10) === 3.U
-
-  io.trace.valid := is_csr_write && !is_read_only
+  io.trace.valid := is_csr_write && CsrAddress.canAccess(req.bits.index, p.xlen, true.B)
   io.trace.addr  := req.bits.index
   io.trace.data  := trace_data
 
