@@ -1104,9 +1104,9 @@ class DispatchV2(p: Parameters) extends Dispatch(p) {
       )
       val csr_bits_index                   = io.inst(0).bits.inst(31, 20)
       val (csr_address, csr_address_valid) = CsrAddress.safe(csr_bits_index)
-      val is_csr_write     = !(csr.bits.isOneOf(CsrOp.CSRRS, CsrOp.CSRRC) && rs1Addr(0) === 0.U)
-      val is_csr_read_only = csr_bits_index(11, 10) === 3.U
-      val is_csr_rv32_only = if (p.xlen == 64) {
+      val is_csr_write                     = CsrOp.writesRegister(csr.bits, rs1Addr(0))
+      val is_csr_read_only                 = csr_bits_index(11, 10) === 3.U
+      val is_csr_rv32_only                 = if (p.xlen == 64) {
         csr_address.isOneOf(
           CsrAddress.MSTATUSH,
           CsrAddress.MCYCLEH,
