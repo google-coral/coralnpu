@@ -611,6 +611,20 @@ class CsrSpec extends AnyFreeSpec with ChiselSim {
         assert(csrRead(0xc80) == BigInt("11223344", 16), "cycleh write must not mutate mcycleh")
         assert(csrRead(0xc02) == BigInt("ddeeff00", 16), "instret write must not mutate minstret")
         assert(csrRead(0xc82) == BigInt("99aabbcc", 16), "instreth write must not mutate minstreth")
+
+        // Writes to one half keep instructions that retire in the same cycle in the other half
+        csrWrite(0x320, BigInt(0))
+        csrWrite(0xb82, BigInt(0))
+        csrWrite(0xb02, BigInt("ffffffff", 16))
+        dut.io.counters.nRetired.poke(1.U)
+        csrWrite(0xb02, BigInt(7))
+        dut.io.counters.nRetired.poke(0.U)
+        assert(csrRead(0xb82) == 1, "minstret write must keep the carry into minstreth")
+        // Counts in both cycles of csrWrite, the second one writes minstreth
+        dut.io.counters.nRetired.poke(2.U)
+        csrWrite(0xb82, BigInt(3))
+        dut.io.counters.nRetired.poke(0.U)
+        assert(csrRead(0xb02) == 11, "minstreth write must keep retiring instructions")
       }
 
       // 6. Debug CSR read/write handling (dpc, dcsr, and debug_pc)

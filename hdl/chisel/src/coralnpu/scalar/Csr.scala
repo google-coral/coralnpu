@@ -698,8 +698,8 @@ class Csr(p: Parameters) extends Module {
     minstret := MuxCase(
       minstret,
       Seq(
-        minstret_hi_written                 -> Cat(wdata, minstret(31, 0)),
-        minstret_lo_written                 -> Cat(minstret(63, 32), wdata),
+        minstret_hi_written                 -> Cat(wdata, minstret_val(31, 0)),
+        minstret_lo_written                 -> Cat(minstret_val(63, 32), wdata),
         (minstretThisCycle_delayed =/= 0.U) -> (minstret + minstretThisCycle_delayed)
       )
     )
