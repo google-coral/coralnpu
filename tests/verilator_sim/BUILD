@@ -171,6 +171,17 @@ template_rule(
                 "VERILATOR_MODEL=VRvvCoreMiniVerificationAxi",
             ],
         },
+        "vme_core_mini_axi_tb": {
+            "srcs": [
+                "@coralnpu_hw//hdl/chisel/src/coralnpu:VVmeCoreMiniAxi_parameters.h",
+            ] + CORE_MINI_AXI_TB_CC_LIBRARY_COMMON_SRCS,
+            "deps": [
+                "//hdl/chisel/src/coralnpu:vme_core_mini_axi_cc_library",
+            ] + CORE_MINI_AXI_TB_CC_LIBRARY_COMMON_DEPS,
+            "defines": [
+                "VERILATOR_MODEL=VVmeCoreMiniAxi",
+            ],
+        },
     },
     hdrs = [
         "coralnpu/core_mini_axi_tb.h",
@@ -226,6 +237,11 @@ template_rule(
         "rvv_core_mini_verification_axi_sim": {
             "deps": [
                 ":rvv_core_mini_verification_axi_tb",
+            ] + CORE_MINI_AXI_SIM_CC_BINARY_COMMON_DEPS,
+        },
+        "vme_core_mini_axi_sim": {
+            "deps": [
+                ":vme_core_mini_axi_tb",
             ] + CORE_MINI_AXI_SIM_CC_BINARY_COMMON_DEPS,
         },
     },

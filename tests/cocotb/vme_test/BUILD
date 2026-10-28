@@ -13,8 +13,21 @@
 # limitations under the License.
 
 load("@coralnpu_hw//third_party/python:requirements.bzl", "requirement")
+load("//rules:coco_tb.bzl", "cocotb_test_suite")
 load("//rules:coralflow_test.bzl", "coralflow_test")
 load("//rules:coralnpu_v2.bzl", "coralnpu_v2_binary")
+load(
+    "//tests/cocotb:build_defs.bzl",
+    "VCS_BUILD_ARGS",
+    "VCS_DEFINES",
+    "VCS_TEST_ARGS",
+)
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "vme_power_bench.py",
+])
 
 VME_TEST_TESTCASES = [
     "vme_mset_csr_test",
@@ -93,6 +106,147 @@ coralflow_test(
         requirement("tqdm"),
         "@bazel_tools//tools/python/runfiles",
     ],
+)
+
+_VME_POWER_BENCH_ELFS = [
+    ":vme_gemm_fp32_32x64x32_2x2_tile_power_bench.elf",
+    ":vme_gemm_int8_32x256x32_2x2_tile_power_bench.elf",
+]
+
+cocotb_test_suite(
+    name = "vme_gemm_int8_32x256x32_power_test",
+    simulators = [
+        "verilator",
+        "vcs",
+    ],
+    testcases = ["int8_32x256x32"],
+    tests_kwargs = {
+        "waves": False,
+        "hdl_toplevel": "VmeCoreMiniAxi",
+        "seed": "42",
+        "tags": ["manual"],
+        "test_module": ["vme_power_bench.py"],
+        "deps": [
+            "//coralnpu_test_utils:core_mini_axi_sim_interface",
+            "//coralnpu_test_utils/sim_backends:verilator_test_fixture",
+            requirement("tqdm"),
+            "@bazel_tools//tools/python/runfiles",
+        ],
+        "data": _VME_POWER_BENCH_ELFS,
+        "size": "medium",
+    },
+    vcs_add_ci_tags = False,
+    vcs_build_args = VCS_BUILD_ARGS,
+    vcs_data = _VME_POWER_BENCH_ELFS + [
+        "//tests/cocotb:coverage_exclude.cfg",
+        "//hdl/verilog:dpi_files",
+    ],
+    vcs_defines = dict(
+        VCS_DEFINES,
+        ZVTBF16FMM_ON = "",
+        ZVTI16I32MM_ON = "",
+        ZVT_ON = "",
+    ),
+    vcs_test_args = VCS_TEST_ARGS,
+    vcs_verilog_sources = [
+        "//hdl/chisel/src/coralnpu/prod:vme_core_mini_axi_prod_cc_library_verilog",
+    ],
+    verilator_model = "//tests/cocotb:vme_core_mini_axi_model",
+)
+
+cocotb_test_suite(
+    name = "vme_gemm_fp32_32x64x32_power_test",
+    simulators = [
+        "verilator",
+        "vcs",
+    ],
+    testcases = ["fp32_32x64x32"],
+    tests_kwargs = {
+        "waves": False,
+        "hdl_toplevel": "VmeCoreMiniAxi",
+        "seed": "42",
+        "tags": ["manual"],
+        "test_module": ["vme_power_bench.py"],
+        "deps": [
+            "//coralnpu_test_utils:core_mini_axi_sim_interface",
+            "//coralnpu_test_utils/sim_backends:verilator_test_fixture",
+            requirement("tqdm"),
+            "@bazel_tools//tools/python/runfiles",
+        ],
+        "data": _VME_POWER_BENCH_ELFS,
+        "size": "medium",
+    },
+    vcs_add_ci_tags = False,
+    vcs_build_args = VCS_BUILD_ARGS,
+    vcs_data = _VME_POWER_BENCH_ELFS + [
+        "//tests/cocotb:coverage_exclude.cfg",
+        "//hdl/verilog:dpi_files",
+    ],
+    vcs_defines = dict(
+        VCS_DEFINES,
+        ZVTBF16FMM_ON = "",
+        ZVTI16I32MM_ON = "",
+        ZVT_ON = "",
+    ),
+    vcs_test_args = VCS_TEST_ARGS,
+    vcs_verilog_sources = [
+        "//hdl/chisel/src/coralnpu/prod:vme_core_mini_axi_prod_cc_library_verilog",
+    ],
+    verilator_model = "//tests/cocotb:vme_core_mini_axi_model",
+)
+
+# Split-flow VCS RTL FSDB waveform targets for PrimeTime RTL power estimation.
+# Emits buildable VcsSimulationInfo targets:
+#   //tests/cocotb/vme_test:vcs_vme_gemm_power_500mhz_fsdb_int8_32x256x32_run
+#   //tests/cocotb/vme_test:vcs_vme_gemm_power_500mhz_fsdb_fp32_32x64x32_run
+cocotb_test_suite(
+    name = "vme_gemm_power_500mhz_fsdb",
+    add_ci_tags = False,
+    name_fsdb_after_test = True,
+    simulators = ["vcs"],
+    split_build_test = True,
+    testcases = [
+        "int8_32x256x32",
+        "fp32_32x64x32",
+    ],
+    tests_kwargs = {
+        "hdl_toplevel": "VmeCoreMiniAxi",
+        "tags": ["manual"],
+        "waves": True,
+        "seed": "42",
+        "test_module": ["vme_power_bench.py"],
+        "deps": [
+            "//coralnpu_test_utils:core_mini_axi_sim_interface",
+            "//coralnpu_test_utils/sim_backends:verilator_test_fixture",
+            requirement("tqdm"),
+            "@bazel_tools//tools/python/runfiles",
+        ],
+        "data": _VME_POWER_BENCH_ELFS,
+        "size": "large",
+        "extra_env": [
+            "CORALFLOW_TARGET=vcs",
+            "CORALFLOW_HIGHMEM=0",
+        ],
+    },
+    vcs_build_args = VCS_BUILD_ARGS + ["+vcs+fsdbon"],
+    vcs_data = _VME_POWER_BENCH_ELFS + [
+        "//hdl/verilog:dpi_files",
+        "//tests/cocotb:coverage_exclude.cfg",
+        "//tests/cocotb:xprop.cfg",
+    ],
+    vcs_defines = dict(
+        VCS_DEFINES,
+        ZVTBF16FMM_ON = "",
+        ZVTI16I32MM_ON = "",
+        ZVT_ON = "",
+    ),
+    vcs_test_args = VCS_TEST_ARGS + [
+        "+vcs+fsdbon",
+        "+fsdb+mda",
+        "+fsdb+struct",
+        "+CLOCK_NS=2.0",
+    ],
+    vcs_verilog_sources = ["//hdl/chisel/src/coralnpu/prod:vme_core_mini_axi_prod_cc_library_verilog"],
 )
 
 coralnpu_v2_binary(
@@ -175,4 +329,30 @@ coralnpu_v2_binary(
     name = "vme_misaligned_test",
     srcs = ["vme_misaligned_test.cc"],
     hdrs = ["vme_test_utils.h"],
+)
+
+coralnpu_v2_binary(
+    name = "vme_gemm_int8_32x256x32_2x2_tile_power_bench",
+    srcs = ["vme_gemm_int8_power_bench.cc"],
+    hdrs = [
+        "vme_gemm_int8_kernel.h",
+        "vme_test_utils.h",
+    ],
+    copts = [
+        "-std=c++20",
+        "-O3",
+    ],
+)
+
+coralnpu_v2_binary(
+    name = "vme_gemm_fp32_32x64x32_2x2_tile_power_bench",
+    srcs = ["vme_gemm_fp32_power_bench.cc"],
+    hdrs = [
+        "vme_gemm_fp32_kernel.h",
+        "vme_test_utils.h",
+    ],
+    copts = [
+        "-std=c++20",
+        "-O3",
+    ],
 )
