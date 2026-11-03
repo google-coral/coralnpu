@@ -23,6 +23,15 @@ from tests.isg.gen.rvv_constraints import (
     is_rvv_op,
 )
 from tests.isg.gen.traps import ILLEGAL_WORDS, is_trap_op, synthesize_trap
+from tests.isg.gen.zvt_constraints import (
+    ALL_ZVT_OPS,
+    EPOCH_SAFE_RVV_OPS,
+    MatrixState,
+    TileShadow,
+    close_matrix_epoch,
+    is_zvt_op,
+    synthesize_zvt_instruction,
+)
 
 DATA_BASE_REG = 31  # Default base register for isg_scratch address
 SCRATCH_SIZE = 2048  # Scratchpad size in bytes
@@ -221,6 +230,7 @@ CSR_MIP = 0x344
 CSR_VL = 0xC20
 CSR_VTYPE = 0xC21
 CSR_VLENB = 0xC22
+CSR_MTYPE = 0xC23
 
 # CSRs the payload may write. When traps are enabled, mscratch holds the trap
 # handler's save-area pointer and must not be clobbered by the payload.
@@ -273,6 +283,7 @@ SAFE_READABLE_CSRS = {
     CSR_VL,
     CSR_VTYPE,
     CSR_VLENB,
+    CSR_MTYPE,
 }
 
 # Symbolic CSR names accepted by the validator.
@@ -295,6 +306,7 @@ CSR_NAMES = {
     "vl": CSR_VL,
     "vtype": CSR_VTYPE,
     "vlenb": CSR_VLENB,
+    "mtype": CSR_MTYPE,
 }
 
 
@@ -774,6 +786,8 @@ def synthesize_instruction(
     last_store_size: Optional[int] = None,
     vstate: Optional[VectorState] = None,
     prev_vrd: Optional[int] = None,
+    mstate: Optional[MatrixState] = None,
+    tile_shadow: Optional[TileShadow] = None,
     base_reg: int = DATA_BASE_REG,
     avoid_gpr: AvoidRegs = None,
     avoid_fpr: AvoidRegs = None,
@@ -795,6 +809,8 @@ def synthesize_instruction(
       last_store_size: Size in bytes of the preceding store.
       vstate: Vector state tracker for RVV operations.
       prev_vrd: Most recent VRF destination, preferred as vs2 (vector RAW chains).
+      mstate: Matrix state tracker for Zvt operations.
+      tile_shadow: Tile shadow memory tracker for Zvt operations.
       base_reg: GPR index holding the scratchpad base address.
       avoid_gpr: Optional GPR or set of GPRs excluded from rd/rs1/rs2 (used in rob_saturation).
       avoid_fpr: Optional FPR or set of FPRs excluded from fd/fs1/fs2/fs3 (used in rob_saturation).
@@ -803,7 +819,42 @@ def synthesize_instruction(
     Returns:
       (lines, produced_rd, produced_frd, new_store_offset, new_store_size, produced_vrd).
     """
+    lines: List[str] = []
+    produced_rd: Optional[int] = None
+    produced_frd: Optional[int] = None
+    produced_vrd: Optional[int] = None
+    new_store_offset: Optional[int] = last_store_offset
+    new_store_size: Optional[int] = last_store_size
+
+    if is_zvt_op(op):
+        if mstate is None:
+            mstate = MatrixState()
+        if tile_shadow is None:
+            tile_shadow = TileShadow()
+        zvt_lines, new_vrd, new_rd = synthesize_zvt_instruction(
+            op=op,
+            mstate=mstate,
+            tile_shadow=tile_shadow,
+            vstate=vstate,
+            rng=rng,
+            prev_vrd=prev_vrd,
+            base_reg=base_reg,
+            avoid_gpr=avoid_gpr,
+        )
+        lines.extend(zvt_lines)
+        return (
+            lines,
+            new_rd,
+            produced_frd,
+            new_store_offset,
+            new_store_size,
+            new_vrd,
+        )
     if is_rvv_op(op):
+        if mstate is not None and mstate.in_epoch:
+            if op not in EPOCH_SAFE_RVV_OPS or (vstate is not None
+                                                and vstate.vl != 16):
+                lines.extend(close_matrix_epoch(mstate, vstate))
         if vstate is None:
             vstate = VectorState()
         rvv_lines, new_vrd, new_rd, new_frd = bind_rvv_instruction(
@@ -815,8 +866,13 @@ def synthesize_instruction(
             avoid_gpr=avoid_gpr,
             avoid_fpr=avoid_fpr,
         )
+        if mstate is not None and mstate.in_epoch and any(
+                l.startswith(("vsetvli", "vsetivli", "vsetvl"))
+                for l in rvv_lines):
+            mstate.close_epoch()
+        lines.extend(rvv_lines)
         return (
-            rvv_lines,
+            lines,
             new_rd,
             new_frd,
             last_store_offset,

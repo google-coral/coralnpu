@@ -30,6 +30,7 @@ from tests.isg.gen.shaping import (
     resolve_shaping_mode,
 )
 from tests.isg.gen.traps import TRAP_OPS
+from tests.isg.gen.zvt_constraints import is_zvt_op
 
 # Opcodes excluded from standard random payload. ecall is only injected as a
 # controlled trap.
@@ -91,6 +92,7 @@ def plan_instruction_stream(
         batch_index=batch_index,
         traps_enabled=traps_enabled,
         is_rvv=any(is_rvv_op(op) for op in alphabet),
+        is_zvt=any(is_zvt_op(op) for op in alphabet),
     )
 
     dealt = get_dealt_cover(alphabet, batch_index, batch_size)

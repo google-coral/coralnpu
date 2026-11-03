@@ -36,6 +36,7 @@ from tests.isg.gen.shaping import (
     resolve_shaping_mode,
 )
 from tests.isg.gen.traps import is_trap_op
+from tests.isg.gen.zvt_constraints import MatrixState, TileShadow, is_zvt_op
 
 SEED_HEX_DIGITS = 16
 HEX_BASE = 16
@@ -62,6 +63,9 @@ def _synthesize_payload(
     rng: random.Random,
     effective_shaping: str,
     enable_vector: bool,
+    enable_matrix: bool = False,
+    mstate: Optional[MatrixState] = None,
+    tile_shadow: Optional[TileShadow] = None,
     base_reg: int = DATA_BASE_REG,
     active_rob_blockers: FrozenSet[str] = ROB_BLOCKER_OPS,
 ) -> List[str]:
@@ -82,7 +86,7 @@ def _synthesize_payload(
     last_store_size = None
     recent_blockers: Deque[Tuple[Optional[int], Optional[int]]
                            ] = collections.deque(maxlen=ROB_ALU_BURST_MAX)
-    vstate = VectorState() if enable_vector else None
+    vstate = VectorState() if enable_vector or enable_matrix else None
     prev_vrd = None
 
     for op, slot_mode in opcode_plan:
@@ -131,6 +135,8 @@ def _synthesize_payload(
             last_store_size=call_store_size,
             vstate=vstate,
             prev_vrd=prev_vrd,
+            mstate=mstate,
+            tile_shadow=tile_shadow,
             base_reg=base_reg,
             avoid_gpr=call_avoid_gpr,
             avoid_fpr=call_avoid_fpr,
@@ -179,8 +185,8 @@ def generate_isg_assembly(
         inferred from effective_shaping ("straddle" for "lsu_straddle", "mixed"
         for "mixed", and "natural" otherwise).
       seed: Batch seed string, or None/'random' to generate a fresh random seed.
-      base_reg: Optional explicit scratchpad base register (1..31). When None,
-        a register is selected uniformly from x1..x31 using the program PRNG.
+      base_reg: Optional explicit scratchpad base GPR (1..31). If None, a
+        base GPR is chosen uniformly from x1..x31 using the program PRNG.
     """
     if seed is None or seed == "" or seed == "random":
         effective_seed = f"0x{secrets.randbits(SEED_RANDOM_BITS):016x}"
@@ -188,18 +194,19 @@ def generate_isg_assembly(
         effective_seed = str(seed)
 
     rng = random.Random(derive_program_seed(effective_seed, batch_index))
-
     effective_base_reg = (
         base_reg if base_reg is not None else rng.randint(1, DATA_BASE_REG)
     )
 
     traps_enabled = trap_rate > 0.0 or shaping == "trap_storm"
     enable_vector = any(is_rvv_op(op) for op in alphabet_ops)
+    enable_matrix = any(is_zvt_op(op) for op in alphabet_ops)
     effective_shaping = resolve_shaping_mode(
         shaping=shaping,
         batch_index=batch_index,
         traps_enabled=traps_enabled,
         is_rvv=enable_vector,
+        is_zvt=enable_matrix,
     )
 
     opcode_plan = plan_instruction_stream(
@@ -215,6 +222,12 @@ def generate_isg_assembly(
     alphabet_set = set(alphabet_ops)
     active_rob_blockers = ((ROB_BLOCKER_OPS & alphabet_set)
                            or (frozenset(MLU_OPS) & alphabet_set))
+    mstate = MatrixState() if enable_matrix else None
+    tile_shadow = TileShadow() if enable_matrix else None
+    if tile_shadow is not None:
+        # Zero all 4 TEW32 tiles to match prologue state
+        for t in [0, 4, 8, 12]:
+            tile_shadow.zero_tile(t, 16, 16, tew=32)
     payload_lines = _synthesize_payload(
         opcode_plan=opcode_plan,
         align_mode=align_mode,
@@ -223,6 +236,9 @@ def generate_isg_assembly(
         rng=rng,
         effective_shaping=effective_shaping,
         enable_vector=enable_vector,
+        enable_matrix=enable_matrix,
+        mstate=mstate,
+        tile_shadow=tile_shadow,
         base_reg=effective_base_reg,
         active_rob_blockers=active_rob_blockers,
     )
@@ -236,11 +252,15 @@ def generate_isg_assembly(
     ]
     prologue_lines = generate_prologue(
         traps_enabled=traps_enabled,
-        enable_vector=enable_vector,
+        enable_vector=enable_vector or enable_matrix,
+        enable_matrix=enable_matrix,
         base_reg=effective_base_reg,
     )
     epilogue_lines = generate_epilogue(
-        traps_enabled=traps_enabled, expected_trap_count=expected_trap_count
+        traps_enabled=traps_enabled,
+        expected_trap_count=expected_trap_count,
+        enable_matrix=enable_matrix,
+        tile_shadow=tile_shadow,
     )
 
     return header_lines + prologue_lines + payload_lines + epilogue_lines

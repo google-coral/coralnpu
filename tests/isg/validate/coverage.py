@@ -83,6 +83,14 @@ from tests.isg.gen.shaping import (
     resolve_shaping_mode,
 )
 from tests.isg.gen.traps import TRAP_OPS
+from tests.isg.gen.zvt_constraints import (
+    ALL_ZVT_OPS,
+    ZVT_CONFIG_OPS,
+    ZVT_MATMUL_OPS,
+    ZVT_MEM_OPS,
+    ZVT_TILE_OPS,
+    is_zvt_op,
+)
 
 DEFAULT_BATCH_SIZE: int = 50
 DEFAULT_PROGRAM_LENGTH: int = 64
@@ -179,6 +187,14 @@ OPCODE_CATEGORIES: Dict[str, List[str]] = {
         | VEC_STORE_MASK
         | VEC_SEG_MEM_OPS
     ),
+    "Matrix Config":
+    sorted(ZVT_CONFIG_OPS),
+    "Matrix Tile Ops":
+    sorted(ZVT_TILE_OPS),
+    "Matrix Memory (Load/Store)":
+    sorted(ZVT_MEM_OPS),
+    "Matrix Multiply":
+    sorted(ZVT_MATMUL_OPS),
 }
 
 
@@ -385,6 +401,11 @@ def _extract_payload_lines(lines: List[str]) -> List[str]:
 def _extract_opcode_from_line(line: str) -> Optional[str]:
     """Extracts canonical opcode mnemonic from a single assembly line."""
     if line.startswith((".word", ".insn")):
+        if "# zvt:" in line:
+            zvt_op = line.split("# zvt:")[1].strip().split()[0]
+            if "=" in zvt_op:
+                zvt_op = zvt_op.split("=")[0]
+            return zvt_op
         return "undef"
     if line.startswith(("#", ".")):
         return None

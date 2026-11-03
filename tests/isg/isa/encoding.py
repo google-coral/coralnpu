@@ -47,6 +47,7 @@ OP_BRANCH = 0x63
 OP_JALR = 0x67
 OP_JAL = 0x6F
 OP_SYSTEM = 0x73
+OP_VE = 0x77
 
 _GPR_MAJORS = {OP_LOAD, OP_IMM, OP_AUIPC, OP_OP, OP_LUI, OP_JALR, OP_JAL}
 _NO_DEST_MAJORS = {OP_STORE, OP_STORE_FP, OP_BRANCH, OP_MISC_MEM}
@@ -63,10 +64,19 @@ _OP_FP_GPR_FUNCT5 = {0b10100, 0b11000, 0b11100}
 # OP-V funct3 values.
 _OPFVV = 0b001
 _OPMVV = 0b010
+_OPMVX = 0b110
 _OPCFG = 0b111
-# funct6 of VWXUNARY0 (vmv.x.s, vcpop.m, vfirst.m) under OPMVV and
-# VWFUNARY0 (vfmv.f.s) under OPFVV.
+# funct6 of VWXUNARY0 (vmv.x.s, vcpop.m, vfirst.m) under OPMVV,
+# VWFUNARY0 (vfmv.f.s) under OPFVV, and Zvt tile ops (vtzero, vtdiscard,
+# vtmv.v.t) under OPMVX.
 _VXUNARY0 = 0b010000
+
+# Zvt (Matrix Extension) decoding constants.
+_VTLE_TILE_FUNCT3 = 0b111
+_VTLE_TILE_BIT28_SHIFT = 28
+_VTMV_V_T_VS2 = 0b11111
+_VT_TILE_CONTROL_VS2 = {0b11110, 0b11100}
+_VTMV_T_V_FUNCT6 = 0b010111
 
 # Bitfield shifts and extraction masks.
 OPCODE_MASK = 0x7F
@@ -189,23 +199,35 @@ def is_32bit(w: int) -> bool:
     return (w & BASE_32BIT_MASK) == BASE_32BIT_MATCH
 
 
-def _fp_dest(w: int, op: int) -> str:
+def _fp_dest(w: int, op: int) -> Optional[str]:
     """Classifies destination register file for scalar/vector FP operations."""
     if op == OP_LOAD_FP:
+        if funct3(w) == _VTLE_TILE_FUNCT3 and ((w >> _VTLE_TILE_BIT28_SHIFT)
+                                               & 1):
+            return None  # vtle8/16/32 write tile state, not a register
         return FPR if funct3(w) in _SCALAR_FP_LOAD_WIDTHS else VPR
     if (funct7(w) >> 2) in _OP_FP_GPR_FUNCT5:
         return GPR
     return FPR
 
 
-def _vector_dest(w: int) -> str:
+def _vector_dest(w: int) -> Optional[str]:
     """Classifies destination register file for vector (OP_V) instructions."""
     f3 = funct3(w)
     if f3 == _OPCFG:
-        return GPR  # vsetvli / vsetivli / vsetvl
+        return GPR if rd(w) != 0 else None
     f6 = funct6(w)
     if f3 == _OPMVV and f6 == _VXUNARY0:
         return GPR
+    if f3 == _OPMVX:
+        if f6 == _VXUNARY0:
+            vs2_val = rs2(w)
+            if vs2_val == _VTMV_V_T_VS2:
+                return VPR  # vtmv.v.t
+            if vs2_val in _VT_TILE_CONTROL_VS2:
+                return None  # vtzero, vtdiscard
+        if f6 == _VTMV_T_V_FUNCT6:
+            return None  # vtmv.t.v
     if f3 == _OPFVV and f6 == _VXUNARY0:
         return FPR
     return VPR
@@ -235,6 +257,8 @@ def dest_register_file(w: int) -> Optional[str]:
         return _fp_dest(w, op)
     if op == OP_V:
         return _vector_dest(w)
+    if op == OP_VE:
+        return None  # vtmmu.tvv, vtmms.tvv, vtfmm.tvv, vtfmm.alt.tvv write tiles
     raise ValueError(
         f"0x{w:08x}: no destination rule for major opcode 0x{op:02x}"
     )

@@ -24,6 +24,7 @@ The **Constrained-Random Instruction Stream Generator (ISG)** resolves these gap
 | Hardware BitPat Decoders                       |
 | - DecodeInstruction.table (Scalar Decode.scala)|
 | - RvvInstruction.table (Vector RVV table)      |
+| - VmeInstruction.table (Matrix Zvt table)      |
 +------------------------------------------------+
                         |
                         v
@@ -37,8 +38,9 @@ The **Constrained-Random Instruction Stream Generator (ISG)** resolves these gap
 | Instruction Stream Generator (Python)          | <-- | isg_rules.bzl        |
 |  - Dealt partitioning (guaranteed              |     | seed, batch size,    |
 |    active-alphabet coverage)                   |     | length, trap rate,   |
-|  - Dispatch-pressure shaping (15 + 4 RVV modes)|     | align mode, shaping  |
-|  - Operand & vector constraint engine          |     +----------------------+
+|  - Dispatch shaping (15 + 4 RVV + 4 Zvt modes) |     | align mode, shaping  |
+|  - Operand, vector & matrix constraint engine  |     +----------------------+
+|  - 4096-byte tile shadow & definedness tracker |
 |  - Controlled trap injection                   |
 +------------------------------------------------+
                         |
@@ -57,7 +59,7 @@ The **Constrained-Random Instruction Stream Generator (ISG)** resolves these gap
 +----------------------------+   +------------------------+
 | Post-link checks           |   | UVM 3-way lock-step    |
 | (postlink.py,              |   | co-simulation          |
-|  payload_elf_test.py)      |   | (RVVI vs MPACT vs      |
+|  payload_elf_test.py)      |   | (RVVI vs MPACT M4 vs   |
 | - decode vs. alphabet      |   |  Spike)                |
 | - encoded invariants       |   |                        |
 +----------------------------+   +------------------------+
@@ -81,15 +83,15 @@ CoralNPU uses a Harvard-style memory subsystem that separates instruction and da
   * *Symbol Relocation:* The generator emits no hardcoded numerical addresses. All references use relocatable symbols:
 
     ```assembly
-    la  xb, isg_scratch        # Base pointer for memory fuzzing (.bss in DTCM)
-    la  x5, isg_trap_save      # Base pointer for trap handler log (.bss in DTCM)
-    la  x2, tohost             # HTIF termination mailbox (.htif section in DTCM)
+    la  xB,  isg_scratch       # Base pointer for memory fuzzing (.bss in DTCM)
+    la  x5,  isg_trap_save      # Base pointer for trap handler log (.bss in DTCM)
+    la  x2,  tohost             # HTIF termination mailbox (.htif section in DTCM)
     ```
 
   * *Linker & Build Macro Parameterization:* Linker scripts (`coralnpu_tcm.ld.tpl`) template `ITCM_ORIGIN` and `DTCM_ORIGIN`. `tests/isg/isg_rules.bzl` provides a `binary_macro` parameter that defaults to `coralnpu_v2_binary`.
-* **Base Pointer Selection:** For each program, the generator selects a random base address register $x_b \in \{x1 \dots x31\}$ (`base_reg`). Lower-level helpers default `base_reg` to `x31` (`DATA_BASE_REG`). The generator sets `rs1` for all load and store instructions to $x_b$.
-* **Scratchpad Allocation:** The test prologue writes the address of a 64-byte-aligned scratchpad buffer (`isg_scratch`, 2048 bytes) into $x_b$. It also exports the chosen register index as the ELF symbol `isg_base_reg`.
-* **Destination Register Exclusion:** Payload instructions must not use $x_b$ as the destination register `rd`. All other general-purpose registers $\{x1 \dots x31\} \setminus \{x_b\}$ remain in the active GPR pool. Thus, payloads exercise `x31` whenever $x_b \ne x31$. The post-link checker reads `isg_base_reg` from the ELF symbol table. It determines whether an instruction writes a GPR from its encoding (`tests/isg/isa/encoding.py`). It inspects the major opcode and specific subfields rather than a mnemonic list. This check supports new opcodes in known spaces (such as RVV) without code changes. Any instruction in an unclassified opcode space fails verification.
+* **Base Pointer Selection:** Each program selects a random register $x_b \in \{x1 \dots x31\}$ (`base_reg`, default `x31`). All load and store instructions use $x_b$ as the base address register `rs1`.
+* **Scratchpad Allocation:** The prologue writes the 2048-byte `isg_scratch` address into $x_b$. It also exports the register index in the `isg_base_reg` ELF symbol.
+* **Destination Register Exclusion:** Payload instructions must not use $x_b$ as the destination register `rd`. All other registers $\{x1 \dots x31\} \setminus \{x_b\}$ remain available as payload operands and destinations. The post-link checker reads `isg_base_reg` from the ELF symbol table. It determines whether an instruction writes a GPR from its encoding (`tests/isg/isa/encoding.py`). It inspects the major opcode and specific subfields rather than a mnemonic list. This check supports new opcodes in known spaces (such as RVV) without code changes. Any instruction in an unclassified opcode space fails verification.
 * **Bounded Immediate Offsets:** For an access of size $S \in \{1, 2, 4\}$ bytes, the generator constrains the immediate offset. The entire operand stays within the buffer:
   $$\text{offset} \in [0, 2048 - S]$$
 * **Alignment Modes:** CoralNPU `LsuV3` queues commands in a circular reservation station and executes them in order through one super-slot. Generation supports four alignment policies:
@@ -124,7 +126,7 @@ Branches are necessary to test branch resolution, dispatch serialization, and pi
 * **Write Access (`SAFE_WRITABLE_CSRS_*`):** The generator permits writes only to registers that do not change execution privilege:
   * `0x001` (`fflags`), `0x002` (`frm`), `0x003` (`fcsr`), `0x009` (`vxsat`), and `0x00a` (`vxrm`).
   * `0x340` (`mscratch`), **only with traps disabled**. With traps enabled, `mscratch` holds the save-area pointer for the trap handler. The payload never writes to it.
-* **Read Access (`SAFE_READABLE_CSRS`):** Any instruction with `rd != x0` reads the previous CSR value. Therefore, the CSR must return identical values in RTL, MPACT, and Spike: `misa`, `mie`, `mtvec`, `mscratch`, `mepc`, `mcause`, `mip`, `frm`, `vstart`, `vxrm`, `vl`, `vtype`, and `vlenb`.
+* **Read Access (`SAFE_READABLE_CSRS`):** Any instruction with `rd != x0` reads the previous CSR value. Therefore, the CSR must return identical values in RTL, MPACT, and Spike: `misa`, `mie`, `mtvec`, `mscratch`, `mepc`, `mcause`, `mip`, `frm`, `vstart`, `vxrm`, `vl`, `vtype`, `vlenb`, and `mtype`.
   * `mip` shows pending interrupts. Interrupts can depend on cycle timing in RTL, but not in an ISS. `mip` is readable only because ISG programs run without active interrupt sources. CoralNPU operates as an accelerator rather than a microcontroller, and ISG does not target interrupts.
   * Programs can read `mepc` and `mcause` before the first trap, and `mscratch` with traps disabled. These reads return reset values. RTL, MPACT, and Spike must agree on these reset values.
   * `fflags`, `fcsr`, and `vxsat` are writable but not readable (see Anomaly 3). Writes to these registers must use `rd = x0`.
@@ -301,6 +303,25 @@ Four dedicated vector shaping profiles target vector execution and memory struct
 * The prologue initializes `mstatus.VS = Initial` (`0x200`) to enable vector instructions.
 * The prologue clears all 32 vector registers `v0` through `v31` to zero using `vsetvli t0, x0, e32, m1, ta, ma` followed by `vmv.v.i vN, 0`.
 
+### 6. Vector-Matrix (Zvt) Dispatch-Pressure Shaping
+
+Four dedicated matrix shaping profiles stress the Vector-Matrix Extension coprocessor pipelines, configuration registers, tile memory, and execution units:
+
+| Shaping Profile | Instruction Biasing | Targeted Microarchitectural Structure |
+|---|---|---|
+| `zvt_accumulate` | Back-to-back matrix multiplies (`vtmmu`, `vtmms`, `vtfmm`) into accumulator tiles with interleaved `vtmv.v.t` reads | Matrix multiply accumulation pipelines, tile hazard bypass networks, and accumulator forwarding |
+| `zvt_config_churn` | Rapid matrix configuration switching (`msetmtype`, `msetmtypei`, `msettn`, `msettm`, `msettk`) interleaved with tile ops | Matrix configuration decode registers, hardware-derived LMUL updates, and epoch pipeline serialization |
+| `zvt_lsu_contention` | Tile loads and stores (`vtle8`/`vtse8`, `vtle16`/`vtse16`, `vtle32`/`vtse32`) interleaved with memory ops | Shared memory crossbar, AXI interconnect contention, multi-beat tile burst sequencing, and STLF |
+| `zvt_mixed` | Balanced mixture of matrix configurations, tile memory transfers, matrix arithmetic, and vector/scalar operations | Full end-to-end multi-domain coprocessor concurrency and hazard resolution |
+
+### 7. Tile Shadow Memory Model & Matrix State Normalization
+
+* **4096-Byte Tile Shadow Model:** The generator maintains a virtual 4096-byte tile shadow memory model (`TileShadow`). This model tracks per-byte definedness and poison state across TE=16 elements and four physical tiles (`mt0`..`mt3`).
+* **Tile Punning Layout:** The model maps row and column addresses under element widths (`TEW = 8, 16, 32`) to physical byte offsets. Writing a tile in one `TEW` (for example, `vtle8`) and reading in another (for example, `vtmv.v.t`) reads initialized data.
+* **Epoch Protection:** Operations within a matrix epoch enforce the hardware-derived LMUL relationship (`LMUL = 1` for SEW8, `LMUL = 2` for SEW16, `LMUL = 4` for SEW32). Any interleaved vector operation that violates epoch safety or `vl != 16` triggers an automated epoch closure sequence (`msetmtypei sew=32, mtwiden=0`).
+* **Prologue Normalization:** When matrix generation is active, the prologue opens an epoch with `msetmtypei sew=32, mtwiden=1`. It zeroes all four `TEW32` tiles (`mt0`..`mt3`) with `vtzero` and closes the epoch. This sequence prevents power-on X-state divergence between RTL and reference models.
+* **Epilogue Observation Flush:** The epilogue walks all defined tile rows and flushes them into vector registers (`vtmv.v.t`). This flush makes tile results observable on RVVI and verifies every tile modification against the MPACT model.
+
 ---
 
 ## Mathematical Coverage Closure
@@ -472,3 +493,39 @@ This log records hardware and simulator behaviors that diverge or require genera
 * **ISG Resolution:**
   1. Constraints exclude `0x7b2` and `0x7b3` from all CSR pools.
   2. `mscratch` belongs only to `SAFE_WRITABLE_CSRS_NO_TRAP`. In trapping mode, the payload never writes to `mscratch`. The source validator and post-link checker reject any write to `mscratch`.
+
+### Anomaly 6: Spike ISS Support for Zvt Matrix Extension (Draft 0.3 vs Draft 0.4 Reconciliation)
+
+* **Observation:** The RISC-V reference simulator (Spike / `riscv-isa-sim`) implements `RV32IMAFCB` and RVV 1.0. Upstream Spike supports the Vector-Matrix Extension (`ext_zvtbase`, `ext_zvt16t`, `ext_zvt8e`, `ext_zvt16e`, `ext_zvti8i32mm`, `ext_zvtfmm`, `ext_zvtbf16fmm`). However, Spike uses Draft 0.4 encodings under custom opcode `0x0B` (`ROCC` / `custom-0`). CoralNPU RTL and MPACT implement Draft 0.3, which uses opcode `0x77` (`OP-VE`) and `LOAD-FP` / `STORE-FP` (`0x07` and `0x27`).
+* **Co-Simulation Discrepancy:** Without instruction adaptation, Spike decoded CoralNPU Draft 0.3 opcodes as illegal instructions. This difference prevented unified three-way lockstep co-simulation across RTL, MPACT, and Spike for VME workloads. In addition, executing tile or matmul operations without active tile dimensions (`tn`, `tm`, `tk`) triggered RTL decode check failures.
+* **Resolution:**
+  1. *Spike Custom Instruction Adapter:* `sw/coralnpu_sim/spike_simulator.cc` and `spike_simulator.h` configure Spike with all Zvt extension flags (`_zvtbase_zvt16t_zvt8e_zvt16e_zvti8i32mm_zvtfmm_zvtbf16fmm`). A runtime translator maps CoralNPU Draft 0.3 opcodes (`0x77` `OP-VE` matmuls, `OP-V` config/tile ops, and tile loads/stores) to Draft 0.4 `0x0B` encodings. It also maintains architectural tile state and TSS addressing in lockstep with RTL and MPACT.
+  2. *Hardware & UVM Co-Simulation Fixes:*
+    * Added `+define+ZVTBF16FMM_ON` to both verilator and VCS VME targets in `tests/uvm/BUILD` and `Core.scala`, ensuring BF16 matmuls (`vtfmm.alt.tvv`) generate complete uop sequences and assert `peCmdVld`.
+    * In `hdl/chisel/src/coralnpu/RetirementBuffer.scala`, architectural `mtype` tracking is registered per ROB tag, ensuring accurate retirement tracking across RVVI during rapid configuration transitions.
+  3. *ISG Dimension Legality Constraints:* In `tests/isg/gen/zvt_constraints.py`, instruction synthesis sets non-zero tile dimensions (`tn > 0`, `tm > 0`, `tk > 0`) via `msettn`, `msettm`, and `msettk`. It sets these dimensions before any tile (`vtzero`, `vtmv.t.v`) or matmul instruction to prevent `check_tn` and `check_tm` decode failures.
+  4. *Unified 3-Way Co-Simulation:* All VME targets have been removed from `rules/uvm_denylist.bzl:SPIKE_DENYLIST`. Unified 3-way lockstep co-simulation (RTL vs MPACT vs Spike) is now active and verified across all Zvt directed probe tests and ISG VME regression suites.
+
+### Anomaly 7: Tile Shadow Memory Model and Data Dependency Tracking
+
+* **Observation:** Hardware matrix tile registers (`mt0`..`mt3`) retain uninitialized SRAM state at power-on. Reading uninitialized or unwritten tile elements into vector registers via `vtmv.v.t` exposes uninitialized X-propagation in RTL versus zero or unmodeled state in the MPACT ISS.
+* **Co-Simulation Discrepancy:** Reading unwritten tile elements into vector registers and retiring them across the RVVI boundary results in false data mismatches between RTL and MPACT.
+* **ISG Resolution:**
+  1. *Prologue Normalization:* The test prologue opens a matrix epoch and zeroes all four TEW32 tiles (`mt0`..`mt3`) using `vtzero`.
+  2. *Virtual Shadow Model:* The generator tracks a 4096-byte virtual tile model (`TileShadow`). It marks rows readable only after initialization via `vtzero`, a tile load (`vtle8`, `vtle16`, `vtle32`), or a matrix multiply (`vtmmu`, `vtmms`, `vtfmm`).
+  3. *Tile Punning Safety:* Modifying tiles with differing element widths (TEW) correctly invalidates or updates overlapping byte spans according to the hardware byte-lane layout.
+
+### Anomaly 8: Hardware-Derived LMUL and VTYPE Invariants
+
+* **Observation:** In the CoralNPU VME coprocessor, matrix configuration instructions (`msetmtype` and `msetmtypei`) configure both matrix state (`mtype`) and vector state (`vtype`). Per the Zvt specification, the architectural vector grouping (`LMUL`) is hardware-derived directly from the selected element width (`SEW`):
+  * `SEW = 8` $\implies$ `LMUL = 1`
+  * `SEW = 16` $\implies$ `LMUL = 2`
+  * `SEW = 32` $\implies$ `LMUL = 4`
+* **Co-Simulation Discrepancy:** Vector instructions within a matrix epoch must align their register indices to the hardware-derived `LMUL`. For example, using odd register `v1` when `SEW = 16` (`LMUL = 2`) causes an illegal instruction trap or bank conflict in RTL.
+* **ISG Resolution:** The generator and assembly validator keep a shadow `vstate` synchronized with `msetmtype` and `msetmtypei`. All subsequent vector operations satisfy register alignment for the derived `LMUL`. Between vector and matrix workloads, the generator emits epoch open and close transitions (`vsetivli x0, 0, e32, m1, tu, mu` / `msetmtypei sew=32, mtwiden=0`).
+
+### Anomaly 9: Base Register Invariant for Tile Memory Operations (`vtle` / `vtse`)
+
+* **Observation:** CoralNPU tile load and store operations (`vtle8`, `vtle16`, `vtle32`, `vtse8`, `vtse16`, `vtse32`) transfer up to 256 bytes per tile row or column. They transfer data between TCM/SRAM and the matrix register file.
+* **Co-Simulation Discrepancy:** Unconstrained pointer synthesis can point tile transfers outside the `isg_scratch` buffer. Out-of-bounds transfers corrupt the test harness or stack frame, or trigger bus error exceptions.
+* **ISG Resolution:** Tile load and store instructions use the program base register $x_b$ (`rs1 == base_reg`). The generator bounds offsets within `[0, SCRATCH_SIZE - 256]`. The validator and post-link checker enforce `rs1 == base_reg` for all tile memory instructions.

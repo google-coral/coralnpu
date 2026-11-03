@@ -204,6 +204,7 @@ def isg_batch(
         hdl_toplevel = None,
         binary_macro = coralnpu_v2_binary,
         tags = [],
+        size = None,
         **kwargs):
     """Generates a batch of ISG programs and registers batch and individual CoralFlow test suites.
 
@@ -216,8 +217,10 @@ def isg_batch(
         shaping: Dispatch-pressure shaping mode.
         trap_rate: Probability of generating trap stimulus instructions.
         align_mode: Optional alignment mode for memory accesses ("natural", "unaligned", "straddle", or "mixed").
+        hdl_toplevel: HDL toplevel for CoralFlow testing ("CoreMiniAxi", "RvvCoreMiniAxi", "VmeCoreMiniAxi").
         binary_macro: Starlark macro used to compile assembly into an ELF.
         tags: List of Bazel tags to propagate.
+        size: Optional test size override ("small", "medium", "large").
         **kwargs: Additional keyword arguments passed to binary_macro.
     """
     batch_tags = list(tags)
@@ -233,14 +236,17 @@ def isg_batch(
         batch_seed = str(seed).strip()
 
     if hdl_toplevel == None:
-        if "vme" in alphabet:
+        if "vme" in str(alphabet):
             effective_toplevel = "VmeCoreMiniAxi"
-        elif "rvv" in alphabet:
+        elif "rvv" in str(alphabet):
             effective_toplevel = "RvvCoreMiniAxi"
         else:
             effective_toplevel = "CoreMiniAxi"
     else:
         effective_toplevel = hdl_toplevel
+
+    single_size = size if size != None else ("large" if "vme" in str(alphabet) else "medium")
+    batch_test_size = size if size != None else "large"
 
     elf_targets = []
     asm_targets = []
@@ -271,7 +277,7 @@ def isg_batch(
         # Tagged "manual" so wildcard sweeps (bazel test //...) only run the batch runner.
         coralflow_test(
             name = prog_name,
-            size = "medium",
+            size = single_size,
             srcs = ["isg_coralflow_test.py"],
             data = [":{}.elf".format(prog_name)],
             hdl_toplevel = effective_toplevel,
@@ -350,7 +356,7 @@ def isg_batch(
     # isg_batch_test and bypass ISG_ELF_FILTER and ISG_VERBOSE.
     coralflow_test(
         name = name,
-        size = "large",
+        size = batch_test_size,
         srcs = ["isg_coralflow_test.py"],
         data = elf_targets,
         hdl_toplevel = effective_toplevel,

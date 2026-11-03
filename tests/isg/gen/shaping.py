@@ -29,12 +29,20 @@ from typing import List, Set, Tuple
 
 from tests.isg.gen.rvv_constraints import is_rvv_op
 from tests.isg.gen.traps import TRAP_OPS
+from tests.isg.gen.zvt_constraints import is_zvt_op
 
 RVV_SHAPING_MODES = [
     "rvv_chaining",
     "rvv_config_churn",
     "rvv_lsu_straddle",
     "rvv_cross_domain",
+]
+
+ZVT_SHAPING_MODES = [
+    "zvt_accumulate",
+    "zvt_config_churn",
+    "zvt_lsu_contention",
+    "zvt_mixed",
 ]
 
 SHAPING_MODES = [
@@ -55,6 +63,10 @@ SHAPING_MODES = [
     "rvv_config_churn",
     "rvv_lsu_straddle",
     "rvv_cross_domain",
+    "zvt_accumulate",
+    "zvt_config_churn",
+    "zvt_lsu_contention",
+    "zvt_mixed",
     "mixed",
     "distributed",
 ]
@@ -103,6 +115,12 @@ RVV_STRADDLE_BURST_MIN = 4
 RVV_STRADDLE_BURST_MAX = 8
 RVV_CROSS_BURST_MIN = 3
 RVV_CROSS_BURST_MAX = 5
+ZVT_ACCUMULATE_BURST_MIN = 3
+ZVT_ACCUMULATE_BURST_MAX = 6
+ZVT_CHURN_BURST_MIN = 1
+ZVT_CHURN_BURST_MAX = 3
+ZVT_LSU_BURST_MIN = 2
+ZVT_LSU_BURST_MAX = 4
 
 # Probability parameters
 DISPATCH_FRAG_PROBABILITY = 0.5
@@ -114,12 +132,15 @@ def resolve_shaping_mode(
     batch_index: int = 0,
     traps_enabled: bool = False,
     is_rvv: bool = False,
+    is_zvt: bool = False,
 ) -> str:
     """Resolves effective shaping mode for a program, supporting batch-level distribution."""
     if shaping == "distributed":
         modes = list(ACTIVE_SHAPING_MODES)
         if is_rvv:
             modes.extend(RVV_SHAPING_MODES)
+        if is_zvt:
+            modes.extend(ZVT_SHAPING_MODES)
         if traps_enabled:
             modes.append("trap_storm")
         return modes[batch_index % len(modes)]
@@ -301,6 +322,10 @@ RVV_CROSS_OPS = [
     "vmv.v.i",
     "vmv.v.v",
 ]
+ZVT_CFG_OPS = ["msetmtype", "msetmtypei", "msettn", "msettm", "msettk"]
+ZVT_TILE_OPS = ["vtzero", "vtdiscard", "vtmv.v.t", "vtmv.t.v"]
+ZVT_MEM_OPS = ["vtle8", "vtse8", "vtle16", "vtse16", "vtle32", "vtse32"]
+ZVT_MATMUL_OPS = ["vtmmu.tvv", "vtmms.tvv", "vtfmm.tvv", "vtfmm.alt.tvv"]
 
 
 def filter_available(targets: List[str], available: Set[str]) -> List[str]:
@@ -481,6 +506,8 @@ def _emit_mixed(
         sub_modes.append("trap_storm")
     if any(is_rvv_op(op) for op in available_alphabet):
         sub_modes.extend(RVV_SHAPING_MODES)
+    if any(is_zvt_op(op) for op in available_alphabet):
+        sub_modes.extend(ZVT_SHAPING_MODES)
 
     seq: List[Tuple[str, str]] = []
     mode_queue: List[str] = []
@@ -524,6 +551,65 @@ def _emit_rvv_config_churn(
     return seq
 
 
+def _emit_zvt_accumulate(
+    count: int,
+    mm_pool: List[str],
+    mv_pool: List[str],
+    rng: random.Random,
+) -> List[str]:
+    """Generates back-to-back matrix multiplies interleaved with tile reads."""
+    seq: List[str] = []
+    while len(seq) < count:
+        burst_len = min(
+            rng.randint(ZVT_ACCUMULATE_BURST_MIN, ZVT_ACCUMULATE_BURST_MAX),
+            count - len(seq),
+        )
+        for _ in range(burst_len):
+            seq.append(rng.choice(mm_pool))
+        if len(seq) < count:
+            seq.append(rng.choice(mv_pool))
+    return seq
+
+
+def _emit_zvt_config_churn(
+    count: int,
+    cfg_pool: List[str],
+    tile_pool: List[str],
+    rng: random.Random,
+) -> List[str]:
+    """Generates rapid matrix configuration switching interleaved with tile ops."""
+    seq: List[str] = []
+    while len(seq) < count:
+        seq.append(rng.choice(cfg_pool))
+        burst_len = min(
+            rng.randint(ZVT_CHURN_BURST_MIN, ZVT_CHURN_BURST_MAX),
+            count - len(seq),
+        )
+        for _ in range(burst_len):
+            seq.append(rng.choice(tile_pool))
+    return seq
+
+
+def _emit_zvt_lsu_contention(
+    count: int,
+    zvt_mem_pool: List[str],
+    scalar_lsu: List[str],
+    rng: random.Random,
+) -> List[str]:
+    """Generates tile memory operations interleaved with scalar/vector memory operations."""
+    seq: List[str] = []
+    while len(seq) < count:
+        burst_len = min(
+            rng.randint(ZVT_LSU_BURST_MIN, ZVT_LSU_BURST_MAX),
+            count - len(seq),
+        )
+        for _ in range(burst_len):
+            seq.append(rng.choice(zvt_mem_pool))
+        if len(seq) < count:
+            seq.append(rng.choice(scalar_lsu))
+    return seq
+
+
 def generate_shaped_sequence(
     mode: str,
     count: int,
@@ -550,6 +636,11 @@ def generate_shaped_sequence(
     avail_rvv_mem = [op for op in RVV_MEM_OPS if op in avail_set]
     avail_rvv_cross = [op for op in RVV_CROSS_OPS if op in avail_set]
     all_avail_rvv = [op for op in available_alphabet if is_rvv_op(op)]
+    avail_zvt_cfg = [op for op in ZVT_CFG_OPS if op in avail_set]
+    avail_zvt_tile = [op for op in ZVT_TILE_OPS if op in avail_set]
+    avail_zvt_mem = [op for op in ZVT_MEM_OPS if op in avail_set]
+    avail_zvt_mm = [op for op in ZVT_MATMUL_OPS if op in avail_set]
+    all_avail_zvt = [op for op in available_alphabet if is_zvt_op(op)]
 
     burst_configs = {
         "dvu_backpressure": (avail_dvu, DVU_BURST_MIN, DVU_BURST_MAX),
@@ -626,6 +717,33 @@ def generate_shaped_sequence(
         lambda: _emit_rob_saturation(
             count, avail_set, available_alphabet, avail_alu, rng
         ),
+        "zvt_accumulate":
+        lambda: _emit_zvt_accumulate(
+            count,
+            avail_zvt_mm or all_avail_zvt or available_alphabet,
+            [op for op in ["vtmv.v.t", "vtzero"] if op in avail_set] or
+            (avail_zvt_mm or all_avail_zvt or available_alphabet),
+            rng,
+        ),
+        "zvt_config_churn":
+        lambda: _emit_zvt_config_churn(
+            count,
+            avail_zvt_cfg or all_avail_zvt or available_alphabet,
+            avail_zvt_tile or all_avail_zvt or available_alphabet,
+            rng,
+        ),
+        "zvt_lsu_contention":
+        lambda: _emit_zvt_lsu_contention(
+            count,
+            avail_zvt_mem or all_avail_zvt or available_alphabet,
+            avail_lsu or avail_alu,
+            rng,
+        ),
+        "zvt_mixed":
+        lambda: [
+            rng.choice(all_avail_zvt or available_alphabet)
+            for _ in range(count)
+        ],
     }
 
     handler = handlers.get(mode)

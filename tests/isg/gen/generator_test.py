@@ -366,7 +366,7 @@ class GeneratorTest(unittest.TestCase):
             alphabet=self.ops,
             batch_index=0,
             batch_size=8,
-            length=64,
+            length=128,
             trap_rate=0.0,
             shaping="trap_storm",
             rng=random.Random(1),

@@ -39,7 +39,8 @@ class DecodeProbeTest(unittest.TestCase):
 
     def test_config_and_xlen(self):
         self.assertIn(
-            self.alphabet["config"], ("core_mini_axi", "rvv_core_mini_axi")
+            self.alphabet["config"],
+            ("core_mini_axi", "rvv_core_mini_axi", "vme_core_mini_axi"),
         )
         self.assertEqual(self.alphabet["xlen"], 32)
         self.assertGreater(len(self.alphabet["instructions"]), 40)

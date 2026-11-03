@@ -228,7 +228,12 @@ def _check_semantic_invariants(
     all_control_ops = BRANCH_OPS | {"jal", "jalr"}
 
     if name in all_memory_ops:
-        _check_memory_word(where, name, w, base_reg)
+        _check_memory_word(where, name, w, base_reg=base_reg)
+    elif name.startswith(("vtle", "vtse")):
+        if enc.rs1(w) != base_reg:
+            raise PostLinkViolationError(
+                f"{where}: {name} base x{enc.rs1(w)} != x{base_reg}"
+            )
     elif name in all_control_ops:
         _check_control_word(where, name, w, prev_word)
     elif name in CSR_REG_OPS:
@@ -256,9 +261,11 @@ def validate_payload_words(
         where = f"word {idx} (0x{w:08x})"
         name = _decode_single_name(w, patterns, traps_enabled, where)
         if name is not None:
-            _check_safety_invariants(where, name, w, traps_enabled, base_reg)
+            _check_safety_invariants(
+                where, name, w, traps_enabled, base_reg=base_reg
+            )
             _check_semantic_invariants(
-                where, name, w, prev_word, traps_enabled, base_reg
+                where, name, w, prev_word, traps_enabled, base_reg=base_reg
             )
         prev_word = w
 

@@ -24,6 +24,7 @@ NUM_GPRS = 32
 def generate_prologue(
     traps_enabled: bool = False,
     enable_vector: bool = False,
+    enable_matrix: bool = False,
     base_reg: int = DATA_BASE_REG,
 ) -> List[str]:
     """Generates architectural state normalization and base setup prologue."""
@@ -59,7 +60,6 @@ def generate_prologue(
         "",
         f"    # Architectural GPR normalization (zero x1..x31 except x{base_reg})",
     ]
-
     for reg in range(1, NUM_GPRS):
         if reg != base_reg:
             lines.append(f"    li   x{reg}, 0")
@@ -93,6 +93,28 @@ def generate_prologue(
         lines.append("    csrw     vxrm, x0")
         lines.append("    csrw     vxsat, x0")
         lines.append("    vsetvli  x1, x0, e32, m1, tu, mu")
+        lines.append("    li       x1, 0")
+
+    if enable_matrix:
+        lines.append("")
+        lines.append(
+            "    # Matrix tile normalization (zero all 4 TEW32 tiles mt0, mt1, mt2, mt3)"
+        )
+        lines.append("    .word 0x8940f057  # msetmtypei sew=32, mtwiden=1")
+        lines.append("    li       x1, 16")
+        lines.append(
+            "    .insn r 0b1010111, 0b111, 0b1000100, x0, x1, x0  # msettn tn=16"
+        )
+        lines.append(
+            "    .insn r 0b1010111, 0b111, 0b1000100, x0, x1, x1  # msettm tm=16"
+        )
+        lines.append("    .word 0x43e06057  # vtzero mt0")
+        lines.append("    .word 0x43e06457  # vtzero mt4")
+        lines.append("    .word 0x43e06857  # vtzero mt8")
+        lines.append("    .word 0x43e06c57  # vtzero mt12")
+        lines.append(
+            "    vsetivli x0, 4, e32, m1, tu, mu  # close matrix epoch"
+        )
         lines.append("    li       x1, 0")
 
     if traps_enabled:

@@ -239,7 +239,8 @@ def _is_payload_instruction(code: str) -> bool:
     """Returns True if the stripped code line represents an instruction."""
     if not code or code.endswith(":"):
         return False
-    if code.startswith(".") and not code.startswith(".word"):
+    if code.startswith(".") and not (code.startswith(".word")
+                                     or code.startswith(".insn")):
         return False
     return True
 
@@ -465,7 +466,7 @@ def _check_opcode_invariants(
 ) -> None:
     """Dispatches opcode-specific checks for memory and control flow."""
     if op in ALL_LOAD_OPS or op in ALL_STORE_OPS:
-        _check_memory_line(idx, line, op, tokens, base_reg)
+        _check_memory_line(idx, line, op, tokens, base_reg=base_reg)
         return
     if op in BRANCH_OPS:
         _check_branch_line(idx, line, tokens)
@@ -890,7 +891,7 @@ def _check_vector_line(
     if op in ("vsetvli", "vsetivli", "vsetvl"):
         _check_vec_config(idx, line, op, tokens, vstate, last_addi_imm)
     elif op in ALL_VEC_MEM_OPS:
-        _check_vec_mem(idx, line, op, tokens, vstate, base_reg)
+        _check_vec_mem(idx, line, op, tokens, vstate, base_reg=base_reg)
     elif op in ALL_NARROW_OPS:
         _check_vec_narrow(idx, line, tokens, vstate)
     elif op in ALL_WIDEN_OPS:
@@ -901,6 +902,46 @@ def _check_vector_line(
 
     _check_vec_mask_v0(idx, line, op, tokens, vstate)
     _check_vec_alignment(idx, line, op, tokens, vstate)
+
+
+def _check_zvt_line(
+    idx: int,
+    line: str,
+    vstate: VectorState,
+    base_reg: int = DATA_BASE_REG,
+) -> bool:
+    """Validates Zvt matrix instruction annotations and updates state."""
+    if "# zvt:" not in line:
+        return False
+    zvt_part = line.split("# zvt:")[1].strip()
+    zvt_tokens = re.split(r"[\s,()]+", zvt_part)
+    zvt_tokens = [t for t in zvt_tokens if t]
+    zvt_op = zvt_tokens[0]
+    if zvt_op.startswith("vtle") or zvt_op.startswith("vtse"):
+        if len(zvt_tokens) <= 2 or zvt_tokens[2] != f"x{base_reg}":
+            raise InvariantViolationError(
+                f"Line {idx}: {zvt_op} must use base x{base_reg}: {line}"
+            )
+    elif zvt_op in ("msettn", "msettm", "msettk"):
+        if len(zvt_tokens) > 1 and zvt_tokens[1] == f"x{base_reg}":
+            raise InvariantViolationError(
+                f"Line {idx}: {zvt_op} destination cannot be x{base_reg}: {line}"
+            )
+    elif zvt_op in ("msetmtype", "msetmtypei"):
+        m_sew = re.search(r"sew=(\d+)", line)
+        m_mtwiden = re.search(r"mtwiden=(\d+)", line)
+        if m_sew and m_mtwiden:
+            sew_val = int(m_sew.group(1))
+            mtwiden_val = int(m_mtwiden.group(1))
+            if mtwiden_val == 0:
+                vstate.sew = 32
+                vstate.lmul = 1.0
+            else:
+                vstate.sew = sew_val
+                vstate.lmul = 1.0 if sew_val == 8 else (
+                    2.0 if sew_val == 16 else 4.0
+                )
+    return True
 
 
 def _check_line(
@@ -925,14 +966,25 @@ def _check_line(
     """
     op = tokens[OP_IDX]
 
+    if _check_zvt_line(idx, line, vstate, base_reg=base_reg):
+        return None
+
     _check_forbidden_ops(idx, line, op)
-    _check_dest_base_reg(idx, line, op, tokens, base_reg)
-    _check_opcode_invariants(idx, line, op, tokens, prev_auipc_reg, base_reg)
+    _check_dest_base_reg(idx, line, op, tokens, base_reg=base_reg)
+    _check_opcode_invariants(
+        idx, line, op, tokens, prev_auipc_reg, base_reg=base_reg
+    )
     _check_csr_line(idx, line, op, tokens, traps_enabled)
     _check_float_line(idx, line, op, tokens)
     _check_trap_stimulus(idx, line, op, traps_enabled)
     _check_vector_line(
-        idx, line, op, tokens, vstate, base_reg, last_addi_imm=last_addi_imm
+        idx,
+        line,
+        op,
+        tokens,
+        vstate,
+        base_reg=base_reg,
+        last_addi_imm=last_addi_imm
     )
 
     return _check_auipc_tracker(op, tokens)

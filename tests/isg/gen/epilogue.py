@@ -13,7 +13,7 @@
 # limitations under the License.
 """Epilogue and trap handler generator for CoralNPU ISG tests."""
 
-from typing import List
+from typing import List, Optional
 
 # isg_trap_save layout (bytes):
 #   [0]   spilled x6
@@ -32,16 +32,54 @@ TRAP_LOG_MAX_ENTRIES = (
 
 
 def generate_epilogue(
-    traps_enabled: bool = False, expected_trap_count: int = 0
+    traps_enabled: bool = False,
+    expected_trap_count: int = 0,
+    enable_matrix: bool = False,
+    tile_shadow: Optional[object] = None,
 ) -> List[str]:
     """Generates test completion, trap handler (if enabled), and data sections."""
     lines: List[str] = [
         "    # === ISG RANDOMIZED PAYLOAD END ===",
         ".global isg_payload_end",
         "isg_payload_end:",
+    ]
+
+    if enable_matrix and tile_shadow is not None:
+        lines.append(
+            "    # Matrix observation flush: move defined tile rows to vector registers for RVVI comparison"
+        )
+        lines.append("    .word 0x8940f057  # msetmtypei sew=32, mtwiden=1")
+        lines.append("    li       x1, 16")
+        lines.append(
+            "    .insn r 0b1010111, 0b111, 0b1000100, x0, x1, x0  # msettn tn=16"
+        )
+        lines.append(
+            "    .insn r 0b1010111, 0b111, 0b1000100, x0, x1, x1  # msettm tm=16"
+        )
+        vd_pool = [0, 4, 8, 12, 16, 20, 24, 28]
+        vd_idx = 0
+        for tile in [0, 4, 8, 12]:
+            for row in range(16):
+                if hasattr(tile_shadow,
+                           "is_row_readable") and tile_shadow.is_row_readable(
+                               tile, row, count=16, tew=32):
+                    vd = vd_pool[vd_idx % len(vd_pool)]
+                    vd_idx += 1
+                    tss_val = (tile << 27) | row
+                    lines.append(f"    li       x1, 0x{tss_val:x}")
+                    lines.append(
+                        f"    .insn r 0b1010111, 0b110, 0b0100001, x{vd}, x1, x31  # vtmv.v.t v{vd}, x1"
+                    )
+        lines.append(
+            "    vsetivli x0, 0, e32, m1, tu, mu  # close matrix epoch"
+        )
+        lines.append("    li       x1, 0")
+        lines.append("")
+
+    lines.extend([
         "",
         "    # Test completion: write PASS (1) to tohost and mpause",
-    ]
+    ])
 
     if traps_enabled:
         lines.extend([

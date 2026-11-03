@@ -67,17 +67,25 @@ class PayloadElfTest(unittest.TestCase):
                     words, patterns, _ARGS.traps_enabled, base_reg=base_reg
                 )
                 for line, word in zip(src, words):
-                    op = re.split(r"\s+", line.split("#")[0].strip())[0]
                     names = decode(word, patterns)
-                    if op == ".word":
-                        self.assertIn(word, ILLEGAL_STIMULUS_WORDS, line)
-                        self.assertEqual(names, [], line)
-                    else:
+                    if "# zvt:" in line:
+                        zvt_op = line.split("# zvt:")[1].strip().split()[0]
                         self.assertEqual(
                             names,
-                            [_ASM_TO_ALPHABET.get(op, op)],
+                            [_ASM_TO_ALPHABET.get(zvt_op, zvt_op)],
                             f"{line} -> 0x{word:08x}",
                         )
+                    else:
+                        op = re.split(r"\s+", line.split("#")[0].strip())[0]
+                        if op == ".word":
+                            self.assertIn(word, ILLEGAL_STIMULUS_WORDS, line)
+                            self.assertEqual(names, [], line)
+                        else:
+                            self.assertEqual(
+                                names,
+                                [_ASM_TO_ALPHABET.get(op, op)],
+                                f"{line} -> 0x{word:08x}",
+                            )
 
 
 def _parse_args(argv):

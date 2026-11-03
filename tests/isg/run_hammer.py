@@ -74,6 +74,17 @@ RVV_SHAPED_PRESET: Sequence[Tuple[str, int]] = (
     ("//tests/isg:isg_rvv_cross_domain_uvm", RVV_SHAPED_BATCH_SIZE),
 )
 
+VME_SHAPED_BATCH_SIZE: int = 8
+VME_CI_BATCH_SIZE: int = 50
+VME_REGRESSION_BATCH_SIZE: int = 32
+
+VME_SHAPED_PRESET: Sequence[Tuple[str, int]] = (
+    ("//tests/isg:isg_vme_accumulate_uvm", VME_SHAPED_BATCH_SIZE),
+    ("//tests/isg:isg_vme_config_churn_uvm", VME_SHAPED_BATCH_SIZE),
+    ("//tests/isg:isg_vme_lsu_contention_uvm", VME_SHAPED_BATCH_SIZE),
+    ("//tests/isg:isg_vme_mixed_uvm", VME_SHAPED_BATCH_SIZE),
+)
+
 BANNER_WIDTH: int = 72
 SECONDS_PER_MINUTE: float = 60.0
 EXIT_INTERRUPTED: int = 130
@@ -141,19 +152,21 @@ def print_reproduction_commands(
     target: str,
     seed: str,
     failed_binaries: List[str],
+    dut_vme: bool = False,
 ) -> None:
     """Prints reproduction commands for failed tranches or binaries."""
+    dut_flag = " --//tests/uvm:dut=vme" if dut_vme else ""
     print("--- Failure Repro Command(s) ---", flush=True)
     if failed_binaries:
         for fb in failed_binaries:
             single_target = format_single_program_target(target, fb)
             print(
-                f"  bazel test {single_target} --//tests/isg:isg_seed={seed}",
+                f"  bazel test {single_target} --//tests/isg:isg_seed={seed}{dut_flag}",
                 flush=True,
             )
         if len(failed_binaries) > 1:
             batch_cmd = format_filtered_batch_command(
-                target, failed_binaries, seed
+                target, failed_binaries, seed, extra_flags=dut_flag
             )
             if batch_cmd:
                 print(
@@ -163,7 +176,8 @@ def print_reproduction_commands(
                 print(f"  {batch_cmd}", flush=True)
     else:
         print(
-            f"  bazel test {target} --//tests/isg:isg_seed={seed}", flush=True
+            f"  bazel test {target} --//tests/isg:isg_seed={seed}{dut_flag}",
+            flush=True,
         )
     print("--------------------------------\n", flush=True)
 
@@ -174,6 +188,8 @@ def run_tranche(
     idx: int,
     seed: str,
     ctx: ExecutionContext,
+    config: Optional[str] = None,
+    dry_run: bool = False,
     verbose: bool = False,
 ) -> TrancheResult:
     """Runs a single tranche of tests in lockstep co-simulation."""
@@ -189,11 +205,25 @@ def run_tranche(
         f"--//tests/isg:isg_seed={seed}",
         "--test_output=all" if verbose else "--test_output=errors",
     ]
+    if "vme" in target or config == "vme_core_mini_axi":
+        cmd.append("--//tests/uvm:dut=vme")
     if verbose:
         cmd.extend([
             "--//tests/isg:isg_verbose=true",
             "--test_env=ISG_VERBOSE=1",
         ])
+    if dry_run:
+        print(f"[{idx+1:04d}] Dry-run command: {' '.join(cmd)}", flush=True)
+        return TrancheResult(
+            index=idx + 1,
+            seed=seed,
+            passed=True,
+            elapsed=0.0,
+            failed_binaries=[],
+            target=target,
+            batch_size=batch_size,
+            output="",
+        )
     proc = subprocess.run(
         cmd,
         cwd=_REPO_ROOT,
@@ -218,7 +248,13 @@ def run_tranche(
             _REPO_ROOT, target, stdout=proc.stdout or ""
         )
         failed_binaries = extract_failed_binaries(combined_logs)
-        print_reproduction_commands(target, seed, failed_binaries)
+        dut_vme = "vme" in target or config == "vme_core_mini_axi"
+        print_reproduction_commands(
+            target,
+            seed,
+            failed_binaries,
+            dut_vme=dut_vme,
+        )
 
     return TrancheResult(
         index=idx + 1,
@@ -233,13 +269,23 @@ def run_tranche(
 
 
 def verify_hammer_coverage(
-    targets_with_sizes: Sequence[Tuple[str, int]]
+    targets_with_sizes: Sequence[Tuple[str, int]],
+    effective_config: Optional[str] = None,
 ) -> None:
     """Performs preflight coverage verification across all opcodes and shaping modes."""
-    is_rvv_suite = any("rvv" in t[0] for t in targets_with_sizes)
+    is_vme_suite = (
+        any("vme" in t[0] for t in targets_with_sizes)
+        or effective_config == "vme_core_mini_axi"
+    )
+    is_rvv_suite = (
+        any("rvv" in t[0] for t in targets_with_sizes)
+        or effective_config == "rvv_core_mini_axi"
+    )
     alphabet_filename = (
-        "alphabet_rvv_core_mini_axi.json"
-        if is_rvv_suite else "alphabet_core_mini_axi.json"
+        "alphabet_vme_core_mini_axi.json" if is_vme_suite else (
+            "alphabet_rvv_core_mini_axi.json"
+            if is_rvv_suite else "alphabet_core_mini_axi.json"
+        )
     )
     alphabet_path = find_alphabet_path(default_filename=alphabet_filename)
     if not alphabet_path:
@@ -296,6 +342,7 @@ def print_start_banner(
         print("Target Duration:      Continuous (until interrupted)")
     print(f"Batch Size:           {batch_sizes_str} programs per tranche")
     print(f"Max Tranches:         {max_tranches or 'Unlimited'}")
+    print("Spike Co-Sim:         Enabled (3-way)")
     print(f"Stop on Fail:         {stop_on_fail}")
     print(f"Start Time:           {start_utc}")
     print("=" * BANNER_WIDTH, flush=True)
@@ -425,11 +472,24 @@ def parse_arguments() -> argparse.Namespace:
         "One or more Bazel batch test targets to hammer in round-robin fashion",
     )
     parser.add_argument(
+        "--config",
+        choices=["core_mini_axi", "rvv_core_mini_axi", "vme_core_mini_axi"],
+        default=None,
+        help="Target core configuration (default: inferred from suite/target)",
+    )
+    parser.add_argument(
         "--suite",
-        choices=["scalar_ci", "rvv_fresh", "rvv_shaped"],
+        choices=[
+            "scalar_ci",
+            "rvv_fresh",
+            "rvv_shaped",
+            "vme_ci_50",
+            "vme_shaped",
+            "vme_regression",
+        ],
         default=None,
         help=
-        "Predefined test suite preset: scalar_ci, rvv_fresh, or rvv_shaped (4 vector shaping modes)",
+        "Predefined test suite preset: scalar_ci, rvv_fresh, rvv_shaped, vme_ci_50, vme_shaped, or vme_regression",
     )
     parser.add_argument(
         "--batch-size",
@@ -474,6 +534,11 @@ def parse_arguments() -> argparse.Namespace:
         help="Skip pre-run coverage and shape distribution verification",
     )
     parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Print tranche commands without executing Bazel",
+    )
+    parser.add_argument(
         "-v",
         "--verbose",
         action="store_true",
@@ -489,11 +554,40 @@ def resolve_targets(args: argparse.Namespace) -> Sequence[Tuple[str, int]]:
         return RVV_SHAPED_PRESET
     if args.suite == "rvv_fresh":
         return (("//tests/isg:isg_rvv_fresh_uvm", RVV_FRESH_BATCH_SIZE), )
+    if args.suite == "vme_shaped":
+        return VME_SHAPED_PRESET
+    if args.suite == "vme_ci_50":
+        return (("//tests/isg:isg_vme_ci_50_uvm", VME_CI_BATCH_SIZE), )
+    if args.suite == "vme_regression":
+        return ((
+            "//tests/isg:isg_vme_regression_uvm",
+            VME_REGRESSION_BATCH_SIZE,
+        ), )
     if args.suite == "scalar_ci":
         return (("//tests/isg:isg_ci_50_uvm", SCALAR_CI_BATCH_SIZE), )
     if args.targets:
         return tuple((t, args.batch_size) for t in args.targets)
     return ((args.target, args.batch_size), )
+
+
+def resolve_config(
+    args: argparse.Namespace,
+    targets_with_sizes: Sequence[Tuple[str, int]],
+) -> str:
+    """Determines the core configuration from CLI options or targets."""
+    if args.config:
+        return args.config
+    if args.suite in ("vme_shaped", "vme_ci_50", "vme_regression"):
+        return "vme_core_mini_axi"
+    if args.suite in ("rvv_shaped", "rvv_fresh"):
+        return "rvv_core_mini_axi"
+    if args.suite == "scalar_ci":
+        return "core_mini_axi"
+    if any("vme" in t[0] for t in targets_with_sizes):
+        return "vme_core_mini_axi"
+    if any("rvv" in t[0] for t in targets_with_sizes):
+        return "rvv_core_mini_axi"
+    return "core_mini_axi"
 
 
 def main(ctx: Optional[ExecutionContext] = None) -> int:
@@ -505,6 +599,7 @@ def main(ctx: Optional[ExecutionContext] = None) -> int:
     args = parse_arguments()
 
     targets_with_sizes = resolve_targets(args)
+    effective_config = resolve_config(args, targets_with_sizes)
     duration_minutes = 0.0 if args.continuous else args.duration_minutes
     target_duration_sec = duration_minutes * SECONDS_PER_MINUTE
     start_utc = exec_ctx.utc_timestamp()
@@ -524,7 +619,7 @@ def main(ctx: Optional[ExecutionContext] = None) -> int:
     )
 
     if not args.no_coverage_check:
-        verify_hammer_coverage(targets_with_sizes)
+        verify_hammer_coverage(targets_with_sizes, effective_config)
 
     results: List[TrancheResult] = []
     total_start = exec_ctx.monotonic_clock()
@@ -552,6 +647,8 @@ def main(ctx: Optional[ExecutionContext] = None) -> int:
             tranche_idx,
             seed,
             exec_ctx,
+            config=effective_config,
+            dry_run=args.dry_run,
             verbose=args.verbose,
         )
         results.append(res)

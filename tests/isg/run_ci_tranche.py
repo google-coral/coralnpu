@@ -30,7 +30,15 @@ import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
+
+# Workspace root: set by `bazel run`; otherwise derived from this file's
+# location in the source tree.
+_REPO_ROOT = os.environ.get("BUILD_WORKSPACE_DIRECTORY") or str(
+    Path(__file__).resolve().parent.parent.parent
+)
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
 
 from tests.isg.gen.dealt import load_alphabet
 from tests.isg.validate.coverage import (
@@ -49,18 +57,17 @@ DEFAULT_BATCH_SIZE: int = 50
 DEFAULT_PROGRAM_LENGTH: int = 64
 DEFAULT_TRAP_RATE: float = 0.05
 DEFAULT_SHAPING: str = "distributed"
-DEFAULT_TARGET: str = "//tests/isg:isg_ci_50_uvm"
+DEFAULT_TARGETS: Dict[str, str] = {
+    "core_mini_axi": "//tests/isg:isg_ci_50_uvm",
+    "rvv_core_mini_axi": "//tests/isg:isg_rvv_fresh_uvm",
+    "vme_core_mini_axi": "//tests/isg:isg_vme_ci_50_uvm",
+}
+DEFAULT_TARGET: str = DEFAULT_TARGETS["core_mini_axi"]
 
 BANNER_WIDTH: int = 72
 RANDOM_SUFFIX_MIN: int = 1000
 RANDOM_SUFFIX_MAX: int = 9999
 NS_PER_SECOND: int = 1_000_000_000
-
-# Workspace root: set by `bazel run`; otherwise derived from this file's
-# location in the source tree.
-_REPO_ROOT = os.environ.get("BUILD_WORKSPACE_DIRECTORY") or str(
-    Path(__file__).resolve().parent.parent.parent
-)
 
 
 @dataclass(frozen=True)
@@ -102,6 +109,7 @@ def generate_seed(
 
 def print_banner(
     target: str,
+    config: str,
     batch_size: int,
     seed: str,
     dynamic: bool,
@@ -111,6 +119,7 @@ def print_banner(
     print("=" * BANNER_WIDTH)
     print(" CoralNPU ISG Dynamic CI Tranche Runner")
     print("=" * BANNER_WIDTH)
+    print(f"Config:               {config}")
     print(f"Target:               {target}")
     print(f"Batch Size:           {batch_size} binaries")
     mode_str = "(dynamically generated)" if dynamic else "(user specified)"
@@ -119,10 +128,12 @@ def print_banner(
     print("=" * BANNER_WIDTH)
 
 
-def verify_tranche_coverage(seed: str, batch_size: int) -> None:
+def verify_tranche_coverage(config: str, seed: str, batch_size: int) -> None:
     """Verifies 100% dealt opcode and shaping coverage before execution."""
     print("\n[ISG CI] Verifying 100% dealt coverage closure for tranche...")
-    alphabet_path = find_alphabet_path()
+    alphabet_path = find_alphabet_path(
+        default_filename=f"alphabet_{config}.json"
+    )
     if not alphabet_path:
         print(
             "[ISG CI] Notice: alphabet JSON not built yet; will be built by Bazel."
@@ -159,29 +170,33 @@ def verify_tranche_coverage(seed: str, batch_size: int) -> None:
 
 def print_reproduction_commands(
     target: str,
+    config: str,
     seed: str,
     failed: bool,
     failed_binaries: Optional[List[str]] = None,
 ) -> None:
     """Prints exact single-program and batch reproduction commands."""
     _, stem, _ = parse_coralflow_target(target)
+    dut_flag = " --//tests/uvm:dut=vme" if (
+        config == "vme_core_mini_axi" or "vme" in target
+    ) else ""
     header = (
         "[ISG CI] To reproduce this exact tranche failure:"
         if failed else "[ISG CI] Exact Reproduction Command:"
     )
     print(f"\n{header}")
-    print(f"  bazel test {target} --//tests/isg:isg_seed={seed}")
+    print(f"  bazel test {target} --//tests/isg:isg_seed={seed}{dut_flag}")
 
     if failed and failed_binaries:
         print("\n[ISG CI] Failing program target(s):")
         for prog in failed_binaries:
             single_target = format_single_program_target(target, prog)
             print(
-                f"  bazel test {single_target} --//tests/isg:isg_seed={seed}"
+                f"  bazel test {single_target} --//tests/isg:isg_seed={seed}{dut_flag}"
             )
         if len(failed_binaries) > 1:
             batch_cmd = format_filtered_batch_command(
-                target, failed_binaries, seed
+                target, failed_binaries, seed, extra_flags=dut_flag
             )
             if batch_cmd:
                 print("\n[ISG CI] Filtered single-sim batch reproduction:")
@@ -197,11 +212,14 @@ def print_reproduction_commands(
             target, f"{stem}_{sample_idx}"
         )
         print(f"\n{sub_header}")
-        print(f"  bazel test {sample_target} --//tests/isg:isg_seed={seed}")
+        print(
+            f"  bazel test {sample_target} --//tests/isg:isg_seed={seed}{dut_flag}"
+        )
 
 
 def execute_tranche(
     target: str,
+    config: str,
     seed: str,
     batch_size: int,
     ctx: ExecutionContext,
@@ -215,6 +233,8 @@ def execute_tranche(
         f"--//tests/isg:isg_seed={seed}",
         "--test_output=all" if verbose else "--test_output=errors",
     ]
+    if config == "vme_core_mini_axi" or "vme" in target:
+        bazel_cmd.append("--//tests/uvm:dut=vme")
     if verbose:
         bazel_cmd.extend([
             "--//tests/isg:isg_verbose=true",
@@ -234,7 +254,7 @@ def execute_tranche(
         print(
             f"[ISG CI] TRANCHE RUN SUCCESSFUL: All {batch_size} binaries PASSED! ({elapsed:.2f}s)"
         )
-        print_reproduction_commands(target, seed, failed=False)
+        print_reproduction_commands(target, config, seed, failed=False)
     else:
         print(
             f"[ISG CI] TRANCHE RUN FAILED with exit code {ret} ({elapsed:.2f}s)"
@@ -244,7 +264,7 @@ def execute_tranche(
             failure_logs, echo_errors=True
         )
         print_reproduction_commands(
-            target, seed, failed=True, failed_binaries=failed_binaries
+            target, config, seed, failed=True, failed_binaries=failed_binaries
         )
 
     print("=" * BANNER_WIDTH)
@@ -264,10 +284,16 @@ def parse_arguments() -> argparse.Namespace:
         "Seed for the tranche. If omitted, generates a dynamic fresh seed.",
     )
     parser.add_argument(
+        "--config",
+        choices=["core_mini_axi", "rvv_core_mini_axi", "vme_core_mini_axi"],
+        default="core_mini_axi",
+        help="Target core configuration (default: core_mini_axi)",
+    )
+    parser.add_argument(
         "--target",
         type=str,
-        default=DEFAULT_TARGET,
-        help=f"Bazel batch test target to run (default: {DEFAULT_TARGET})",
+        default=None,
+        help="Bazel batch test target to run (defaults based on --config)",
     )
     parser.add_argument(
         "--batch-size",
@@ -299,21 +325,27 @@ def main(ctx: Optional[ExecutionContext] = None) -> int:
     """Executes the dynamic CI tranche runner workflow."""
     exec_ctx = ctx or ExecutionContext()
     args = parse_arguments()
+    target = args.target or DEFAULT_TARGETS[args.config]
 
     seed, dynamic = generate_seed(args.seed, exec_ctx)
     now_utc = exec_ctx.utc_timestamp()
 
-    print_banner(args.target, args.batch_size, seed, dynamic, now_utc)
+    print_banner(target, args.config, args.batch_size, seed, dynamic, now_utc)
 
     if not args.no_coverage_check:
-        verify_tranche_coverage(seed, args.batch_size)
+        verify_tranche_coverage(args.config, seed, args.batch_size)
 
     if args.dry_run:
         print("\n[ISG CI] Dry run complete.")
         return 0
 
     return execute_tranche(
-        args.target, seed, args.batch_size, exec_ctx, verbose=args.verbose
+        target,
+        args.config,
+        seed,
+        args.batch_size,
+        exec_ctx,
+        verbose=args.verbose,
     )
 
 

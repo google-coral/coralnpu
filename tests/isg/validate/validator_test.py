@@ -190,6 +190,7 @@ class ValidatorTest(unittest.TestCase):
             "csrrs x8, 0xc20, x0",  # vl pure read
             "csrrs x8, 0xc21, x0",  # vtype pure read
             "csrrs x8, 0xc22, x0",  # vlenb pure read
+            "csrrs x8, 0xc23, x0",  # mtype pure read
         ])
         validate_assembly_lines(valid_lines)
         validate_assembly_lines(valid_lines, traps_enabled=True)
