@@ -62,6 +62,7 @@ class RvvS1DecodeInstructionSpec extends AnyFreeSpec with ChiselSim with Paralle
   class TesterMset(p: Parameters) extends Module {
     val io = IO(new Bundle {
       val inst                = Input(UInt(32.W))
+      val compValid           = Output(Bool())
       val rawIsVsetvl         = Output(Bool())
       val rawMsetWritesMtype  = Output(Bool())
       val rawMsetWritesVtype  = Output(Bool())
@@ -79,6 +80,7 @@ class RvvS1DecodeInstructionSpec extends AnyFreeSpec with ChiselSim with Paralle
     io.rawWritesMtype     := RvvCompressedInstruction.writesMtype(io.inst)
 
     val comp = RvvCompressedInstruction.from_uncompressed(p, io.inst, 0.U)
+    io.compValid           := comp.valid
     io.compMsetWritesMtype := comp.valid && comp.bits.isMsetWritesMtype()
     io.compMsetWritesVtype := comp.valid && comp.bits.isMsetWritesVtype()
     io.compIsMsettn        := comp.valid && comp.bits.isMsettn()
@@ -1502,6 +1504,45 @@ class RvvS1DecodeInstructionSpec extends AnyFreeSpec with ChiselSim with Paralle
         dut.io.frm.poke(c.frm.U)
         dut.io.compValid.expect(true.B)
         dut.io.isDynamicLegal.expect(c.expectedLegal.B)
+      }
+    }
+  }
+
+  "Decode all RvvInstruction.table entries as valid compressed RVV instructions" in {
+    val bf16Ops = Set(
+      "vfwcvtbf16.f.f.v",
+      "vfncvtbf16.f.f.w",
+      "vfwmaccbf16.vv",
+      "vfwmaccbf16.vf"
+    )
+    val bf16OnlyParams = new Parameters
+    bf16OnlyParams.enableFloat = false
+    bf16OnlyParams.enableVectorBf16 = true
+    val bf16OnlyNames = RvvInstruction.table(bf16OnlyParams).map(_._1).toSet
+    assert(bf16Ops.subsetOf(bf16OnlyNames))
+    assert(!bf16OnlyNames.contains("vfadd.vv"))
+
+    val floatOnlyParams = new Parameters
+    floatOnlyParams.enableFloat = true
+    floatOnlyParams.enableVectorBf16 = false
+    val floatOnlyNames = RvvInstruction.table(floatOnlyParams).map(_._1).toSet
+    assert(bf16Ops.intersect(floatOnlyNames).isEmpty)
+    assert(floatOnlyNames.contains("vfadd.vv"))
+
+    simulate(new TesterMset(p)) { dut =>
+      val tbl = RvvInstruction.table(p)
+      // Fill wildcard operand fields with non-overlapping, 8-aligned register
+      // indices (vm=1, vs2=v16, vs1=v24, vd=v8) so static operand-legality
+      // checks in RvvCompressedInstruction.from_uncompressed pass.
+      val wildcardDefaults =
+        BigInt((1L << 25) | (16L << 20) | (24L << 15) | (8L << 7))
+      for ((name, pat) <- tbl) {
+        val sampleWord = pat.value | (wildcardDefaults & ~pat.mask)
+        dut.io.inst.poke(sampleWord.U(32.W))
+        assert(
+          dut.io.compValid.peek().litValue == 1,
+          s"RvvInstruction.table entry $name (0x${sampleWord.toString(16)}) did not decode"
+        )
       }
     }
   }

@@ -129,6 +129,7 @@ chisel_library(
         "rvv/RvvAlu.scala",
         "rvv/RvvCore.scala",
         "rvv/RvvDecode.scala",
+        "rvv/RvvInstruction.scala",
         "rvv/RvvInterface.scala",
     ],
     resources = [
@@ -969,6 +970,7 @@ chisel_binary(
     deps = [
         ":coralnpu_base",
         ":coralnpu_float",
+        ":coralnpu_rvv",
         ":coralnpu_scalar",
     ],
 )
@@ -977,5 +979,12 @@ genrule(
     name = "alphabet_core_mini_axi",
     outs = ["alphabet_core_mini_axi.json"],
     cmd = "$(location :decode_table_dump) --config=core_mini_axi --output=$@",
+    tools = [":decode_table_dump"],
+)
+
+genrule(
+    name = "alphabet_rvv_core_mini_axi",
+    outs = ["alphabet_rvv_core_mini_axi.json"],
+    cmd = "$(location :decode_table_dump) --config=rvv_core_mini_axi --output=$@",
     tools = [":decode_table_dump"],
 )

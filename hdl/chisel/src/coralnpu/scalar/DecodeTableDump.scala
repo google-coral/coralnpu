@@ -15,6 +15,7 @@
 package coralnpu
 
 import coralnpu.float.FloatInstruction
+import coralnpu.rvv.RvvInstruction
 import java.io.PrintWriter
 import java.nio.charset.StandardCharsets
 
@@ -44,11 +45,13 @@ object DecodeTableDump {
         p.enableRvv = true
         p.enableFloat = true
         p.enableZfbfmin = true
+        p.enableVectorBf16 = true
         p.enableVme = false
       case "vme_core_mini_axi" =>
         p.enableRvv = true
         p.enableFloat = true
         p.enableZfbfmin = true
+        p.enableVectorBf16 = true
         p.enableVme = true
       case other =>
         throw new IllegalArgumentException(s"Unknown config: $other")
@@ -59,7 +62,12 @@ object DecodeTableDump {
         FloatInstruction.table(p)
       else Seq()
 
-    val table = DecodeInstruction.table(p) ++ floatTable
+    val rvvTable =
+      if (p.enableRvv)
+        RvvInstruction.table(p)
+      else Seq()
+
+    val table = DecodeInstruction.table(p) ++ floatTable ++ rvvTable
 
     val machineCsrs = Seq(
       CsrAddress.MSTATUS,
