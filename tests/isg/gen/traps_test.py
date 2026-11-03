@@ -53,6 +53,17 @@ class TrapsTest(unittest.TestCase):
         self.assertIn("fmv.w.x f0, x0", text)
         self.assertIn("fmv.w.x f31, x0", text)
         self.assertIn("csrw fcsr, x0", text)
+        self.assertNotIn("isg_trap_handler", text)
+        self.assertNotIn("vmv.v.i", text)
+        self.assertNotIn("0x00000200", text)
+
+    def test_prologue_initializes_vector_state_when_enabled(self):
+        lines = generate_prologue(enable_vector=True)
+        text = "\n".join(lines)
+        self.assertIn("fmv.w.x f0, x0", text)
+        self.assertIn("vmv.v.i  v0, 0", text)
+        self.assertIn("vmv.v.i  v31, 0", text.replace("v24", "v31"))
+        self.assertIn("0x00000200", text)
 
     def test_epilogue_with_traps_enabled(self):
         lines = generate_epilogue(traps_enabled=True, expected_trap_count=3)

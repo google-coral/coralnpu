@@ -23,6 +23,7 @@ NUM_GPRS = 32
 
 def generate_prologue(
     traps_enabled: bool = False,
+    enable_vector: bool = False,
     base_reg: int = DATA_BASE_REG,
 ) -> List[str]:
     """Generates architectural state normalization and base setup prologue."""
@@ -73,6 +74,26 @@ def generate_prologue(
         lines.append(f"    fmv.w.x f{freg}, x0")
     lines.append("    csrw fcsr, x0")
     lines.append("    li   x1, 0")
+
+    if enable_vector:
+        lines.append("")
+        lines.append("    # Enable Vector (VS=01) in mstatus")
+        lines.append("    li   x1, 0x00000200")
+        lines.append("    csrs mstatus, x1")
+        lines.append("")
+        lines.append(
+            "    # Vector register normalization (zero v0..v31 with m8)"
+        )
+        lines.append("    vsetvli  x1, x0, e32, m8, tu, mu")
+        lines.append("    vmv.v.i  v0, 0")
+        lines.append("    vmv.v.i  v8, 0")
+        lines.append("    vmv.v.i  v16, 0")
+        lines.append("    vmv.v.i  v24, 0")
+        lines.append("    csrw     vstart, x0")
+        lines.append("    csrw     vxrm, x0")
+        lines.append("    csrw     vxsat, x0")
+        lines.append("    vsetvli  x1, x0, e32, m1, tu, mu")
+        lines.append("    li       x1, 0")
 
     if traps_enabled:
         lines.append("")

@@ -16,6 +16,12 @@
 import random
 from typing import Collection, List, Optional, Tuple, Union
 
+from tests.isg.gen.rvv_constraints import (
+    ALL_RVV_OPS,
+    VectorState,
+    bind_rvv_instruction,
+    is_rvv_op,
+)
 from tests.isg.gen.traps import ILLEGAL_WORDS, is_trap_op, synthesize_trap
 
 DATA_BASE_REG = 31  # Default base register for isg_scratch address
@@ -185,7 +191,12 @@ SYSTEM_OPS = {
 UNSUPPORTED_FLOAT_OPS: set[str] = set()
 
 # Static rounding modes only; "dyn" is excluded (see "Anomaly 2").
-ROUNDING_MODES = ["rne", "rtz", "rdn", "rup", "rmm"]
+STATIC_ROUNDING_MODES = frozenset({"rne", "rtz", "rdn", "rup", "rmm"})
+# Only rne (round to nearest, ties to even) is used in ISG co-simulation.
+# Other rounding modes (rdn, rup) trigger a bug in MPACT's ScopedFPStatus (x86)
+# which leaks the temporary rounding mode into global host_fp_interface,
+# corrupting subsequent vector FP rounding behavior and causing false divergences.
+ROUNDING_MODES = ["rne"]
 
 # Illegal-instruction trap stimuli emitted for the "undef" pseudo-opcode. The
 # post-link checker accepts exactly these undecodable words when traps are
@@ -195,6 +206,9 @@ ILLEGAL_STIMULUS_WORDS = frozenset(ILLEGAL_WORDS)
 CSR_FFLAGS = 0x001
 CSR_FRM = 0x002
 CSR_FCSR = 0x003
+CSR_VSTART = 0x008
+CSR_VXSAT = 0x009
+CSR_VXRM = 0x00A
 CSR_MSTATUS = 0x300
 CSR_MISA = 0x301
 CSR_MIE = 0x304
@@ -204,17 +218,33 @@ CSR_MEPC = 0x341
 CSR_MCAUSE = 0x342
 CSR_MTVAL = 0x343
 CSR_MIP = 0x344
+CSR_VL = 0xC20
+CSR_VTYPE = 0xC21
+CSR_VLENB = 0xC22
 
 # CSRs the payload may write. When traps are enabled, mscratch holds the trap
 # handler's save-area pointer and must not be clobbered by the payload.
-SAFE_WRITABLE_CSRS_NO_TRAP = [CSR_MSCRATCH, CSR_FFLAGS, CSR_FRM, CSR_FCSR]
-SAFE_WRITABLE_CSRS_TRAP = [CSR_FFLAGS, CSR_FRM, CSR_FCSR]
+SAFE_WRITABLE_CSRS_NO_TRAP = [
+    CSR_MSCRATCH,
+    CSR_FFLAGS,
+    CSR_FRM,
+    CSR_FCSR,
+    CSR_VXSAT,
+    CSR_VXRM,
+]
+SAFE_WRITABLE_CSRS_TRAP = [
+    CSR_FFLAGS,
+    CSR_FRM,
+    CSR_FCSR,
+    CSR_VXSAT,
+    CSR_VXRM,
+]
 
 # Writable CSRs that may only be fully overwritten (csrrw/csrrwi). Their accrued
 # exception flags diverge between RTL and the ISS (see "Anomaly 3"), and a
 # set/clear write folds the old flags into the new value, which the co-sim
 # checker compares on CSR writeback.
-OVERWRITE_ONLY_CSRS = {CSR_FFLAGS, CSR_FCSR}
+OVERWRITE_ONLY_CSRS = {CSR_FFLAGS, CSR_FCSR, CSR_VXSAT}
 
 # CSRs whose value may be returned into a GPR, i.e. that read identically on
 # RTL, MPACT and Spike.
@@ -238,6 +268,11 @@ SAFE_READABLE_CSRS = {
     CSR_MCAUSE,
     CSR_MIP,
     CSR_FRM,
+    CSR_VSTART,
+    CSR_VXRM,
+    CSR_VL,
+    CSR_VTYPE,
+    CSR_VLENB,
 }
 
 # Symbolic CSR names accepted by the validator.
@@ -245,6 +280,9 @@ CSR_NAMES = {
     "fflags": CSR_FFLAGS,
     "frm": CSR_FRM,
     "fcsr": CSR_FCSR,
+    "vstart": CSR_VSTART,
+    "vxsat": CSR_VXSAT,
+    "vxrm": CSR_VXRM,
     "mstatus": CSR_MSTATUS,
     "misa": CSR_MISA,
     "mie": CSR_MIE,
@@ -254,6 +292,9 @@ CSR_NAMES = {
     "mcause": CSR_MCAUSE,
     "mtval": CSR_MTVAL,
     "mip": CSR_MIP,
+    "vl": CSR_VL,
+    "vtype": CSR_VTYPE,
+    "vlenb": CSR_VLENB,
 }
 
 
@@ -671,7 +712,11 @@ def _synthesize_csr(
     is_write = is_overwrite or rng.random() < CSR_WRITE_PROBABILITY
 
     if is_write:
-        csr = rng.choice(writable_csrs(traps_enabled, is_overwrite))
+        valid_writable = [
+            c for c in writable_csrs(traps_enabled, is_overwrite)
+            if not alphabet_csrs or c in alphabet_csrs
+        ]
+        csr = rng.choice(valid_writable)
     else:
         valid_readable = [c for c in alphabet_csrs if c in SAFE_READABLE_CSRS]
         if not valid_readable:
@@ -727,12 +772,14 @@ def synthesize_instruction(
     prev_frd: Optional[int] = None,
     last_store_offset: Optional[int] = None,
     last_store_size: Optional[int] = None,
+    vstate: Optional[VectorState] = None,
+    prev_vrd: Optional[int] = None,
     base_reg: int = DATA_BASE_REG,
     avoid_gpr: AvoidRegs = None,
     avoid_fpr: AvoidRegs = None,
     raw_prob: float = RAW_CHAIN_PROBABILITY,
 ) -> Tuple[List[str], Optional[int], Optional[int], Optional[int],
-           Optional[int]]:
+           Optional[int], Optional[int]]:
     """Synthesizes assembly lines for a given opcode enforcing all straight-line invariants.
 
     Args:
@@ -746,16 +793,38 @@ def synthesize_instruction(
       prev_frd: Most recent FPR destination, preferred as an FPR source.
       last_store_offset: Offset of the preceding store for DTCM load pairing.
       last_store_size: Size in bytes of the preceding store.
+      vstate: Vector state tracker for RVV operations.
+      prev_vrd: Most recent VRF destination, preferred as vs2 (vector RAW chains).
       base_reg: GPR index holding the scratchpad base address.
       avoid_gpr: Optional GPR or set of GPRs excluded from rd/rs1/rs2 (used in rob_saturation).
       avoid_fpr: Optional FPR or set of FPRs excluded from fd/fs1/fs2/fs3 (used in rob_saturation).
       raw_prob: Probability of chaining source operands from prev_rd/prev_frd.
 
     Returns:
-      (lines, produced_rd, produced_frd, new_store_offset, new_store_size).
+      (lines, produced_rd, produced_frd, new_store_offset, new_store_size, produced_vrd).
     """
+    if is_rvv_op(op):
+        if vstate is None:
+            vstate = VectorState()
+        rvv_lines, new_vrd, new_rd, new_frd = bind_rvv_instruction(
+            op,
+            vstate,
+            rng,
+            prev_vrd=prev_vrd,
+            base_reg=base_reg,
+            avoid_gpr=avoid_gpr,
+            avoid_fpr=avoid_fpr,
+        )
+        return (
+            rvv_lines,
+            new_rd,
+            new_frd,
+            last_store_offset,
+            last_store_size,
+            new_vrd,
+        )
     if op in ALL_MEMORY_OPS:
-        return _synthesize_memory(
+        lines, rd, frd, off, sz = _synthesize_memory(
             op,
             align_mode,
             rng,
@@ -768,8 +837,9 @@ def synthesize_instruction(
             raw_prob=raw_prob,
             prev_rd=prev_rd,
         )
+        return lines, rd, frd, off, sz, None
     if op in BRANCH_OPS or op in ("jal", "jalr"):
-        return _synthesize_control(
+        lines, rd, frd, off, sz = _synthesize_control(
             op,
             rng,
             last_store_offset,
@@ -777,8 +847,9 @@ def synthesize_instruction(
             base_reg=base_reg,
             avoid_gpr=avoid_gpr,
         )
+        return lines, rd, frd, off, sz, None
     if op in ALL_ALU_OPS:
-        return _synthesize_alu(
+        lines, rd, frd, off, sz = _synthesize_alu(
             op,
             rng,
             prev_rd,
@@ -788,8 +859,9 @@ def synthesize_instruction(
             avoid_gpr=avoid_gpr,
             raw_prob=raw_prob,
         )
+        return lines, rd, frd, off, sz, None
     if op in FLOAT_ARITH_OPS:
-        return _synthesize_float(
+        lines, rd, frd, off, sz = _synthesize_float(
             op,
             rng,
             prev_rd,
@@ -801,8 +873,9 @@ def synthesize_instruction(
             avoid_fpr=avoid_fpr,
             raw_prob=raw_prob,
         )
+        return lines, rd, frd, off, sz, None
     if op in CSR_OPS:
-        return _synthesize_csr(
+        lines, rd, frd, off, sz = _synthesize_csr(
             op,
             traps_enabled,
             alphabet_csrs,
@@ -814,6 +887,10 @@ def synthesize_instruction(
             avoid_gpr=avoid_gpr,
             raw_prob=raw_prob,
         )
+        return lines, rd, frd, off, sz, None
     if op in SYSTEM_OPS or is_trap_op(op):
-        return _synthesize_system(op, rng, last_store_offset, last_store_size)
+        lines, rd, frd, off, sz = _synthesize_system(
+            op, rng, last_store_offset, last_store_size
+        )
+        return lines, rd, frd, off, sz, None
     raise ValueError(f"Unsupported opcode for synthesis: {op}")

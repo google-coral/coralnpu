@@ -26,6 +26,11 @@ from tests.isg.gen.shaping import (
     LOAD_OPS,
     LSU_OPS,
     MLU_OPS,
+    RVV_ALU_OPS,
+    RVV_CFG_OPS,
+    RVV_CROSS_OPS,
+    RVV_MEM_OPS,
+    RVV_SHAPING_MODES,
     SHAPING_MODES,
     STORE_OPS,
     STRADDLE_LSU_OPS,
@@ -41,6 +46,11 @@ class ShapingTest(unittest.TestCase):
             "add", "sub", "mul", "mulh", "div", "rem", "lw", "sw", "lh", "sh",
             "lb", "sb", "jal", "jalr", "beq", "bne", "csrrw", "csrrwi",
             "fence", "fencei", "fencetso", "and", "or"
+        ]
+        self.rvv_alphabet = self.alphabet + [
+            "vadd.vv", "vsub.vx", "vsetvli", "vsetivli", "vle32.v", "vse32.v",
+            "vlse32.v", "vsse32.v", "vluxei32.v", "vsoxei32.v", "vmv.x.s",
+            "vmv.s.x", "vfmv.f.s", "vfmv.s.f", "vmv.v.x", "vmv.v.i"
         ]
         self.rng = random.Random(42)
 
@@ -393,6 +403,90 @@ class ShapingTest(unittest.TestCase):
             )
         ]
         self.assertIn(seq_rob_mlu[0], MLU_OPS)
+
+    def test_rvv_chaining_density(self):
+        seq = [
+            op for op, _ in generate_shaped_sequence(
+                mode="rvv_chaining",
+                count=100,
+                available_alphabet=self.rvv_alphabet,
+                traps_enabled=False,
+                rng=self.rng,
+            )
+        ]
+        rvv_count = sum(1 for op in seq if op in RVV_ALU_OPS)
+        self.assertGreaterEqual(
+            rvv_count, 60, f"Expected >= 60% RVV ALU ops, got {rvv_count}"
+        )
+
+    def test_rvv_config_churn_density(self):
+        for c in (3, 7, 13, 25, 100):
+            seq = [
+                op for op, _ in generate_shaped_sequence(
+                    mode="rvv_config_churn",
+                    count=c,
+                    available_alphabet=self.rvv_alphabet,
+                    traps_enabled=False,
+                    rng=self.rng,
+                )
+            ]
+            self.assertEqual(
+                len(seq), c,
+                f"Mode rvv_config_churn did not produce exact count {c}"
+            )
+        cfg_count = sum(1 for op in seq if op in RVV_CFG_OPS)
+        self.assertGreaterEqual(
+            cfg_count, 20, f"Expected >= 20% vset ops, got {cfg_count}"
+        )
+
+    def test_rvv_lsu_straddle_density(self):
+        seq = [
+            op for op, _ in generate_shaped_sequence(
+                mode="rvv_lsu_straddle",
+                count=100,
+                available_alphabet=self.rvv_alphabet,
+                traps_enabled=False,
+                rng=self.rng,
+            )
+        ]
+        mem_count = sum(1 for op in seq if op in RVV_MEM_OPS)
+        self.assertGreaterEqual(
+            mem_count, 60, f"Expected >= 60% RVV memory ops, got {mem_count}"
+        )
+
+    def test_rvv_cross_domain_density(self):
+        seq = [
+            op for op, _ in generate_shaped_sequence(
+                mode="rvv_cross_domain",
+                count=100,
+                available_alphabet=self.rvv_alphabet,
+                traps_enabled=False,
+                rng=self.rng,
+            )
+        ]
+        cross_count = sum(1 for op in seq if op in RVV_CROSS_OPS)
+        self.assertGreaterEqual(
+            cross_count, 50,
+            f"Expected >= 50% RVV cross-domain ops, got {cross_count}"
+        )
+
+    def test_resolve_shaping_mode_distributed_rvv(self):
+        modes_seen = set()
+        total_modes = len(ACTIVE_SHAPING_MODES) + len(RVV_SHAPING_MODES)
+        for idx in range(total_modes * 2):
+            mode = resolve_shaping_mode(
+                "distributed",
+                batch_index=idx,
+                traps_enabled=False,
+                is_rvv=True
+            )
+            modes_seen.add(mode)
+        expected = set(ACTIVE_SHAPING_MODES) | set(RVV_SHAPING_MODES)
+        self.assertEqual(
+            modes_seen,
+            expected,
+            "Distributed shaping with RVV should cover all scalar and RVV modes",
+        )
 
 
 if __name__ == "__main__":

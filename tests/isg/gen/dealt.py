@@ -22,6 +22,7 @@ from tests.isg.gen.constraints import (
     TRAP_STIMULUS_OPS,
     UNSUPPORTED_FLOAT_OPS,
 )
+from tests.isg.gen.rvv_constraints import is_rvv_op
 from tests.isg.gen.shaping import (
     LOAD_OPS,
     STORE_OPS,
@@ -89,6 +90,7 @@ def plan_instruction_stream(
         shaping=shaping,
         batch_index=batch_index,
         traps_enabled=traps_enabled,
+        is_rvv=any(is_rvv_op(op) for op in alphabet),
     )
 
     dealt = get_dealt_cover(alphabet, batch_index, batch_size)

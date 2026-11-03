@@ -33,9 +33,53 @@ from tests.isg.gen import constraints as c
 from tests.isg.gen.constraints import OPCODE_TO_ASM
 from tests.isg.gen.dealt import get_dealt_cover, load_alphabet, plan_instruction_stream
 from tests.isg.gen.program import derive_program_seed
+from tests.isg.gen.rvv_constraints import (
+    ALL_RVV_OPS,
+    VEC_CARRY_BORROW_DATA,
+    VEC_CARRY_BORROW_MASK,
+    VEC_COMPARE_VI,
+    VEC_COMPARE_VV,
+    VEC_COMPARE_VX,
+    VEC_EXT_OPS,
+    VEC_FLOAT_CMP_OPS,
+    VEC_FLOAT_NARROW,
+    VEC_FLOAT_UNARY,
+    VEC_FLOAT_VF,
+    VEC_FLOAT_VV,
+    VEC_FLOAT_WIDEN,
+    VEC_INTEGER_VI,
+    VEC_INTEGER_VV,
+    VEC_INTEGER_VX,
+    VEC_INT_MAC_VV,
+    VEC_INT_MAC_VX,
+    VEC_LOAD_INDEXED,
+    VEC_LOAD_MASK,
+    VEC_LOAD_STRIDED,
+    VEC_LOAD_UNIT,
+    VEC_LOAD_WHOLE,
+    VEC_MASK_OPS,
+    VEC_MERGE_OPS,
+    VEC_MOVE_OPS,
+    VEC_NARROW_WI,
+    VEC_NARROW_WV,
+    VEC_NARROW_WX,
+    VEC_PERMUTE_OPS,
+    VEC_REDUCE_OPS,
+    VEC_SEG_MEM_OPS,
+    VEC_STORE_INDEXED,
+    VEC_STORE_MASK,
+    VEC_STORE_STRIDED,
+    VEC_STORE_UNIT,
+    VEC_STORE_WHOLE,
+    VEC_WHOLE_REG_MOVE,
+    VEC_WIDEN_INT_OPS,
+    VSET_OPS,
+    is_rvv_op,
+)
 from tests.isg.gen.shaping import (
     ACTIVE_SHAPING_MODES,
     MIXED_SEGMENT_MAX,
+    RVV_SHAPING_MODES,
     resolve_shaping_mode,
 )
 from tests.isg.gen.traps import TRAP_OPS
@@ -67,7 +111,7 @@ _FLOAT_OPS = (
     | c.FLOAT_MV_FROM_INT_OPS
 )
 
-# Functional category groupings for CoralNPU core_mini_axi (RV32I/M/Zbb/Zicsr/fence.i/F)
+# Functional category groupings for CoralNPU core_mini_axi (RV32I/M/Zbb/Zicsr/fence.i/F/V)
 OPCODE_CATEGORIES: Dict[str, List[str]] = {
     "ALU (Imm/Reg)": [
         "add", "addi", "sub", "and", "andi", "or", "ori", "xor", "xori", "slt",
@@ -90,6 +134,51 @@ OPCODE_CATEGORIES: Dict[str, List[str]] = {
     list(TRAP_OPS),
     "Floating-Point (F)":
     sorted(_FLOAT_OPS),
+    "Vector Config":
+    sorted(VSET_OPS),
+    "Vector Integer ALU":
+    sorted(
+        VEC_INTEGER_VV
+        | VEC_INTEGER_VX
+        | VEC_INTEGER_VI
+        | VEC_INT_MAC_VV
+        | VEC_INT_MAC_VX
+        | VEC_WIDEN_INT_OPS
+        | VEC_EXT_OPS
+    ),
+    "Vector Narrowing / Saturation":
+    sorted(VEC_NARROW_WV | VEC_NARROW_WX | VEC_NARROW_WI),
+    "Vector Carry / Borrow / Merge":
+    sorted(VEC_CARRY_BORROW_DATA | VEC_CARRY_BORROW_MASK | VEC_MERGE_OPS),
+    "Vector Compare":
+    sorted(VEC_COMPARE_VV | VEC_COMPARE_VX | VEC_COMPARE_VI | VEC_MASK_OPS),
+    "Vector Reduction":
+    sorted(VEC_REDUCE_OPS),
+    "Vector Move & Permute":
+    sorted(VEC_MOVE_OPS | VEC_PERMUTE_OPS | VEC_WHOLE_REG_MOVE),
+    "Vector Float ALU":
+    sorted(
+        VEC_FLOAT_VV
+        | VEC_FLOAT_VF
+        | VEC_FLOAT_CMP_OPS
+        | VEC_FLOAT_UNARY
+        | VEC_FLOAT_WIDEN
+        | VEC_FLOAT_NARROW
+    ),
+    "Vector Memory (Load/Store)":
+    sorted(
+        VEC_LOAD_UNIT
+        | VEC_STORE_UNIT
+        | VEC_LOAD_STRIDED
+        | VEC_STORE_STRIDED
+        | VEC_LOAD_INDEXED
+        | VEC_STORE_INDEXED
+        | VEC_LOAD_WHOLE
+        | VEC_STORE_WHOLE
+        | VEC_LOAD_MASK
+        | VEC_STORE_MASK
+        | VEC_SEG_MEM_OPS
+    ),
 }
 
 
@@ -172,9 +261,12 @@ def verify_stream_batch_coverage(
     per_program_covered: List[Set[str]] = []
     per_program_lengths: List[int] = []
 
+    is_rvv = any(is_rvv_op(op) for op in alphabet)
     traps_enabled = trap_rate > 0.0 or shaping == "trap_storm"
     if shaping in ("mixed", "distributed"):
         target_shapes: Set[str] = set(ACTIVE_SHAPING_MODES)
+        if is_rvv:
+            target_shapes.update(RVV_SHAPING_MODES)
         if traps_enabled:
             target_shapes.add("trap_storm")
     else:
@@ -185,7 +277,9 @@ def verify_stream_batch_coverage(
     guaranteed_mixed_segments = 0
 
     for i in range(batch_size):
-        eff_shape = resolve_shaping_mode(shaping, i, traps_enabled)
+        eff_shape = resolve_shaping_mode(
+            shaping, i, traps_enabled, is_rvv=is_rvv
+        )
         covered_shapes.add(eff_shape)
         shape_counts[eff_shape] += 1
 
@@ -445,9 +539,17 @@ def format_coverage_report(report: CoverageReport) -> str:
     status_str = "PASSED (100.0% COVERAGE)" if is_complete else "FAILED (INCOMPLETE COVERAGE)"
 
     lines.append(f"Status:               {status_str}")
-    lines.append(
-        "Target ISA:           RV32I / RV32M / RV32Zbb / RV32Zicsr / fence.i / RV32F"
+    has_vector = any(is_rvv_op(op)
+                     for op in report.get("opcode_counts", {})) or any(
+                         cat.startswith("Vector")
+                         for cat in report.get("category_counts", {})
+                     )
+    isa_str = (
+        "RV32I / RV32M / RV32Zbb / RV32Zicsr / fence.i / RV32F / RV32V (zve32f)"
+        if has_vector else
+        "RV32I / RV32M / RV32Zbb / RV32Zicsr / fence.i / RV32F"
     )
+    lines.append(f"Target ISA:           {isa_str}")
     lines.append(
         f"Alphabet Size:        {report.get('alphabet_size', 0)} opcodes"
     )
@@ -473,22 +575,24 @@ def format_coverage_report(report: CoverageReport) -> str:
 
 def find_alphabet_path(
     cli_path: Optional[str] = None,
-    default_filename: str = "alphabet_core_mini_axi.json",
+    default_filename: Optional[str] = None,
 ) -> Optional[Path]:
     """Resolves path to an alphabet JSON from CLI, Bazel runfiles, or workspace paths."""
     if cli_path:
         p = Path(cli_path)
         return p if p.is_file() else None
 
+    target_filename = default_filename or "alphabet_core_mini_axi.json"
     rlocation_candidates: List[str] = []
     env_rloc = os.environ.get("ALPHABET_JSON")
-    if env_rloc and Path(env_rloc).name == default_filename:
+    if env_rloc and (default_filename is None
+                     or Path(env_rloc).name == default_filename):
         if Path(env_rloc).is_file():
             return Path(env_rloc)
         rlocation_candidates.append(env_rloc)
     rlocation_candidates.extend((
-        f"_main/hdl/chisel/src/coralnpu/{default_filename}",
-        f"coralnpu_hw/hdl/chisel/src/coralnpu/{default_filename}",
+        f"_main/hdl/chisel/src/coralnpu/{target_filename}",
+        f"coralnpu_hw/hdl/chisel/src/coralnpu/{target_filename}",
     ))
 
     try:
@@ -506,9 +610,13 @@ def find_alphabet_path(
     except (ImportError, ValueError):
         pass
 
+    if "TEST_TMPDIR" in os.environ and not os.environ.get(
+            "BUILD_WORKSPACE_DIRECTORY"):
+        return None
+
     rel_candidates = (
-        Path(f"bazel-bin/hdl/chisel/src/coralnpu/{default_filename}"),
-        Path(f"hdl/chisel/src/coralnpu/{default_filename}"),
+        Path(f"bazel-bin/hdl/chisel/src/coralnpu/{target_filename}"),
+        Path(f"hdl/chisel/src/coralnpu/{target_filename}"),
     )
     roots: List[Path] = [Path(".")]
     ws_dir = os.environ.get("BUILD_WORKSPACE_DIRECTORY")

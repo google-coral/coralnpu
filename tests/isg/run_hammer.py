@@ -33,7 +33,7 @@ import time
 import types
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Callable, List, Mapping, Optional, Sequence
+from typing import Callable, List, Mapping, Optional, Sequence, Tuple
 
 # Workspace root: set by `bazel run`; otherwise derived from this file's
 # location in the source tree.
@@ -62,6 +62,17 @@ DEFAULT_SHAPING: str = "distributed"
 DEFAULT_DURATION_MINUTES: float = 30.0
 DEFAULT_TARGET: str = "//tests/isg:isg_ci_50_uvm"
 DEFAULT_PREFIX: str = "hammer"
+
+RVV_SHAPED_BATCH_SIZE: int = 8
+SCALAR_CI_BATCH_SIZE: int = 50
+RVV_FRESH_BATCH_SIZE: int = 50
+
+RVV_SHAPED_PRESET: Sequence[Tuple[str, int]] = (
+    ("//tests/isg:isg_rvv_chaining_uvm", RVV_SHAPED_BATCH_SIZE),
+    ("//tests/isg:isg_rvv_config_churn_uvm", RVV_SHAPED_BATCH_SIZE),
+    ("//tests/isg:isg_rvv_lsu_straddle_uvm", RVV_SHAPED_BATCH_SIZE),
+    ("//tests/isg:isg_rvv_cross_domain_uvm", RVV_SHAPED_BATCH_SIZE),
+)
 
 BANNER_WIDTH: int = 72
 SECONDS_PER_MINUTE: float = 60.0
@@ -98,6 +109,8 @@ class TrancheResult:
     passed: bool
     elapsed: float
     failed_binaries: List[str]
+    target: str = DEFAULT_TARGET
+    batch_size: int = DEFAULT_BATCH_SIZE
     output: str = ""
 
 
@@ -213,20 +226,32 @@ def run_tranche(
         passed=passed,
         elapsed=elapsed,
         failed_binaries=failed_binaries,
+        target=target,
+        batch_size=batch_size,
         output=combined_logs if not passed else "",
     )
 
 
-def verify_hammer_coverage(batch_size: int) -> None:
+def verify_hammer_coverage(
+    targets_with_sizes: Sequence[Tuple[str, int]]
+) -> None:
     """Performs preflight coverage verification across all opcodes and shaping modes."""
-    alphabet_path = find_alphabet_path()
+    is_rvv_suite = any("rvv" in t[0] for t in targets_with_sizes)
+    alphabet_filename = (
+        "alphabet_rvv_core_mini_axi.json"
+        if is_rvv_suite else "alphabet_core_mini_axi.json"
+    )
+    alphabet_path = find_alphabet_path(default_filename=alphabet_filename)
     if not alphabet_path:
         return
 
     instructions, _ = load_alphabet(str(alphabet_path))
+    preflight_batch_size = max(
+        DEFAULT_BATCH_SIZE, max(t[1] for t in targets_with_sizes)
+    )
     report = verify_stream_batch_coverage(
         alphabet=instructions,
-        batch_size=batch_size,
+        batch_size=preflight_batch_size,
         length=DEFAULT_PROGRAM_LENGTH,
         shaping=DEFAULT_SHAPING,
         trap_rate=DEFAULT_TRAP_RATE,
@@ -250,10 +275,10 @@ def verify_hammer_coverage(batch_size: int) -> None:
 
 
 def print_start_banner(
-    target: str,
+    suite_desc: str,
     duration_minutes: float,
     target_duration_sec: float,
-    batch_size: int,
+    batch_sizes_str: str,
     max_tranches: Optional[int],
     stop_on_fail: bool,
     start_utc: str,
@@ -262,14 +287,14 @@ def print_start_banner(
     print("=" * BANNER_WIDTH, flush=True)
     print(" CoralNPU ISG Continuous Hammer Stress Runner", flush=True)
     print("=" * BANNER_WIDTH, flush=True)
-    print(f"Target Suite:         {target}")
+    print(f"Target Suite:         {suite_desc}")
     if duration_minutes > 0.0:
         print(
             f"Target Duration:      {duration_minutes:.1f} minutes ({target_duration_sec:.0f}s)"
         )
     else:
         print("Target Duration:      Continuous (until interrupted)")
-    print(f"Batch Size:           {batch_size} programs per tranche")
+    print(f"Batch Size:           {batch_sizes_str} programs per tranche")
     print(f"Max Tranches:         {max_tranches or 'Unlimited'}")
     print(f"Stop on Fail:         {stop_on_fail}")
     print(f"Start Time:           {start_utc}")
@@ -278,17 +303,14 @@ def print_start_banner(
 
 def print_progress_status(
     results: Sequence[TrancheResult],
-    batch_size: int,
     duration_minutes: float,
     elapsed_now: float,
     target_duration_sec: float,
 ) -> None:
     """Prints live cumulative pass/fail progress during execution."""
-    cum_passed = sum(1 for r in results if r.passed)
-    cum_programs = len(results) * batch_size
-    cum_pct = (
-        cum_passed * batch_size / cum_programs * 100.0
-    ) if cum_programs else 0.0
+    cum_passed = sum(r.batch_size for r in results if r.passed)
+    cum_programs = sum(r.batch_size for r in results)
+    cum_pct = (cum_passed / cum_programs * 100.0) if cum_programs else 0.0
     elapsed_min = elapsed_now / SECONDS_PER_MINUTE
     if duration_minutes > 0.0:
         remaining_sec = max(0.0, target_duration_sec - elapsed_now)
@@ -306,15 +328,14 @@ def print_progress_status(
 
 def print_final_summary(
     results: Sequence[TrancheResult],
-    batch_size: int,
     total_elapsed: float,
 ) -> None:
     """Prints final summary table across all executed tranches."""
     total_tranches = len(results)
-    total_programs = total_tranches * batch_size
+    total_programs = sum(r.batch_size for r in results)
     passed_tranches = sum(1 for r in results if r.passed)
     failed_tranches = total_tranches - passed_tranches
-    total_passed_programs = passed_tranches * batch_size
+    total_passed_programs = sum(r.batch_size for r in results if r.passed)
     pass_pct = (
         total_passed_programs / total_programs * 100.0
     ) if total_programs else 0.0
@@ -396,6 +417,21 @@ def parse_arguments() -> argparse.Namespace:
         help=f"Bazel batch test target to run (default: {DEFAULT_TARGET})",
     )
     parser.add_argument(
+        "--targets",
+        type=str,
+        nargs="+",
+        default=None,
+        help=
+        "One or more Bazel batch test targets to hammer in round-robin fashion",
+    )
+    parser.add_argument(
+        "--suite",
+        choices=["scalar_ci", "rvv_fresh", "rvv_shaped"],
+        default=None,
+        help=
+        "Predefined test suite preset: scalar_ci, rvv_fresh, or rvv_shaped (4 vector shaping modes)",
+    )
+    parser.add_argument(
         "--batch-size",
         type=int,
         default=DEFAULT_BATCH_SIZE,
@@ -447,6 +483,19 @@ def parse_arguments() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def resolve_targets(args: argparse.Namespace) -> Sequence[Tuple[str, int]]:
+    """Resolves target tuples and batch sizes from command-line arguments."""
+    if args.suite == "rvv_shaped":
+        return RVV_SHAPED_PRESET
+    if args.suite == "rvv_fresh":
+        return (("//tests/isg:isg_rvv_fresh_uvm", RVV_FRESH_BATCH_SIZE), )
+    if args.suite == "scalar_ci":
+        return (("//tests/isg:isg_ci_50_uvm", SCALAR_CI_BATCH_SIZE), )
+    if args.targets:
+        return tuple((t, args.batch_size) for t in args.targets)
+    return ((args.target, args.batch_size), )
+
+
 def main(ctx: Optional[ExecutionContext] = None) -> int:
     """Main execution loop for continuous and duration-based stress testing."""
     signal.signal(signal.SIGINT, _signal_handler)
@@ -455,22 +504,27 @@ def main(ctx: Optional[ExecutionContext] = None) -> int:
     exec_ctx = ctx or ExecutionContext()
     args = parse_arguments()
 
+    targets_with_sizes = resolve_targets(args)
     duration_minutes = 0.0 if args.continuous else args.duration_minutes
     target_duration_sec = duration_minutes * SECONDS_PER_MINUTE
     start_utc = exec_ctx.utc_timestamp()
 
+    suite_desc = args.suite or (
+        ", ".join(t[0].split(":")[-1] for t in targets_with_sizes)
+    )
+    batch_sizes_str = "/".join(str(t[1]) for t in targets_with_sizes)
     print_start_banner(
-        args.target,
+        suite_desc,
         duration_minutes,
         target_duration_sec,
-        args.batch_size,
+        batch_sizes_str,
         args.max_tranches,
         args.stop_on_fail,
         start_utc,
     )
 
     if not args.no_coverage_check:
-        verify_hammer_coverage(args.batch_size)
+        verify_hammer_coverage(targets_with_sizes)
 
     results: List[TrancheResult] = []
     total_start = exec_ctx.monotonic_clock()
@@ -487,12 +541,14 @@ def main(ctx: Optional[ExecutionContext] = None) -> int:
         ):
             break
 
+        cur_target, cur_batch_size = targets_with_sizes[
+            tranche_idx % len(targets_with_sizes)]
         epoch = exec_ctx.epoch_clock()
         rand_suffix = exec_ctx.rand_range(RANDOM_SUFFIX_MIN, RANDOM_SUFFIX_MAX)
         seed = f"{args.prefix}_{tranche_idx+1:04d}_{epoch}_{rand_suffix}"
         res = run_tranche(
-            args.target,
-            args.batch_size,
+            cur_target,
+            cur_batch_size,
             tranche_idx,
             seed,
             exec_ctx,
@@ -503,8 +559,7 @@ def main(ctx: Optional[ExecutionContext] = None) -> int:
 
         elapsed_now = exec_ctx.monotonic_clock() - total_start
         print_progress_status(
-            results, args.batch_size, duration_minutes, elapsed_now,
-            target_duration_sec
+            results, duration_minutes, elapsed_now, target_duration_sec
         )
 
         if not res.passed and args.stop_on_fail:
@@ -515,15 +570,16 @@ def main(ctx: Optional[ExecutionContext] = None) -> int:
             break
 
     total_elapsed = exec_ctx.monotonic_clock() - total_start
-    print_final_summary(results, args.batch_size, total_elapsed)
+    print_final_summary(results, total_elapsed)
 
     failed_tranches = sum(1 for r in results if not r.passed)
     summary_data = {
         "target": args.target,
+        "suite": args.suite,
         "duration_minutes": duration_minutes,
         "total_elapsed_seconds": total_elapsed,
         "total_tranches": len(results),
-        "total_binaries": len(results) * args.batch_size,
+        "total_binaries": sum(r.batch_size for r in results),
         "passed_tranches": len(results) - failed_tranches,
         "failed_tranches": failed_tranches,
         "results": [asdict(r) for r in results],

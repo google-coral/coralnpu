@@ -27,7 +27,15 @@ bottlenecks:
 import random
 from typing import List, Set, Tuple
 
+from tests.isg.gen.rvv_constraints import is_rvv_op
 from tests.isg.gen.traps import TRAP_OPS
+
+RVV_SHAPING_MODES = [
+    "rvv_chaining",
+    "rvv_config_churn",
+    "rvv_lsu_straddle",
+    "rvv_cross_domain",
+]
 
 SHAPING_MODES = [
     "uniform",
@@ -43,6 +51,10 @@ SHAPING_MODES = [
     "lsu_stlf",
     "rob_saturation",
     "fetch_reorder",
+    "rvv_chaining",
+    "rvv_config_churn",
+    "rvv_lsu_straddle",
+    "rvv_cross_domain",
     "mixed",
     "distributed",
 ]
@@ -83,6 +95,14 @@ FETCH_BURST_MIN = 2
 FETCH_BURST_MAX = 4
 MIXED_SEGMENT_MIN = 8
 MIXED_SEGMENT_MAX = 16
+RVV_CHAIN_BURST_MIN = 4
+RVV_CHAIN_BURST_MAX = 8
+RVV_CHURN_DATA_MIN = 1
+RVV_CHURN_DATA_MAX = 3
+RVV_STRADDLE_BURST_MIN = 4
+RVV_STRADDLE_BURST_MAX = 8
+RVV_CROSS_BURST_MIN = 3
+RVV_CROSS_BURST_MAX = 5
 
 # Probability parameters
 DISPATCH_FRAG_PROBABILITY = 0.5
@@ -93,10 +113,13 @@ def resolve_shaping_mode(
     shaping: str,
     batch_index: int = 0,
     traps_enabled: bool = False,
+    is_rvv: bool = False,
 ) -> str:
     """Resolves effective shaping mode for a program, supporting batch-level distribution."""
     if shaping == "distributed":
         modes = list(ACTIVE_SHAPING_MODES)
+        if is_rvv:
+            modes.extend(RVV_SHAPING_MODES)
         if traps_enabled:
             modes.append("trap_storm")
         return modes[batch_index % len(modes)]
@@ -173,6 +196,111 @@ FRAGMENT_OPS = [
     "fencetso",
 ]
 ROB_BLOCKER_OPS = frozenset(DVU_OPS + ["fdiv.s", "fsqrt.s"])
+RVV_ALU_OPS = [
+    "vadd.vv",
+    "vadd.vx",
+    "vadd.vi",
+    "vsub.vv",
+    "vsub.vx",
+    "vrsub.vx",
+    "vrsub.vi",
+    "vand.vv",
+    "vand.vx",
+    "vand.vi",
+    "vor.vv",
+    "vor.vx",
+    "vor.vi",
+    "vxor.vv",
+    "vxor.vx",
+    "vxor.vi",
+    "vsll.vv",
+    "vsll.vx",
+    "vsll.vi",
+    "vsrl.vv",
+    "vsrl.vx",
+    "vsrl.vi",
+    "vsra.vv",
+    "vsra.vx",
+    "vsra.vi",
+    "vmin.vv",
+    "vmin.vx",
+    "vmax.vv",
+    "vmax.vx",
+    "vminu.vv",
+    "vminu.vx",
+    "vmaxu.vv",
+    "vmaxu.vx",
+    "vsadd.vv",
+    "vsadd.vx",
+    "vsadd.vi",
+    "vsaddu.vv",
+    "vsaddu.vx",
+    "vsaddu.vi",
+    "vssub.vv",
+    "vssub.vx",
+    "vssubu.vv",
+    "vssubu.vx",
+    "vsmul.vv",
+    "vsmul.vx",
+    "vfadd.vv",
+    "vfadd.vf",
+    "vfsub.vv",
+    "vfsub.vf",
+    "vfmul.vv",
+    "vfmul.vf",
+    "vfmacc.vv",
+    "vfmacc.vf",
+    "vfnmacc.vv",
+    "vfnmacc.vf",
+    "vfmsac.vv",
+    "vfmsac.vf",
+]
+RVV_CFG_OPS = ["vsetvli", "vsetivli"]
+RVV_MEM_OPS = [
+    "vle8.v",
+    "vle16.v",
+    "vle32.v",
+    "vse8.v",
+    "vse16.v",
+    "vse32.v",
+    "vlse8.v",
+    "vlse16.v",
+    "vlse32.v",
+    "vsse8.v",
+    "vsse16.v",
+    "vsse32.v",
+    "vluxei8.v",
+    "vluxei16.v",
+    "vluxei32.v",
+    "vsoxei8.v",
+    "vsoxei16.v",
+    "vsoxei32.v",
+    "vl1r.v",
+    "vl2r.v",
+    "vl4r.v",
+    "vl8r.v",
+    "vl1re16.v",
+    "vl2re16.v",
+    "vl4re16.v",
+    "vl8re16.v",
+    "vl1re32.v",
+    "vl2re32.v",
+    "vl4re32.v",
+    "vl8re32.v",
+    "vs1r.v",
+    "vs2r.v",
+    "vs4r.v",
+    "vs8r.v",
+]
+RVV_CROSS_OPS = [
+    "vmv.x.s",
+    "vmv.s.x",
+    "vfmv.f.s",
+    "vfmv.s.f",
+    "vmv.v.x",
+    "vmv.v.i",
+    "vmv.v.v",
+]
 
 
 def filter_available(targets: List[str], available: Set[str]) -> List[str]:
@@ -351,6 +479,8 @@ def _emit_mixed(
     ]
     if traps_enabled:
         sub_modes.append("trap_storm")
+    if any(is_rvv_op(op) for op in available_alphabet):
+        sub_modes.extend(RVV_SHAPING_MODES)
 
     seq: List[Tuple[str, str]] = []
     mode_queue: List[str] = []
@@ -375,6 +505,25 @@ def _emit_mixed(
     return seq
 
 
+def _emit_rvv_config_churn(
+    count: int,
+    cfg_pool: List[str],
+    data_pool: List[str],
+    rng: random.Random,
+) -> List[str]:
+    """Generates rapid vector configuration switching interleaved with vector operations."""
+    seq: List[str] = []
+    while len(seq) < count:
+        seq.append(rng.choice(cfg_pool))
+        data_count = min(
+            rng.randint(RVV_CHURN_DATA_MIN, RVV_CHURN_DATA_MAX),
+            count - len(seq)
+        )
+        for _ in range(data_count):
+            seq.append(rng.choice(data_pool))
+    return seq
+
+
 def generate_shaped_sequence(
     mode: str,
     count: int,
@@ -396,12 +545,32 @@ def generate_shaped_sequence(
     avail_alu = filter_available(FAST_ALU_OPS, avail_set)
     avail_frag = filter_available(FRAGMENT_OPS, avail_set)
     avail_control = filter_available(CONTROL_OPS, avail_set)
+    avail_rvv_alu = [op for op in RVV_ALU_OPS if op in avail_set]
+    avail_rvv_cfg = [op for op in RVV_CFG_OPS if op in avail_set]
+    avail_rvv_mem = [op for op in RVV_MEM_OPS if op in avail_set]
+    avail_rvv_cross = [op for op in RVV_CROSS_OPS if op in avail_set]
+    all_avail_rvv = [op for op in available_alphabet if is_rvv_op(op)]
 
     burst_configs = {
         "dvu_backpressure": (avail_dvu, DVU_BURST_MIN, DVU_BURST_MAX),
         "lsu_serial": (avail_lsu, LSU_BURST_MIN, LSU_BURST_MAX),
         "lsu_straddle": (avail_straddle_lsu, LSU_BURST_MIN, LSU_BURST_MAX),
         "fetch_reorder": (avail_control, FETCH_BURST_MIN, FETCH_BURST_MAX),
+        "rvv_chaining": (
+            avail_rvv_alu or all_avail_rvv or available_alphabet,
+            RVV_CHAIN_BURST_MIN,
+            RVV_CHAIN_BURST_MAX,
+        ),
+        "rvv_lsu_straddle": (
+            avail_rvv_mem or all_avail_rvv or available_alphabet,
+            RVV_STRADDLE_BURST_MIN,
+            RVV_STRADDLE_BURST_MAX,
+        ),
+        "rvv_cross_domain": (
+            avail_rvv_cross or all_avail_rvv or available_alphabet,
+            RVV_CROSS_BURST_MIN,
+            RVV_CROSS_BURST_MAX,
+        ),
     }
 
     if mode in burst_configs:
@@ -409,51 +578,58 @@ def generate_shaped_sequence(
         ops = _emit_burst_stream(count, primary, b_min, b_max, avail_alu, rng)
         return [(op, mode) for op in ops]
 
-    if mode == "mlu_contention":
-        ops = _emit_mlu_contention(count, avail_mlu, avail_alu, rng)
-        return [(op, mode) for op in ops]
-
-    if mode == "uniform":
-        return [(rng.choice(available_alphabet), mode) for _ in range(count)]
-
-    if mode == "retire_reorder":
-        multi_ops = filter_available(
-            DVU_OPS + MLU_OPS + LSU_OPS + FPU_MULTI_OPS, avail_set
-        )
-        ops = _emit_retire_reorder(count, multi_ops, avail_alu, rng)
-        return [(op, mode) for op in ops]
-
-    if mode == "dispatch_fragment":
-        ops = _emit_dispatch_fragment(count, avail_frag, avail_alu, rng)
-        return [(op, mode) for op in ops]
-
-    if mode == "trap_storm":
-        ops = _emit_trap_storm(
-            count, traps_enabled, avail_frag, avail_alu, rng
-        )
-        return [(op, mode) for op in ops]
-
-    if mode == "scoreboard_raw":
-        pool = filter_available(
-            FAST_ALU_OPS + LSU_OPS + MLU_OPS + FPU_MULTI_OPS, avail_set
-        )
-        return [(rng.choice(pool), mode) for _ in range(count)]
-
-    if mode == "writeback_contention":
-        wb_multi = filter_available(
-            MLU_OPS + DVU_OPS + FPU_TO_GPR_OPS, avail_set
-        )
-        ops = _emit_writeback_contention(count, wb_multi, avail_alu, rng)
-        return [(op, mode) for op in ops]
-
-    if mode == "lsu_stlf":
-        ops = _emit_lsu_stlf(count, avail_stores, avail_loads, avail_alu, rng)
-        return [(op, mode) for op in ops]
-
-    if mode == "rob_saturation":
-        ops = _emit_rob_saturation(
+    handlers = {
+        "uniform":
+        lambda: [rng.choice(available_alphabet) for _ in range(count)],
+        "mlu_contention":
+        lambda: _emit_mlu_contention(count, avail_mlu, avail_alu, rng),
+        "retire_reorder":
+        lambda: _emit_retire_reorder(
+            count,
+            filter_available(
+                DVU_OPS + MLU_OPS + LSU_OPS + FPU_MULTI_OPS, avail_set
+            ),
+            avail_alu,
+            rng,
+        ),
+        "dispatch_fragment":
+        lambda: _emit_dispatch_fragment(count, avail_frag, avail_alu, rng),
+        "trap_storm":
+        lambda:
+        _emit_trap_storm(count, traps_enabled, avail_frag, avail_alu, rng),
+        "scoreboard_raw":
+        lambda: [
+            rng.choice(
+                filter_available(
+                    FAST_ALU_OPS + LSU_OPS + MLU_OPS + FPU_MULTI_OPS, avail_set
+                )
+            ) for _ in range(count)
+        ],
+        "writeback_contention":
+        lambda: _emit_writeback_contention(
+            count,
+            filter_available(MLU_OPS + DVU_OPS + FPU_TO_GPR_OPS, avail_set),
+            avail_alu,
+            rng,
+        ),
+        "lsu_stlf":
+        lambda:
+        _emit_lsu_stlf(count, avail_stores, avail_loads, avail_alu, rng),
+        "rvv_config_churn":
+        lambda: _emit_rvv_config_churn(
+            count,
+            avail_rvv_cfg or all_avail_rvv or available_alphabet,
+            avail_rvv_alu or all_avail_rvv or available_alphabet,
+            rng,
+        ),
+        "rob_saturation":
+        lambda: _emit_rob_saturation(
             count, avail_set, available_alphabet, avail_alu, rng
-        )
-        return [(op, mode) for op in ops]
+        ),
+    }
+
+    handler = handlers.get(mode)
+    if handler is not None:
+        return [(op, mode) for op in handler()]
 
     raise ValueError(f"Unknown shaping mode: {mode}")

@@ -93,6 +93,12 @@ class ValidatorTest(unittest.TestCase):
         valid_lines = self._wrap_payload(["csrci 0x301, 0", "csrsi 0x301, 0"])
         validate_assembly_lines(valid_lines)
 
+    def test_csrr_read_only_csr_allowed(self):
+        # misa (0x301) is readable but not writable.
+        # csrr is a pure read and must be accepted.
+        valid_lines = self._wrap_payload(["csrr x1, 0x301"])
+        validate_assembly_lines(valid_lines)
+
     def test_forbidden_opcode_rejected(self):
         for forbidden in ["mret", "wfi", "ebreak", "mpause"]:
             invalid_lines = self._wrap_payload([forbidden])
@@ -178,6 +184,12 @@ class ValidatorTest(unittest.TestCase):
             "csrrsi x9, 0x002, 3",
             "csrrci x11, 0x002, 1",
             "csrrs x10, 0x002, x0",  # frm pure read
+            "csrrw x0, 0x009, x5",  # vxsat, overwrite-only
+            "csrrw x7, 0x00a, x5",  # vxrm, read-write
+            "csrrs x8, 0x008, x0",  # vstart pure read
+            "csrrs x8, 0xc20, x0",  # vl pure read
+            "csrrs x8, 0xc21, x0",  # vtype pure read
+            "csrrs x8, 0xc22, x0",  # vlenb pure read
         ])
         validate_assembly_lines(valid_lines)
         validate_assembly_lines(valid_lines, traps_enabled=True)
@@ -190,6 +202,8 @@ class ValidatorTest(unittest.TestCase):
                 "csrrci x0, 0x001, 1",
                 "csrrsi x0, 0x003, 4",
                 "csrs fflags, x7",
+                "csrrs x0, 0x009, x7",
+                "csrrci x0, 0x009, 1",
         ]:
             with self.subTest(insn=insn):
                 with self.assertRaises(InvariantViolationError):
@@ -199,6 +213,7 @@ class ValidatorTest(unittest.TestCase):
         for insn in [
                 "csrrw x7, 0x001, x5",  # observes old fflags
                 "csrrs x7, 0x003, x0",  # reads fcsr
+                "csrrw x7, 0x009, x5",  # observes old vxsat
                 "csrrs x7, 0x343, x0",  # reads mtval
                 "csrr x7, fflags",
         ]:
@@ -330,6 +345,159 @@ class ValidatorTest(unittest.TestCase):
         with self.assertRaises(InvariantViolationError):
             validate_assembly_lines(
                 self._wrap_payload(["csrw mscratch, x1"]), traps_enabled=True
+            )
+
+    def test_valid_vector_instructions(self):
+        valid_lines = self._wrap_payload([
+            "vsetvli x5, x0, e32, m2, tu, mu",
+            "vadd.vv v4, v2, v0",
+            "vle32.v v8, (x31)",
+            "vse32.v v8, (x31)",
+            "vsetvli x0, x0, e16, m1, tu, mu",
+            "vnsrl.wv v3, v4, v1",
+            "vmv.x.s x10, v2",
+        ])
+        validate_assembly_lines(valid_lines)
+
+    def test_vector_vset_without_tumu_rejected(self):
+        invalid_lines = self._wrap_payload([
+            "vsetvli x5, x0, e32, m1, ta, ma",
+        ])
+        with self.assertRaises(InvariantViolationError):
+            validate_assembly_lines(invalid_lines)
+
+    def test_vector_illegal_sew_lmul_rejected(self):
+        # SEW=32, LMUL=mf8 is illegal (32 > 128 * 0.125 = 16)
+        invalid_lines = self._wrap_payload([
+            "vsetvli x5, x0, e32, mf8, tu, mu",
+        ])
+        with self.assertRaises(InvariantViolationError):
+            validate_assembly_lines(invalid_lines)
+
+    def test_vector_misaligned_register_rejected(self):
+        # Under LMUL=2, register v3 is misaligned
+        invalid_lines = self._wrap_payload([
+            "vsetvli x0, x0, e32, m2, tu, mu",
+            "vadd.vv v3, v0, v2",
+        ])
+        with self.assertRaises(InvariantViolationError):
+            validate_assembly_lines(invalid_lines)
+
+    def test_vector_narrowing_overlap_rejected(self):
+        # Under LMUL=2, vs2=v4 occupies {v4, v5}. vd=v4 or v5 is an illegal overlap
+        invalid_lines = self._wrap_payload([
+            "vsetvli x0, x0, e16, m2, tu, mu",
+            "vnsrl.wv v4, v4, v0",
+        ])
+        with self.assertRaises(InvariantViolationError):
+            validate_assembly_lines(invalid_lines)
+
+    def test_vector_masked_v0_rejected(self):
+        # Masked data op cannot write to v0 or read v0 as a source operand
+        for bad_insn in (
+                "vadd.vv v0, v2, v4, v0.t",
+                "vmadd.vv v11, v28, v0, v0.t",
+                "vadc.vvm v4, v0, v2, v0",
+                "vse32.v v0, (x31), v0.t",
+        ):
+            invalid_lines = self._wrap_payload([
+                "vsetvli x0, x0, e32, m1, tu, mu",
+                bad_insn,
+            ])
+            with self.assertRaises(InvariantViolationError):
+                validate_assembly_lines(invalid_lines)
+
+    def test_vector_wv_compress_and_vwredsum_overlap_rejected(self):
+        for bad_insn in (
+                "vnclip.wv v2, v4, v5",
+                "vwaddu.wv v2, v4, v5",
+                "vwredsum.vs v2, v4, v5",
+                "vcompress.vm v2, v4, v5",
+        ):
+            invalid_lines = self._wrap_payload([
+                "vsetvli x0, x0, e16, m2, tu, mu",
+                bad_insn,
+            ])
+            with self.assertRaises(InvariantViolationError):
+                validate_assembly_lines(invalid_lines)
+
+    def test_vector_indexed_load_overlap_rejected(self):
+        # Indexed load vd cannot overlap vs2
+        invalid_lines = self._wrap_payload([
+            "vsetvli x0, x0, e32, m1, tu, mu",
+            "vluxei32.v v4, (x31), v4",
+        ])
+        with self.assertRaises(InvariantViolationError):
+            validate_assembly_lines(invalid_lines)
+
+    def test_vector_load_unpinned_base_rejected(self):
+        # Vector load base must be x31
+        invalid_lines = self._wrap_payload([
+            "vsetvli x0, x0, e32, m1, tu, mu",
+            "vle32.v v4, (x10)",
+        ])
+        with self.assertRaises(InvariantViolationError):
+            validate_assembly_lines(invalid_lines)
+
+    def test_vector_x31_destination_rejected(self):
+        # vsetvli destination cannot be x31
+        invalid_lines = self._wrap_payload([
+            "vsetvli x31, x0, e32, m1, tu, mu",
+        ])
+        with self.assertRaises(InvariantViolationError):
+            validate_assembly_lines(invalid_lines)
+
+    def test_vector_gather_slide_overlap_rejected(self):
+        # Gather/slide vd cannot overlap vs2 under LMUL=2
+        invalid_lines = self._wrap_payload([
+            "vsetvli x0, x0, e32, m2, tu, mu",
+            "vslideup.vi v2, v2, 1",
+        ])
+        with self.assertRaises(InvariantViolationError):
+            validate_assembly_lines(invalid_lines)
+
+    def test_vector_reduction_misaligned_vs2_rejected(self):
+        # Under LMUL=2, reduction vs2 must be aligned to LMUL (vs2=v3 is misaligned)
+        invalid_lines = self._wrap_payload([
+            "vsetvli x0, x0, e32, m2, tu, mu",
+            "vredsum.vs v0, v3, v1",
+        ])
+        with self.assertRaises(InvariantViolationError):
+            validate_assembly_lines(invalid_lines)
+
+    def test_vector_vsetvl_and_widening_segment_validation(self):
+        valid_lines = self._wrap_payload([
+            "addi x1, x0, 4",
+            "addi x2, x0, 8",
+            "vsetvl x3, x1, x2",
+            "vwadd.vv v4, v2, v6",
+            "vlseg2e16.v v8, (x31)",
+            "viota.m v12, v0",
+            "vcompress.vm v14, v16, v1",
+        ])
+        validate_assembly_lines(valid_lines)
+
+        with self.assertRaises(InvariantViolationError):
+            validate_assembly_lines(
+                self._wrap_payload([
+                    "addi x1, x0, 4",
+                    "addi x2, x0, 0xc0",
+                    "vsetvl x3, x1, x2",
+                ])
+            )
+        with self.assertRaises(InvariantViolationError):
+            validate_assembly_lines(
+                self._wrap_payload([
+                    "vsetvli x0, x0, e16, m1, tu, mu",
+                    "vwadd.vv v2, v2, v4",
+                ])
+            )
+        with self.assertRaises(InvariantViolationError):
+            validate_assembly_lines(
+                self._wrap_payload([
+                    "vsetvli x0, x0, e16, m2, tu, mu",
+                    "vluxseg2ei16.v v4, (x31), v6",
+                ])
             )
 
     def test_custom_base_reg_validated_and_x31_allowed(self):

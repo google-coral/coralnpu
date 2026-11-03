@@ -20,19 +20,37 @@ import unittest
 from bazel_tools.tools.python.runfiles import runfiles
 
 from tests.isg.gen import constraints as c
+from tests.isg.gen import rvv_constraints as rc
 from tests.isg.isa import encoding as enc
 
-# Mnemonic oracle for the scalar alphabet. Used only to cross-check the
-# encoding rules; the checkers themselves never consult mnemonic lists.
+# Mnemonic oracle for the scalar and RVV alphabets. Used only to cross-check
+# the encoding rules; the checkers themselves never consult mnemonic lists.
+_RVV_GPR_OPS = rc.VSET_OPS | rc.VEC_MASK_SCALAR | {"vmv.x.s"}
+_RVV_FPR_OPS = {"vfmv.f.s"}
+_RVV_NO_DEST_OPS = (
+    rc.VEC_STORE_UNIT
+    | rc.VEC_STORE_STRIDED
+    | rc.VEC_STORE_INDEXED
+    | rc.VEC_STORE_WHOLE
+    | rc.VEC_STORE_MASK
+    | rc.VEC_SEG_STORE_OPS
+)
+_RVV_VPR_OPS = (
+    rc.ALL_RVV_OPS - _RVV_GPR_OPS - _RVV_FPR_OPS - _RVV_NO_DEST_OPS
+)
+
 _EXPECTED = {}
 for _ops, _dest in [
     (c.LOAD_OPS | c.ALU_IMM_OPS | c.SHIFT_IMM_OPS | c.UNARY_OPS | c.ALU_REG_OPS
      | c.CSR_REG_OPS | c.FLOAT_CMP_OPS | c.FLOAT_CVT_TO_INT_OPS
-     | c.FLOAT_MISC_TO_INT_OPS | {"lui", "auipc", "jal", "jalr"}, enc.GPR),
+     | c.FLOAT_MISC_TO_INT_OPS | _RVV_GPR_OPS
+     | {"lui", "auipc", "jal", "jalr"}, enc.GPR),
     (c.FLOAT_LOAD_OPS | c.FLOAT_R4_OPS | c.FLOAT_R2_RM_OPS | c.FLOAT_R1_RM_OPS
      | c.FLOAT_R1_NO_RM_OPS | c.FLOAT_SGNJ_OPS | c.FLOAT_MINMAX_OPS
-     | c.FLOAT_CVT_FROM_INT_OPS | c.FLOAT_MV_FROM_INT_OPS, enc.FPR),
-    (c.STORE_OPS | c.FLOAT_STORE_OPS | c.BRANCH_OPS
+     | c.FLOAT_CVT_FROM_INT_OPS | c.FLOAT_MV_FROM_INT_OPS | _RVV_FPR_OPS,
+     enc.FPR),
+    (_RVV_VPR_OPS, enc.VPR),
+    (c.STORE_OPS | c.FLOAT_STORE_OPS | c.BRANCH_OPS | _RVV_NO_DEST_OPS
      | {"fence", "fencei", "fencetso", "ecall", "ebreak", "mret", "wfi",
         "mpause"}, None),
 ]:

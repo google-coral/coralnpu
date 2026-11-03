@@ -38,7 +38,9 @@ class DecodeProbeTest(unittest.TestCase):
             cls.alphabet = json.load(f)
 
     def test_config_and_xlen(self):
-        self.assertEqual(self.alphabet["config"], "core_mini_axi")
+        self.assertIn(
+            self.alphabet["config"], ("core_mini_axi", "rvv_core_mini_axi")
+        )
         self.assertEqual(self.alphabet["xlen"], 32)
         self.assertGreater(len(self.alphabet["instructions"]), 40)
         self.assertGreater(len(self.alphabet["csrs"]), 5)

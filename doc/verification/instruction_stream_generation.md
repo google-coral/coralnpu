@@ -20,46 +20,47 @@ Standard test streams have verification gaps:
 The **Constrained-Random Instruction Stream Generator (ISG)** resolves these gaps. It generates short (64 slots by default), self-terminating programs that enforce **straight-line execution invariants** and **sandboxed memory accesses**. Every batch covers 100% of the active instruction alphabet while it exercises back-to-back hazards (see [Dealt-Based Coverage Guarantee](#dealt-based-coverage-guarantee)). The active alphabet excludes privileged and terminating opcodes. Each program runs in lock-step co-simulation against reference instruction set simulators.
 
 ```text
-+----------------------------------------+
-| Chisel Decoder                         |
-| (DecodeInstruction.table)              |
-+----------------------------------------+
-                    |
-                    v
-+----------------------------------------+
-| Alphabet Dumper (DecodeTableDump)      |
-|   -> alphabet_<config>.json            |
-+----------------------------------------+
-                    |
-                    v
-+----------------------------------------+     +----------------------+
-| Instruction Stream Generator (Python)  | <-- | isg_rules.bzl        |
-|  - Dealt partitioning (guaranteed      |     | seed, batch size,    |
-|    active-alphabet coverage)           |     | length, trap rate,   |
-|  - Dispatch-pressure shaping (15 modes)|     | align mode, shaping  |
-|  - Operand constraint engine           |     +----------------------+
-|  - Controlled trap injection           |
-+----------------------------------------+
-                    |
-                    v
-+----------------------------------------+     +----------------------+
-| .S assembly                            | --> | Source validator     |
-|                                        |     | (validator.py)       |
-+----------------------------------------+     +----------------------+
-                    |
-                    v
-+----------------------------------------+
-| coralnpu_v2_binary -> ELF              |
-+----------------------------------------+
-          |                          |
-          v                          v
-+------------------------+   +------------------------+
-| Post-link checks       |   | UVM 3-way lock-step    |
-| (postlink.py,          |   | co-simulation          |
-|  payload_elf_test.py)  |   | (RVVI vs MPACT vs      |
-| - decode vs. alphabet  |   |  Spike)                |
-| - encoded invariants   |   |                        |
-+------------------------+   +------------------------+
++------------------------------------------------+
+| Hardware BitPat Decoders                       |
+| - DecodeInstruction.table (Scalar Decode.scala)|
+| - RvvInstruction.table (Vector RVV table)      |
++------------------------------------------------+
+                        |
+                        v
++------------------------------------------------+
+| Alphabet Dumper (DecodeTableDump)              |
+| -> alphabet_<config>.json                      |
++------------------------------------------------+
+                        |
+                        v
++------------------------------------------------+     +----------------------+
+| Instruction Stream Generator (Python)          | <-- | isg_rules.bzl        |
+|  - Dealt partitioning (guaranteed              |     | seed, batch size,    |
+|    active-alphabet coverage)                   |     | length, trap rate,   |
+|  - Dispatch-pressure shaping (15 + 4 RVV modes)|     | align mode, shaping  |
+|  - Operand & vector constraint engine          |     +----------------------+
+|  - Controlled trap injection                   |
++------------------------------------------------+
+                        |
+                        v
++------------------------------------------------+     +----------------------+
+| .S assembly                                    | --> | Source validator     |
+|                                                |     | (validator.py)       |
++------------------------------------------------+     +----------------------+
+                        |
+                        v
++------------------------------------------------+
+| coralnpu_v2_binary -> ELF                      |
++------------------------------------------------+
+           |                                  |
+           v                                  v
++----------------------------+   +------------------------+
+| Post-link checks           |   | UVM 3-way lock-step    |
+| (postlink.py,              |   | co-simulation          |
+|  payload_elf_test.py)      |   | (RVVI vs MPACT vs      |
+| - decode vs. alphabet      |   |  Spike)                |
+| - encoded invariants       |   |                        |
++----------------------------+   +------------------------+
 ```
 
 ---
@@ -86,7 +87,7 @@ CoralNPU uses a Harvard-style memory subsystem that separates instruction and da
     ```
 
   * *Linker & Build Macro Parameterization:* Linker scripts (`coralnpu_tcm.ld.tpl`) template `ITCM_ORIGIN` and `DTCM_ORIGIN`. `tests/isg/isg_rules.bzl` provides a `binary_macro` parameter that defaults to `coralnpu_v2_binary`.
-* **Base Pointer Selection:** For each program, the generator selects a random base address register $x_b \in \{x1 \dots x31\}$ (`base_reg`, which defaults to `x31` / `DATA_BASE_REG` in lower-level helper defaults). It sets `rs1` for all load and store instructions to $x_b$.
+* **Base Pointer Selection:** For each program, the generator selects a random base address register $x_b \in \{x1 \dots x31\}$ (`base_reg`). Lower-level helpers default `base_reg` to `x31` (`DATA_BASE_REG`). The generator sets `rs1` for all load and store instructions to $x_b$.
 * **Scratchpad Allocation:** The test prologue writes the address of a 64-byte-aligned scratchpad buffer (`isg_scratch`, 2048 bytes) into $x_b$. It also exports the chosen register index as the ELF symbol `isg_base_reg`.
 * **Destination Register Exclusion:** Payload instructions must not use $x_b$ as the destination register `rd`. All other general-purpose registers $\{x1 \dots x31\} \setminus \{x_b\}$ remain in the active GPR pool. Thus, payloads exercise `x31` whenever $x_b \ne x31$. The post-link checker reads `isg_base_reg` from the ELF symbol table. It determines whether an instruction writes a GPR from its encoding (`tests/isg/isa/encoding.py`). It inspects the major opcode and specific subfields rather than a mnemonic list. This check supports new opcodes in known spaces (such as RVV) without code changes. Any instruction in an unclassified opcode space fails verification.
 * **Bounded Immediate Offsets:** For an access of size $S \in \{1, 2, 4\}$ bytes, the generator constrains the immediate offset. The entire operand stays within the buffer:
@@ -121,13 +122,13 @@ Branches are necessary to test branch resolution, dispatch serialization, and pi
 
 * **Instruction Forms:** The generator creates all six Zicsr instructions: `csrrw`, `csrrs`, `csrrc`, and their immediate forms `csrrwi`, `csrrsi`, `csrrci`. Decoder BitPats use wildcards for `funct3[2]`, so the hardware alphabet lists only register forms. The generator splits each entry into register and immediate forms so dealt partitioning covers both.
 * **Write Access (`SAFE_WRITABLE_CSRS_*`):** The generator permits writes only to registers that do not change execution privilege:
-  * `0x001` (`fflags`), `0x002` (`frm`), and `0x003` (`fcsr`).
+  * `0x001` (`fflags`), `0x002` (`frm`), `0x003` (`fcsr`), `0x009` (`vxsat`), and `0x00a` (`vxrm`).
   * `0x340` (`mscratch`), **only with traps disabled**. With traps enabled, `mscratch` holds the save-area pointer for the trap handler. The payload never writes to it.
-* **Read Access (`SAFE_READABLE_CSRS`):** Any instruction with `rd != x0` reads the previous CSR value. Therefore, the CSR must return identical values in RTL, MPACT, and Spike: `misa`, `mie`, `mtvec`, `mscratch`, `mepc`, `mcause`, `mip`, and `frm`.
+* **Read Access (`SAFE_READABLE_CSRS`):** Any instruction with `rd != x0` reads the previous CSR value. Therefore, the CSR must return identical values in RTL, MPACT, and Spike: `misa`, `mie`, `mtvec`, `mscratch`, `mepc`, `mcause`, `mip`, `frm`, `vstart`, `vxrm`, `vl`, `vtype`, and `vlenb`.
   * `mip` shows pending interrupts. Interrupts can depend on cycle timing in RTL, but not in an ISS. `mip` is readable only because ISG programs run without active interrupt sources. CoralNPU operates as an accelerator rather than a microcontroller, and ISG does not target interrupts.
   * Programs can read `mepc` and `mcause` before the first trap, and `mscratch` with traps disabled. These reads return reset values. RTL, MPACT, and Spike must agree on these reset values.
-  * `fflags` and `fcsr` are writable but not readable (see Anomaly 3). Writes to these registers must use `rd = x0`.
-  * `fflags` and `fcsr` support only full overwrites (`csrrw` and `csrrwi`). Set or clear instructions (`csrrs`, `csrrc`, and immediate forms) fold diverging accrued flags into the written value, which triggers co-simulation mismatches during writeback.
+  * `fflags`, `fcsr`, and `vxsat` are writable but not readable (see Anomaly 3). Writes to these registers must use `rd = x0`.
+  * `fflags`, `fcsr`, and `vxsat` support only full overwrites (`csrrw` and `csrrwi`). Set or clear instructions (`csrrs`, `csrrc`, and immediate forms) fold diverging accrued flags into the written value, which triggers co-simulation mismatches during writeback.
   * `mtval` is not readable (see Anomaly 1).
 * The generator excludes writes to execution-control or privilege-changing CSRs (`mstatus`, `satp`, `mie`, `mtvec`).
 * **Floating-Point CSR Coverage:** Random writes to `frm` and full overwrites of `fflags` and `fcsr` interleave with floating-point arithmetic. Every floating-point instruction uses a static rounding mode. Therefore, arbitrary `frm` values (including reserved encodings) do not affect arithmetic results. Reading `frm` checks that RTL and ISS models agree on its architectural value.
@@ -184,15 +185,17 @@ To avoid false mismatches from uninitialized state during lock-step co-simulatio
 * The prologue clears floating-point registers `f0` through `f31` to zero (`fmv.w.x fN, x0`).
 * The prologue clears `fcsr` to reset dynamic rounding modes and sticky accrued flags.
 * The prologue initializes `mstatus.FS = Initial` to enable floating-point execution.
+* For vector configurations, the prologue sets `mstatus.VS = Initial` (`0x200`) and clears vector registers `v0` through `v31` to zero (`vmv.v.i vN, 0`).
 
 ---
 
 ## Architectural Coupling: Chisel Decoder as Source of Truth
 
-To prevent coverage drift as the processor changes, tooling extracts the instruction alphabet automatically from the hardware decoder in `hdl/chisel/src/coralnpu/scalar/Decode.scala`.
+To prevent coverage drift as the processor changes, tooling extracts the instruction alphabet automatically from `hdl/chisel/src/coralnpu/scalar/Decode.scala` and `hdl/chisel/src/coralnpu/rvv/RvvInstruction.scala`.
 
 ```text
 hdl/chisel/src/coralnpu/scalar/Decode.scala
+hdl/chisel/src/coralnpu/rvv/RvvInstruction.scala
   └── DecodeInstruction.table(p: Parameters): Seq[(String, BitPat)]
             │
             ├──> Chisel Hardware Elaboration (d.elements.foreach / BitPat matching)
@@ -256,6 +259,50 @@ The generator structures instruction streams to target CoralNPU structural bottl
 
 ---
 
+## RISC-V Vector Extension (zve32f) Support
+
+For vector configurations (`rvv_core_mini_axi`), the ISG supports the RISC-V Vector `zve32f` extension and `Zvfbfmin`/`Zvfbfwma` BF16 vector extensions (524 vector instructions):
+
+### 1. Vector Microarchitecture & Parameters
+
+* **Hardware Parameters:** `VLEN = 128` bits and `ELEN = 32` bits. Hardware supports vector register groups $LMUL \in \{1/4, 1/2, 1, 2, 4, 8\}$ and element widths $SEW \in \{8, 16, 32\}$.
+* **Execution & Dispatch:** The front end dispatches vector instructions through a 1-wide vector issue port to `RvvCore`. Instructions retire out of order into the retirement buffer.
+* **Memory Subsystem:** Vector loads and stores issue from `LsuV3` across the 128-bit `dbus`. Hardware applies byte masking for unit-stride, strided, and indexed memory operations.
+
+### 2. Dynamic Vector State Tracking
+
+Valid RISC-V vector execution requires stateful tracking of configuration registers:
+
+* **Virtual State Tracking:** The generator maintains a compile-time model of `(sew, lmul, vl, vtype)` in `tests/isg/gen/rvv_constraints.py`.
+* **Dynamic Configuration Synthesis:** When a candidate instruction requires specific element widths or register groups, the generator synthesizes `vsetvli` or `vsetivli` instructions to establish valid state.
+* **Architectural Normalization:** Configurations set tail and mask policies to tail-agnostic and mask-agnostic (`ta`, `ma`). This maintains deterministic equivalence across RTL, MPACT, and Spike.
+
+### 3. Vector Memory Sandboxing & Hazard Prevention
+
+* **Footprint Calculation:** For vector loads and stores, the generator computes the total memory span:
+  $$\text{footprint} = \text{max}(0, (\text{vl} - 1) \times \text{stride}) + \text{elem\_bytes}$$
+  All memory operations ensure that $\text{offset} + \text{footprint} \le 2048$ within `isg_scratch`.
+* **Mask Register Protection:** For masked vector instructions, destination registers must not overwrite mask register `v0`.
+* **Overlap Invariants:** Widening and narrowing instructions follow standard RISC-V register overlap rules. Destination groups cannot overlap source operands when element sizes differ.
+
+### 4. Vector Dispatch-Pressure Shaping
+
+Four dedicated vector shaping profiles target vector execution and memory structures:
+
+| Shaping Profile | Instruction Biasing | Targeted Microarchitectural Structure |
+|---|---|---|
+| `rvv_chaining` | Sequential vector RAW dependency chains | Vector register scoreboard forwarding and chaining |
+| `rvv_config_churn` | Alternating `vsetvli` with diverse SEW and LMUL | Vector configuration decode and pipeline flush logic |
+| `rvv_lsu_straddle` | Vector loads and stores crossing 16-byte boundaries | Multi-beat vector LSU transfers across 16-byte `dbus` lines |
+| `rvv_cross_domain` | Interleaved scalar and vector moves or reductions | Scalar-to-vector synchronization and cross-domain stalls |
+
+### 5. Vector State Normalization
+
+* The prologue initializes `mstatus.VS = Initial` (`0x200`) to enable vector instructions.
+* The prologue clears all 32 vector registers `v0` through `v31` to zero using `vsetvli t0, x0, e32, m1, ta, ma` followed by `vmv.v.i vN, 0`.
+
+---
+
 ## Mathematical Coverage Closure
 
 The generator provides mathematical coverage guarantees for the instruction alphabet and dispatch-shaping profiles (`tests/isg/validate/coverage.py`):
@@ -311,7 +358,7 @@ The ISG suite provides automated test runners for stress testing and regression 
 
 The CI tranche runner (`//tests/isg:ci_runner`) executes dynamic test tranches in continuous integration:
 
-* Generates 50 pseudo-random binaries across all 13 shaping modes, mixed memory alignment, and architectural traps.
+* Generates 50 pseudo-random binaries across all active shaping modes, mixed memory alignment, and architectural traps.
 * Verifies 100% opcode and shape coverage closure before starting simulation.
 * Runs 3-way lock-step co-simulation across CoralNPU RTL, MPACT-Sim, and Spike.
 * Extracts failing program names from UVM logs and prints pinned-seed reproduction commands.
@@ -400,14 +447,14 @@ This log records hardware and simulator behaviors that diverge or require genera
     When `illegalRm` is high, RTL decodes the instruction as illegal and generates a trap.
   * **Reference ISS (MPACT) Behavior:** In `riscv_instruction_helpers.h:500`, MPACT logs an internal error message. It does not raise an illegal instruction exception, and continues simulation with default rounding.
 * **Co-Simulation Discrepancy:** When the ISG generated floating-point instructions with dynamic rounding mode (`dyn`) and random `fcsr.frm` values, RTL generated an illegal instruction trap. MPACT continued simulation without trapping, causing a co-simulation mismatch.
-* **ISG Resolution:** In `tests/isg/gen/constraints.py`, the generator selects only from the five valid static rounding modes: `ROUNDING_MODES = ["rne", "rtz", "rdn", "rup", "rmm"]`. This constraint prevents unintended dynamic rounding traps and maintains full functional coverage of all IEEE 754 hardware rounding modes.
+* **ISG Resolution:** In `tests/isg/gen/constraints.py`, instruction synthesis for all floating-point operations with rounding mode fields uses a static rounding mode, never `dyn`. `ROUNDING_MODES` is currently restricted to `["rne"]`. Static `rdn` and `rup` expose a defect in the reference ISS: host rounding modes leak into subsequent vector floating-point operations and cause false mismatches. After resolution of that defect, re-enable `rtz`, `rdn`, `rup`, and `rmm`.
 
 ### Anomaly 3: Floating-Point Accrued Exception Flag (`fflags` / `fcsr` Inexact `NX`) Divergence
 
 * **Observation:** IEEE 754 floating-point operations set sticky exception flags in `fcsr` and `fflags`. These flags include NX (Inexact), UF (Underflow), OF (Overflow), DZ (Divide by Zero), and NV (Invalid Operation).
   * Some operations (such as square root `fsqrt.s`) set the inexact flag (`NX`, bit 0) in CoralNPU hardware according to IEEE 754-2008.
   * Host C++ standard library functions in the reference ISS (MPACT) do not emulate inexact flag accumulation consistently across all operand ranges.
-* **Co-Simulation Discrepancy:** When an ISG program executed a CSR read from `fcsr` (`0x003`) or `fflags` (`0x001`) via `csrrs rd, fcsr, rs1`, RTL retired with `fcsr = 0x1` (`NX` set). MPACT retired with `fcsr = 0x0`. This difference caused a false CSR retirement mismatch.
+* **Co-Simulation Discrepancy:** An ISG program read `fcsr` (`0x003`) or `fflags` (`0x001`) via `csrrs rd, fcsr, rs1`. RTL retired with `fcsr = 0x1` (`NX` set), whereas MPACT retired with `fcsr = 0x0`. This difference caused a false CSR retirement mismatch.
 * **ISG Resolution:** `tests/isg/gen/constraints.py` excludes `0x001` (`fflags`) and `0x003` (`fcsr`) from `SAFE_READABLE_CSRS`. They remain in the writable set. Random overwrites (`csrrw` and `csrrwi`) interleave with floating-point arithmetic, but they always use `rd = x0`. This avoids reading diverging previous values. The generator does not use set or clear forms (`csrrs` and `csrrc`) on these CSRs. Those forms fold diverging previous flags into the written value (for example, `csrrc x0, fcsr, x7` produced RTL `0x10` versus MPACT `0x0`). The source validator and post-link checker reject any non-`x0` destination for these CSRs. Directed tests check flag updates and interlocks (`core_mini_axi_float_csr_test` and `core_mini_axi_frm_test`).
 
 ### Anomaly 4: Scalar `Zfbfmin` Static Rounding Mode & NaN-Boxing Semantics

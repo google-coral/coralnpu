@@ -43,7 +43,8 @@ _ASM_TO_ALPHABET = {asm: op for op, asm in OPCODE_TO_ASM.items()}
 _ASM_TO_ALPHABET.update({
     "csrrwi": "csrrw",
     "csrrsi": "csrrs",
-    "csrrci": "csrrc"
+    "csrrci": "csrrc",
+    "li": "addi",
 })
 
 _ARGS = None

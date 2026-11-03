@@ -148,6 +148,20 @@ class DealtCoverageTest(unittest.TestCase):
                 f"Instruction {op} lacks functional category mapping"
             )
 
+    def test_rvv_categories_coverage(self):
+        """Verifies every RVV instruction (ALL_RVV_OPS) is classified into a known Vector category."""
+        from tests.isg.gen.rvv_constraints import ALL_RVV_OPS
+        for op in ALL_RVV_OPS:
+            cat = get_category_for_opcode(op)
+            self.assertNotEqual(
+                cat, "Other",
+                f"RVV instruction {op} lacks functional category mapping"
+            )
+            self.assertTrue(
+                cat.startswith("Vector"),
+                f"RVV instruction {op} classified into non-vector category: {cat}"
+            )
+
     def test_invalid_batch_size(self):
         """Verifies ValueError is raised for batch_size < 1 with exact message."""
         with self.assertRaisesRegex(ValueError, r"batch_size must be >= 1"):
@@ -395,6 +409,7 @@ class DealtCoverageTest(unittest.TestCase):
 
     def test_find_alphabet_path_resolution(self):
         """Verifies find_alphabet_path resolves CLI, runfiles, and workspace paths."""
+        from pathlib import Path
         from tests.isg.validate.coverage import find_alphabet_path
 
         resolved_cli = find_alphabet_path(self.alphabet_path)
@@ -405,6 +420,22 @@ class DealtCoverageTest(unittest.TestCase):
         resolved_default = find_alphabet_path()
         self.assertIsNotNone(resolved_default)
         self.assertTrue(resolved_default.is_file())
+        self.assertEqual(
+            resolved_default.resolve(),
+            Path(self.alphabet_path).resolve(),
+        )
+
+        resolved_explicit = find_alphabet_path(
+            default_filename=Path(self.alphabet_path).name
+        )
+        self.assertIsNotNone(resolved_explicit)
+        self.assertEqual(
+            resolved_explicit.resolve(),
+            Path(self.alphabet_path).resolve(),
+        )
+        self.assertIsNone(
+            find_alphabet_path(default_filename="alphabet_nonexistent.json")
+        )
 
     def test_cli_main_execution(self):
         """Verifies CLI main function exit codes for complete and incomplete runs."""

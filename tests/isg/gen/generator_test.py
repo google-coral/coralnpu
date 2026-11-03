@@ -66,12 +66,23 @@ def _parse_xreg(token: str):
 def _count_raw_chains(lines):
     chains = 0
     last_rd = None
+    in_payload = False
     for line in lines:
+        stripped = line.strip()
+        if stripped == "isg_payload_start:":
+            in_payload = True
+            last_rd = None
+            continue
+        if stripped == "isg_payload_end:":
+            break
+        if not in_payload:
+            continue
         clean = line.split("#")[0].strip()
         parts = clean.replace(",", " ").split()
         if len(parts) >= 3 and not clean.endswith(
                 ":") and not clean.startswith("."):
-            if last_rd is not None and f"x{last_rd}" in parts[2:]:
+            if last_rd is not None and last_rd != 0 and f"x{last_rd}" in parts[
+                    2:]:
                 chains += 1
             last_rd = _parse_xreg(parts[1])
     return chains

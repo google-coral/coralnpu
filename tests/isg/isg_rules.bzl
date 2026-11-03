@@ -201,6 +201,7 @@ def isg_batch(
         shaping = "uniform",
         trap_rate = 0.0,
         align_mode = None,
+        hdl_toplevel = None,
         binary_macro = coralnpu_v2_binary,
         tags = [],
         **kwargs):
@@ -230,6 +231,16 @@ def isg_batch(
         )
     else:
         batch_seed = str(seed).strip()
+
+    if hdl_toplevel == None:
+        if "vme" in alphabet:
+            effective_toplevel = "VmeCoreMiniAxi"
+        elif "rvv" in alphabet:
+            effective_toplevel = "RvvCoreMiniAxi"
+        else:
+            effective_toplevel = "CoreMiniAxi"
+    else:
+        effective_toplevel = hdl_toplevel
 
     elf_targets = []
     asm_targets = []
@@ -263,7 +274,7 @@ def isg_batch(
             size = "medium",
             srcs = ["isg_coralflow_test.py"],
             data = [":{}.elf".format(prog_name)],
-            hdl_toplevel = "CoreMiniAxi",
+            hdl_toplevel = effective_toplevel,
             uvm_batch = False,
             targets = [
                 "verilator",
@@ -342,7 +353,7 @@ def isg_batch(
         size = "large",
         srcs = ["isg_coralflow_test.py"],
         data = elf_targets,
-        hdl_toplevel = "CoreMiniAxi",
+        hdl_toplevel = effective_toplevel,
         uvm_batch = False,
         targets = [
             "verilator",
@@ -365,6 +376,7 @@ def isg_ci_tranche(
         trap_rate = 0.05,
         align_mode = "mixed",
         seed = "ci_tranche",
+        hdl_toplevel = None,
         binary_macro = coralnpu_v2_binary,
         tags = [],
         **kwargs):
@@ -378,6 +390,7 @@ def isg_ci_tranche(
         trap_rate = trap_rate,
         align_mode = align_mode,
         seed = seed,
+        hdl_toplevel = hdl_toplevel,
         binary_macro = binary_macro,
         tags = tags,
         **kwargs
