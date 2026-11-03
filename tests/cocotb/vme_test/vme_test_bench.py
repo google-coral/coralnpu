@@ -346,7 +346,7 @@ async def _run_matmul_case(fixture, case, a, b, c_init):
     # Clear the output buffer so stale data from a previous case can't pass.
     await fixture.write("mm_out", np.zeros(MM_DIM * MM_DIM, dtype=np.uint32))
     await fixture.write_ptr("mm_impl", case["impl"])
-    await fixture.run_to_halt(timeout_cycles=100000)
+    await fixture.run_to_halt()
     raw = await fixture.read("mm_out", MM_DIM * MM_DIM * 4)
     return np.frombuffer(raw, dtype=np.uint32).reshape(MM_DIM, MM_DIM)
 
@@ -1933,6 +1933,45 @@ async def vme_rvvi_v0_writeback_test(fixture):
     await fixture.run_to_halt()
     tohost = await fixture.read_word("tohost")
     assert tohost == 1, f"Expected tohost == 1, got 0x{tohost:08x}"
+
+
+@coralflow_test
+async def vme_misaligned_load_store_test(fixture):
+    """Verify Zvt §1.1.6 misaligned element address exceptions for vtle*/vtse*."""
+    r = runfiles.Create()
+    elf_path = r.Rlocation(
+        "coralnpu_hw/tests/cocotb/vme_test/vme_misaligned_test.elf"
+    )
+    if not elf_path:
+        raise ValueError("Could not find vme_misaligned_test.elf.")
+
+    await fixture.load_elf_and_lookup_symbols(
+        elf_path,
+        [
+            "trap_count",
+            "last_mcause",
+            "last_mtval",
+            "fail_mask",
+            "fail_subtest",
+            "subtests_run",
+        ],
+    )
+    await fixture.run_to_halt(timeout_cycles=100000)
+
+    subtests_run = await fixture.read_word("subtests_run")
+    trap_count = await fixture.read_word("trap_count")
+    fail_mask = await fixture.read_word("fail_mask")
+    fail_subtest = await fixture.read_word("fail_subtest")
+    last_mcause = await fixture.read_word("last_mcause")
+    last_mtval = await fixture.read_word("last_mtval")
+
+    assert subtests_run == 14, f"Expected 14 subtests run, got {subtests_run}"
+    assert fail_mask == 0 and fail_subtest == 0xFFFFFFFF, (
+        f"VME misaligned load/store test failed at sub_id={fail_subtest}, "
+        f"fail_mask=0x{fail_mask:08x}, trap_count={trap_count}, "
+        f"last_mcause={last_mcause}, last_mtval=0x{last_mtval:08x}"
+    )
+    assert trap_count == 12, f"Expected 12 misaligned traps across all subtests, got {trap_count}"
 
 
 if __name__ == "__main__":

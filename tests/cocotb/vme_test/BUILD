@@ -35,6 +35,7 @@ VME_TEST_TESTCASES = [
     "vme_mset_vtmmu_sequence_test",
     "vme_mstatus_ms_test",
     "vme_msettn_msettype_test",
+    "vme_misaligned_load_store_test",
 ]
 
 coralflow_test(
@@ -46,6 +47,7 @@ coralflow_test(
         ":vme_decode_test",
         ":vme_load_store_test",
         ":vme_matmul_test",
+        ":vme_misaligned_test",
         ":vme_mset_test",
         ":vme_mset_vtmmu_sequence_test",
         ":vme_mstatus_ms_test",
@@ -167,4 +169,10 @@ coralnpu_v2_binary(
     name = "vme_scalar_tile_stall_test",
     srcs = ["vme_scalar_tile_stall_test.S"],
     crt = False,
+)
+
+coralnpu_v2_binary(
+    name = "vme_misaligned_test",
+    srcs = ["vme_misaligned_test.cc"],
+    hdrs = ["vme_test_utils.h"],
 )

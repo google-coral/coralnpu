@@ -113,7 +113,7 @@ module zvt (
   zvt_ctrl zvtCtrl (
     .clk              (clk),
     .rst_n            (rst_n),
-    .uopVld           (uopVld),
+    .uopVld           (flush ? '0 : uopVld),
     .uop              (uop),
     .uopRdy           (uopRdy),
     .resVme2rvvVld    (res_vme2rvv_vld),
@@ -283,14 +283,14 @@ module zvt (
   end
   
   // delay 1 cycle for retiring.
-  dff                     regVmeRtCmdVldD1 (.q(vmeRtCmdVldD1), .d(vmeRtCmdPop), .clk(clk), .rst_n(rst_n));
-  edff #(.T(VME_RTCMD_t)) regVmeRtCmdD1    (.q(vmeRtCmdD1), .d(vmeRtCmd), .e(vmeRtCmdPop), .clk(clk), .rst_n(rst_n));
+  dff                     regVmeRtCmdVldD1 (.q(vmeRtCmdVldD1), .d(vmeRtCmdPop & ~flush), .clk(clk), .rst_n(rst_n));
+  edff #(.T(VME_RTCMD_t)) regVmeRtCmdD1    (.q(vmeRtCmdD1), .d(vmeRtCmd), .e(vmeRtCmdPop & ~flush), .clk(clk), .rst_n(rst_n));
 
   // register rt valid
-  dff regMiscRtVld (.q(miscRtVldD1), .clk(clk), .rst_n(rst_n), .d(miscRtVld));
-  dff regBlk0RtVld (.q(blkRtVld[0]), .clk(clk), .rst_n(rst_n), .d(peRtVld[0]));
-  dff regBlk1RtVld (.q(blkRtVld[1]), .clk(clk), .rst_n(rst_n), .d(blkRtVld[0]));
-  dff regBlk3RtVld (.q(blkRtVld[3]), .clk(clk), .rst_n(rst_n), .d(blkRtVld[1]));
+  dff regMiscRtVld (.q(miscRtVldD1), .clk(clk), .rst_n(rst_n), .d(miscRtVld & ~flush));
+  dff regBlk0RtVld (.q(blkRtVld[0]), .clk(clk), .rst_n(rst_n), .d(peRtVld[0] & ~flush));
+  dff regBlk1RtVld (.q(blkRtVld[1]), .clk(clk), .rst_n(rst_n), .d(blkRtVld[0] & ~flush));
+  dff regBlk3RtVld (.q(blkRtVld[3]), .clk(clk), .rst_n(rst_n), .d(blkRtVld[1] & ~flush));
 
   assign blkRtVld[2] = blkRtVld[1];
 

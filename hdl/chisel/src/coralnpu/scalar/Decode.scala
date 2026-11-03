@@ -322,14 +322,17 @@ class Dispatch(p: Parameters) extends Module {
     val branchTaken = Input(Bool())
 
     // Fault status.
-    val csrFault   = Output(Vec(p.instructionLanes, Bool()))
-    val jalFault   = Output(Vec(p.instructionLanes, Bool()))
-    val jalrFault  = Output(Vec(p.instructionLanes, Bool()))
-    val bxxFault   = Output(Vec(p.instructionLanes, Bool()))
-    val undefFault = Output(Vec(p.instructionLanes, Bool()))
-    val rvvFault   = Option.when(p.enableRvv)(Output(Vec(p.instructionLanes, Bool())))
-    val bruTarget  = Output(Vec(p.instructionLanes, UInt(p.programCounterBits.W)))
-    val jalrTarget = Input(Vec(p.instructionLanes, new RegfileBranchTargetIO(p)))
+    val csrFault                = Output(Vec(p.instructionLanes, Bool()))
+    val jalFault                = Output(Vec(p.instructionLanes, Bool()))
+    val jalrFault               = Output(Vec(p.instructionLanes, Bool()))
+    val bxxFault                = Output(Vec(p.instructionLanes, Bool()))
+    val undefFault              = Output(Vec(p.instructionLanes, Bool()))
+    val rvvFault                = Option.when(p.enableRvv)(Output(Vec(p.instructionLanes, Bool())))
+    val vmeLoadMisalignedFault  = Option.when(p.enableVme)(Output(Vec(p.instructionLanes, Bool())))
+    val vmeStoreMisalignedFault = Option.when(p.enableVme)(Output(Vec(p.instructionLanes, Bool())))
+    val vmeMisalignedAddr       = Option.when(p.enableVme)(Output(UInt(p.programCounterBits.W)))
+    val bruTarget               = Output(Vec(p.instructionLanes, UInt(p.programCounterBits.W)))
+    val jalrTarget              = Input(Vec(p.instructionLanes, new RegfileBranchTargetIO(p)))
 
     val interlock = Input(Bool())
 
@@ -748,6 +751,32 @@ class DispatchV2(p: Parameters) extends Dispatch(p) {
     (0 until p.instructionLanes).map(i => !decodedInsts(i).mpause || ((i == 0).B && coreIdle))
 
   // ---------------------------------------------------------------------------
+  // VME Tile Load/Store Misalignment (Zvt v0.4 §1.1.6)
+  val vmeMisaligned = Option.when(p.enableVme) {
+    (0 until p.instructionLanes).map(i => {
+      val isLegalVmeLdSt = decodedInsts(i).rvv.get.valid &&
+        decodedInsts(i).rvv.get.bits.isVmeLdSt() &&
+        (io.mstatusMs.get =/= 0.U) &&
+        !configInvalid(i) &&
+        !io.rvvState.get.bits.vill &&
+        io.rvvState.get.bits.mtwiden.get.orR
+      val effVstart = Mux(rvvVstartCleared.get(i), 0.U, io.rvvState.get.bits.vstart)
+      val vlTile    = Mux(io.rvvState.get.bits.vl < p.vmeTe.U, io.rvvState.get.bits.vl, p.vmeTe.U)
+      val nf        = io.inst(i).bits.inst(31, 29)
+      val rs1Val    = io.jalrTarget(i).data
+      val misalignedAddr =
+        ((nf === "b001".U) && rs1Val(0)) ||
+          ((nf === "b010".U) && (rs1Val(1, 0) =/= 0.U))
+      isLegalVmeLdSt && !readAfterWrite(i) && (effVstart < vlTile) && misalignedAddr
+    })
+  }
+  val vmeMisalignedInterlock = vmeMisaligned
+    .map(_.map(!_))
+    .getOrElse(
+      Seq.fill(p.instructionLanes)(true.B)
+    )
+
+  // ---------------------------------------------------------------------------
   // Combine above rules. This variable represents which instructions can be
   // dispatched before in-orderness and back-pressure are considered.
   val canDispatch = (0 until p.instructionLanes).map(i =>
@@ -767,6 +796,7 @@ class DispatchV2(p: Parameters) extends Dispatch(p) {
       rvvDynamicInterlock(i) &&   // Don't dispatch dynamically illegal RVV instructions
       vmeMsOffInterlock(i) && // Don't dispatch tile instructions or vtdiscard if mstatus.MS == Off
       vmeDiscardVillInterlock(i) &&  // Don't dispatch vtdiscard if vill == 1
+      vmeMisalignedInterlock(i) &&   // Don't dispatch misaligned vtle/vtse
       rvvVillRobEmptyInterlock(i) && // Stall RVV instructions until ROB drains when vill == 1
       // rvvLsuInterlock(i) &&  // Dispatch only one Rvv LsuOp
       lsuInterlock(i) &&                     // Ensure lsu instructions can be dispatched into queue
@@ -1256,6 +1286,31 @@ class DispatchV2(p: Parameters) extends Dispatch(p) {
         .map(i => io.inst(i).fire && decodedInsts(i).isVtfmm())
         .reduce(_ || _)
     }
+
+    val vmeFaultReady = io.inst(0).valid &&
+      vmeMisaligned.get(0) &&
+      io.retirement_buffer_empty &&
+      !io.halted &&
+      !io.interlock &&
+      !io.branchTaken &&
+      !io.lsuFfLoadActive.get &&
+      singleStepInterlock(0) &&
+      (0.U < io.retirement_buffer_nSpace) &&
+      !io.retirement_buffer_trap_pending
+    val isVmeStore0 = io.inst(0).bits.inst(5)
+    for (i <- 0 until p.instructionLanes) {
+      io.vmeLoadMisalignedFault.get(i)  := (if (i == 0) vmeFaultReady && !isVmeStore0 else false.B)
+      io.vmeStoreMisalignedFault.get(i) := (if (i == 0) vmeFaultReady && isVmeStore0 else false.B)
+    }
+    val nf0       = io.inst(0).bits.inst(31, 29)
+    val vstart0   = io.rvvState.get.bits.vstart.pad(p.programCounterBits)
+    val elemShift = MuxLookup(nf0, 0.U(p.programCounterBits.W))(
+      Seq(
+        "b001".U -> (vstart0 << 1)(p.programCounterBits - 1, 0),
+        "b010".U -> (vstart0 << 2)(p.programCounterBits - 1, 0)
+      )
+    )
+    io.vmeMisalignedAddr.get := io.jalrTarget(0).data + elemShift
   }
 }
 

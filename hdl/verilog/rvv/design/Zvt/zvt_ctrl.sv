@@ -437,7 +437,7 @@ module zvt_ctrl (
   logic                               cntEn, cntCr;
   
   assign cntMax = `PROCESS_DELAY - 1;
-  assign cntCr  = cnt==cntMax;
+  assign cntCr  = (cnt==cntMax) || !uopVld[0];
   assign cntEn  = isZero;
 
   cdffr #(.T(logic [$clog2(`PROCESS_DELAY)-1:0]))

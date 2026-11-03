@@ -203,11 +203,20 @@ diff --git a/riscv/v_ext_macros.h b/riscv/v_ext_macros.h
 index f10d703..9830732 100644
 --- a/riscv/v_ext_macros.h
 +++ b/riscv/v_ext_macros.h
-@@ -2324,7 +2324,7 @@ c_t generic_dot_product(const std::vector<a_t>& a, const std::vector<b_t>& b, c_
+@@ -2324,7 +2324,16 @@ c_t generic_dot_product(const std::vector<a_t>& a, const std::vector<b_t>& b, c_
    reg_t tss = RS2; \
    reg_t idx = P.VU.vstart->read(); \
    reg_t tn = P.VU.tn(8 * sizeof(type)); \
 -  STATE.sstatus->dirty(SSTATUS_MS); \
++  if (idx < tn) { \
++    reg_t first_addr = zext_xlen(base + idx * sizeof(type)); \
++    if ((first_addr & (sizeof(type) - 1)) != 0) { \
++      if (is_store) \
++        throw trap_store_address_misaligned(STATE.v, first_addr, 0, 0); \
++      else \
++        throw trap_load_address_misaligned(STATE.v, first_addr, 0, 0); \
++    } \
++  } \
 +  if (!is_store) STATE.sstatus->dirty(SSTATUS_MS); \
    for ( ; idx < tn; idx++) { \
      P.VU.vstart->write(idx); \
