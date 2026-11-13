@@ -34,6 +34,8 @@ filesets:
     file_type: xdc
 
   files_tcl:
+    depend:
+      - com.google.coralnpu:fpga:vivado_ooc_modules:0.1
     files:
       - vivado_setup_hooks.tcl: { file_type: tclSource }
       - vivado_hook_write_bitstream_post.tcl: { file_type: user, copyto: vivado_hook_write_bitstream_post.tcl }

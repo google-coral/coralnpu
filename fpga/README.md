@@ -101,3 +101,11 @@ ssh root@nexusXX.mtv.corp.google.com "zturn -d /data/chip_nexus.bin"
 sleep 1
 nexus_loader --serial Nexus-FTDI-XX --read_word_addr 0x0
 ```
+
+---
+
+## Fast FPGA Iteration (OOC Module Swapping)
+
+To swap localized RTL edits into a post-route checkpoint without running a full
+multi-hour Nexus build, see [eco/README.md](eco/README.md) and the step-by-step
+`LsuV3` walkthrough in [eco/PLAYBOOK_LSUV3_RS.md](eco/PLAYBOOK_LSUV3_RS.md).

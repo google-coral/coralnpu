@@ -50,6 +50,60 @@ if {$changed} {
     set_property generic $new_generics [get_filesets sources_1]
 }
 
+# Apply optional Out-of-Context (OOC) module boundary preservation when
+# --//fpga:ooc_modules=<ModuleName> is specified. Canonical builds leave
+# ::CORALNPU_OOC_MODULES empty so Vivado optimizes across all boundaries.
+if {[file exists "${workroot}/vivado_ooc_modules.tcl"]} {
+    source "${workroot}/vivado_ooc_modules.tcl"
+}
+if {[info exists ::CORALNPU_OOC_MODULES] && [llength $::CORALNPU_OOC_MODULES] > 0} {
+    set norm_workroot_prefix "[string trimright [file normalize $workroot] /]/"
+    array set found_ooc_mod {}
+    foreach mod_name $::CORALNPU_OOC_MODULES {
+        set found_ooc_mod($mod_name) 0
+    }
+
+    set rtl_files [get_files -quiet -of_objects [get_filesets sources_1] -filter {FILE_TYPE =~ *Verilog*}]
+    foreach f_obj $rtl_files {
+        set f_path [file normalize [get_property NAME $f_obj]]
+        if {[string first $norm_workroot_prefix $f_path] != 0 || ![file isfile $f_path]} {
+            continue
+        }
+        set fp [open $f_path r]
+        set sv_text [read $fp]
+        close $fp
+
+        set file_modified 0
+        foreach mod_name $::CORALNPU_OOC_MODULES {
+            # Escape regex metacharacters (such as '$' in Verilog identifiers)
+            # and enforce a Verilog-identifier boundary rather than \M so
+            # trailing '$' characters match reliably. Also preserve any
+            # existing same-line attributes or automatic/static qualifiers.
+            set escaped_mod [regsub -all {([.\\^$*+?()\[\]{}|])} $mod_name {\\\1}]
+            set attr_pat {(?:[(][*](?:[^*\n]|[*][^)\n])*[*][)][ \t]*)*}
+            set pat "(^|\n)(\[ \t\]*)(${attr_pat}(?:module|macromodule)\[ \t\]+(?:(?:automatic|static)\[ \t\]+)?${escaped_mod}(?=\[^A-Za-z0-9_$\]|$))"
+            if {[regsub -all $pat $sv_text {\1\2(* dont_touch = "yes" *) \3} sv_text] > 0} {
+                set found_ooc_mod($mod_name) 1
+                set file_modified 1
+                puts "INFO: \[OOC\] Marked module '${mod_name}' dont_touch in ${f_path}"
+            }
+        }
+        if {$file_modified} {
+            # Unlink before writing so read-only or hardlinked sandbox inputs are never mutated in place.
+            file delete -force $f_path
+            set fp_out [open $f_path w]
+            puts -nonewline $fp_out $sv_text
+            close $fp_out
+        }
+    }
+
+    foreach mod_name $::CORALNPU_OOC_MODULES {
+        if {!$found_ooc_mod($mod_name)} {
+            return -code error "Requested OOC module '${mod_name}' (--//fpga:ooc_modules) was not found in sources_1."
+        }
+    }
+}
+
 # Register optimization, placement quality gate, and post-route assessment hooks
 set_property STEPS.OPT_DESIGN.TCL.PRE "${workroot}/vivado_pre_opt_hooks.tcl" [get_runs impl_1]
 set_property STEPS.PLACE_DESIGN.TCL.POST "${workroot}/vivado_post_place_hooks.tcl" [get_runs impl_1]

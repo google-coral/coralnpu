@@ -18,6 +18,7 @@ load("@coralnpu_hw//third_party/python:requirements.bzl", "requirement")
 load("@internal_check//:status.bzl", internal_exists = "FOLDER_EXISTS")
 load("@lowrisc_opentitan_gh//rules:fusesoc.bzl", "fusesoc_build")
 load("@rules_python//python:defs.bzl", "py_binary", "py_library", "py_test")
+load("//fpga/eco:ooc_config.bzl", "vivado_ooc_config")
 load("//rules:coralnpu_v2.bzl", "coralnpu_v2_binary")
 load("//rules:coralnpu_v2_sim_test.bzl", "coralnpu_v2_sim_test")
 load("//rules:utils.bzl", "cc_embed_data", "template_rule")
@@ -677,6 +678,22 @@ DDR_SRCS = [
     "//fpga/ip/ddr4_stub:rtl_files",
 ]
 
+# Optional list of Verilog module names (for example, LsuV3 or SCore) to mark
+# dont_touch during synthesis and implementation so post-route checkpoints
+# preserve exact RTL module port boundaries for fast OOC swapping. Defaults to
+# empty so canonical builds optimize across all boundaries.
+string_list_flag(
+    name = "ooc_modules",
+    build_setting_default = [],
+)
+
+vivado_ooc_config(
+    name = "vivado_ooc_modules_cfg",
+    modules = ":ooc_modules",
+    out_core = "ooc_config/vivado_ooc_modules.core",
+    out_tcl = "ooc_config/vivado_ooc_modules.tcl",
+)
+
 VIVADO_HOOKS = [
     "vivado_setup_hooks.tcl",
     "vivado_hook_write_bitstream_post.tcl",
@@ -687,6 +704,7 @@ VIVADO_HOOKS = [
     "pblock_u_isp.tcl",
     "pblock_u_ddr.tcl",
     "pblock_vme.tcl",
+    ":ooc_config/vivado_ooc_modules.tcl",
 ]
 
 NEXUS_COMMON_SRCS = CORALNPU_SOC_SRCS_COMMON + [
@@ -695,6 +713,7 @@ NEXUS_COMMON_SRCS = CORALNPU_SOC_SRCS_COMMON + [
 
 NEXUS_COMMON_CORES = [
     ":chip_nexus.core",
+    ":ooc_config/vivado_ooc_modules.core",
     "//fpga/ip/i2c_master:i2c_master.core",
     "//fpga/ip/ispyocto:ispyocto_core",
 ] + DDR_CORES
