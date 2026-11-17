@@ -14,7 +14,9 @@
 
 """Convenience wrapper for Verilator driven cocotb."""
 
+load("@bazel_skylib//rules:common_settings.bzl", "BuildSettingInfo")
 load("@coralnpu_host_cpus//:defs.bzl", "ACTION_JOBS", "NUM_CPUS")
+load("@coralnpu_hw//rules:coverage.bzl", "clean_bazel_label", "vcs_coverage_cm_arg", "verilator_coverage_flags")
 load("@coralnpu_hw//rules:verilog.bzl", "VerilogInfo", "collect_verilog_files")
 load("@coralnpu_hw//third_party/python:requirements.bzl", "requirement")
 load("@rules_cc//cc:find_cc_toolchain.bzl", "find_cc_toolchain")
@@ -159,6 +161,12 @@ def _verilator_cocotb_model_impl(ctx):
     )
     add_input(vlt_file)
 
+    cov_mode = ctx.attr._rtl_coverage[BuildSettingInfo].value
+    cov_flags_str = ""
+    if cov_mode != "off":
+        add_input(ctx.file._coverage_waivers)
+        cov_flags_str = " ".join(verilator_coverage_flags(cov_mode)) + " $PWD/" + ctx.file._coverage_waivers.path
+
     output_file = ctx.actions.declare_file(outdir_name + "/" + hdl_toplevel)
     make_log = ctx.actions.declare_file(outdir_name + "/make.log")
     outdir = output_file.dirname
@@ -187,6 +195,7 @@ def _verilator_cocotb_model_impl(ctx):
             -o {hdl_toplevel} \
             -LDFLAGS "-rdynamic -Wl,-rpath {cocotb_lib_path} -L{cocotb_lib_path} -lcocotbvpi_verilator -ldl" \
             {trace} \
+            {coverage} \
             {cflags} \
             -I. -Ihdl/verilog {dpi_includes} \
             $PWD/{verilator_cpp} \
@@ -206,16 +215,18 @@ def _verilator_cocotb_model_impl(ctx):
         dpi_srcs = " ".join(dpi_srcs_dict.values()),
         verilog_sources = verilog_sources_str,
         trace = "--trace" if ctx.attr.trace else "",
+        coverage = cov_flags_str,
     )
 
     def _abs(p):
         return p if p.startswith("/") else "$PWD/" + p
 
-    make_cmd = "PATH=`dirname {ld}`:$PATH make -j {parallelism} -C {outdir} -f Vtop.mk OPT_FAST=-O3 {trace} CXX={cxx} AR={ar} LINK={cxx} > {make_log} 2>&1".format(
+    make_cmd = "PATH=`dirname {ld}`:$PATH make -j {parallelism} -C {outdir} -f Vtop.mk OPT_FAST=-O3 {trace} {coverage} CXX={cxx} AR={ar} LINK={cxx} > {make_log} 2>&1".format(
         outdir = outdir,
         cocotb_lib_path = cocotb_lib_path,
         make_log = make_log.path,
         trace = "VM_TRACE=1" if ctx.attr.trace else "",
+        coverage = "VM_COVERAGE=1" if cov_mode != "off" else "",
         ar = _abs(ar_executable),
         ld = _abs(ld_executable),
         cxx = _abs(compiler_executable),
@@ -282,6 +293,21 @@ def _vcs_cocotb_model_impl(ctx):
         # signal edge triggers (RisingEdge/FallingEdge) in VCS.
         expanded_build_args.append("-debug_access+r+w+wn+f+fn+cbk")
 
+    cov_mode = ctx.attr._rtl_coverage[BuildSettingInfo].value
+    cm_arg = vcs_coverage_cm_arg(cov_mode)
+    extra_cov_inputs = []
+    if cm_arg and "-cm" not in expanded_build_args:
+        expanded_build_args.extend([
+            "-cm",
+            cm_arg,
+            "-cm_report",
+            "noinitial",
+            "-cm_seqnoconst",
+            "-cm_hier",
+            "$EXECROOT/" + ctx.file._vcs_coverage_hier.path,
+        ])
+        extra_cov_inputs.append(ctx.file._vcs_coverage_hier)
+
     # We need absolute paths for files we pass explicitly (sources, includes, libs)
     # because we will CD into a subdirectory.
     includes_args = ["+incdir+$EXECROOT/" + inc for inc in ctx.attr.includes]
@@ -296,10 +322,10 @@ def _vcs_cocotb_model_impl(ctx):
         "-LDFLAGS",
         "-Wl,--no-as-needed",
         "-q",
-        "-suppress=VPI-CT-NS,SV-LCM-PPWI",
+        "-suppress=VPI-CT-NS,SV-LCM-PPWI,VCM-HFUFR",
     ]
 
-    load_arg = "-load {}:vlog_startup_routines_bootstrap".format(vcs_lib.basename)
+    load_arg = "-load ./{}:vlog_startup_routines_bootstrap".format(vcs_lib.basename)
 
     wrapper = ctx.actions.declare_file(ctx.attr.name + "_vcs_compile.sh")
 
@@ -323,28 +349,13 @@ def _vcs_cocotb_model_impl(ctx):
         },
     )
 
-    inputs = verilog_files + ctx.files._vcs_libs + ctx.files.data + ctx.files._sram_backdoor_files + [wrapper]
+    inputs = verilog_files + ctx.files._vcs_libs + ctx.files.data + ctx.files._sram_backdoor_files + extra_cov_inputs + [wrapper]
 
-    # Note: VCS compilation (VcsCompile) requires access to cell libraries on autofs
-    # mounts when building netlist models. On host machines, sandboxed actions
-    # cannot trigger autofs mounts, and NFS mounts inside user namespaces can
-    # trigger EPERM (Operation not permitted) errors even if active.
-    #
-    # However, VcsCompile must NOT be run local globally (e.g., via .bazelrc) because
-    # multiple parallel compilation actions running locally concurrently will conflict
-    # on the shared 'csrc/' directory in the execroot (for example, when running
-    # a wildcard test command like 'bazel test //tests/cocotb/...' in parallel),
-    # leading to linker failures (e.g., 'cannot find _XXXXX_archive_1.so').
-    #
-    # Instead of global .bazelrc strategies, targets requiring PDK/license access
-    # should configure local execution for the simulation phase using the 'local = True'
-    # attribute on the test rules (which runs the simulation locally but keeps
-    # compilation sandboxed and safe from conflicts).
-    #
-    # In CI/unattended execution, mounts are pre-mounted inside the workspace and
-    # are visible to the sandbox, so they can safely run sandboxed. Locally, developers
-    # should ensure mounts are active or configure local execution in their user .bazelrc.
-
+    # Note: VCS compilation (VcsCompile) requires access to host mounts, license
+    # servers, or container wrappers (such as podman) that cannot initialize inside
+    # Bazel's linux-sandbox. Compilation runs inside a per-target '%{OUTDIR_NAME}%_tmp'
+    # directory with '-Mdir=csrc', so concurrent local VcsCompile actions never
+    # share 'csrc/' in the execroot.
     ctx.actions.run_shell(
         outputs = [output_simv, output_daidir, output_vdb],
         inputs = depset(inputs),
@@ -352,12 +363,14 @@ def _vcs_cocotb_model_impl(ctx):
         mnemonic = "VcsCompile",
         resource_set = vcs_resource_estimator,
         use_default_shell_env = True,
+        execution_requirements = {"no-sandbox": "1"},
     )
 
+    cov_runfiles = verilog_files if cm_arg else []
     return [
         DefaultInfo(
             files = depset([output_simv]),
-            runfiles = ctx.runfiles(files = [output_simv, output_daidir, output_vdb]),
+            runfiles = ctx.runfiles(files = [output_simv, output_daidir, output_vdb] + cov_runfiles),
             executable = output_simv,
         ),
     ]
@@ -385,6 +398,13 @@ vcs_cocotb_model = rule(
         "_sram_backdoor_files": attr.label(
             default = Label("//hdl/verilog:dpi_files"),
             allow_files = True,
+        ),
+        "_rtl_coverage": attr.label(
+            default = Label("@coralnpu_hw//rules:rtl_coverage"),
+        ),
+        "_vcs_coverage_hier": attr.label(
+            default = Label("@coralnpu_hw//rules:vcs_coverage_hier.cfg"),
+            allow_single_file = True,
         ),
     },
     executable = True,
@@ -437,6 +457,13 @@ verilator_cocotb_model = rule(
         ),
         "_sram_backdoor": attr.label(
             default = Label("//hdl/verilog:sram_backdoor"),
+        ),
+        "_rtl_coverage": attr.label(
+            default = Label("@coralnpu_hw//rules:rtl_coverage"),
+        ),
+        "_coverage_waivers": attr.label(
+            default = Label("@coralnpu_hw//rules:coverage_waivers.vlt"),
+            allow_single_file = True,
         ),
     },
     executable = True,
@@ -570,6 +597,11 @@ def _get_test_command(ctx, verilog_files, vhdl_files):
     path_to_set = _get_path_to_set(ctx)
     path_prefix = "PATH={}:$PATH ".format(path_to_set) if path_to_set else ""
 
+    cov_mode = ctx.attr._rtl_coverage[BuildSettingInfo].value
+    legacy_vcs_copy = (
+        " && (if [ -d sim_build/simv.vdb ]; then cp -fr sim_build/simv.vdb $TEST_UNDECLARED_OUTPUTS_DIR || true; fi)" if (ctx.attr.sim_name == "vcs" and cov_mode == "off") else ""
+    )
+
     command = (
         path_prefix +
         "{}".format(python_interpreter) +
@@ -595,7 +627,7 @@ def _get_test_command(ctx, verilog_files, vhdl_files):
         seed_args +
         test_module_args +
         (" --model {} --main_workspace {}".format(ctx.executable.model.short_path, ctx.workspace_name) if ctx.attr.model else "") +
-        ("&& (cp -fr `pwd`/sim_build/simv.vdb $TEST_UNDECLARED_OUTPUTS_DIR || true)" if ctx.attr.sim_name == "vcs" else "")
+        legacy_vcs_copy
     )
 
     if ctx.attr.sim_name == "verilator":
@@ -643,6 +675,15 @@ def _cocotb_test_impl(ctx):
         cc_toolchain = find_cc_toolchain(ctx)
         env["VERILATOR_AR"] = cc_toolchain.ar_executable
         env["VERILATOR_CXX"] = cc_toolchain.compiler_executable
+
+    cov_mode = ctx.attr._rtl_coverage[BuildSettingInfo].value
+    if cov_mode != "off":
+        env["CORALFLOW_RTL_COVERAGE"] = cov_mode
+        env["CORALFLOW_TEST_LABEL"] = clean_bazel_label(ctx.label)
+        env["CORALFLOW_MODEL_LABEL"] = (
+            clean_bazel_label(ctx.attr.model.label) if ctx.attr.model else ctx.attr.hdl_toplevel
+        )
+        env["CORALFLOW_HDL_TOPLEVEL"] = ctx.attr.hdl_toplevel
 
     # return the information about testing script and its dependencies
     return [
@@ -764,6 +805,9 @@ _cocotb_test_attrs = {
     "_cc_toolchain": attr.label(
         doc = "CC compiler.",
         default = Label("@bazel_tools//tools/cpp:current_cc_toolchain"),
+    ),
+    "_rtl_coverage": attr.label(
+        default = Label("@coralnpu_hw//rules:rtl_coverage"),
     ),
 }
 
@@ -1047,6 +1091,9 @@ def _vcs_simulation_test_impl(ctx):
 
     # Write a script that checks the status file
     script_content = """#!/bin/bash
+if [ -n "${{TEST_SHARD_STATUS_FILE:-}}" ]; then
+  touch "$TEST_SHARD_STATUS_FILE"
+fi
 status_val=$(cat "{status}")
 if [ -z "$status_val" ] || [ "$status_val" -ne 0 ]; then
   echo "Simulation failed with exit code ${{status_val:-unknown}}"
@@ -1627,6 +1674,8 @@ def vcs_test_macro_smoke_test(name, verilog_sources, **kwargs):
         name = name + "_dummy_model",
         verilog_sources = verilog_sources,
         hdl_toplevel = kwargs.get("hdl_toplevel"),
+        build_args = kwargs.get("build_args", []),
+        defines = kwargs.get("defines", {}),
         tags = tags,
     )
 

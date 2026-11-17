@@ -14,6 +14,7 @@
 
 """chisel build rules"""
 
+load("@bazel_skylib//rules:common_settings.bzl", "BuildSettingInfo")
 load("@coralnpu_host_cpus//:defs.bzl", "NUM_CPUS")
 load("@rules_scala//scala:scala.bzl", "scala_binary", "scala_library", "scala_test")
 load("//rules:verilator.bzl", "verilator_cc_library")
@@ -46,6 +47,10 @@ def _chisel_emit_verilog_impl(ctx):
         for tok in flag.split(" "):
             if tok:
                 args.append(tok)
+    cov_mode = ctx.attr._rtl_coverage[BuildSettingInfo].value
+    if cov_mode != "off" and not ctx.label.package.endswith("/prod"):
+        args.append("--emit-source-locators")
+        args.append("--emit-coverage-pragmas")
     ctx.actions.run(
         outputs = ctx.outputs.outs,
         executable = ctx.executable.gen_binary,
@@ -77,6 +82,9 @@ _chisel_emit_verilog = rule(
             default = Label("@coralnpu_hw//third_party/llvm-firtool:firtool"),
             executable = True,
             cfg = "exec",
+        ),
+        "_rtl_coverage": attr.label(
+            default = Label("@coralnpu_hw//rules:rtl_coverage"),
         ),
     },
 )

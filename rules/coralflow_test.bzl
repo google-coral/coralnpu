@@ -407,6 +407,8 @@ def coralflow_test(
             kwargs = kwargs,
         )
 
+    toplevel_tag = "hdl_toplevel:" + resolved_toplevel
+
     if "verilator" in targets:
         _emit_rtl_target(
             name = name,
@@ -421,7 +423,7 @@ def coralflow_test(
             deps = rtl_deps,
             data = common_data,
             base_test_args = list(test_args),
-            test_tags = _unique(["verilator", "rtl"] + tags),
+            test_tags = _unique(["verilator", "rtl", toplevel_tag] + tags),
             extra_env = [
                 "CORALFLOW_TARGET=verilator",
                 "CORALFLOW_HIGHMEM=" + highmem_env,
@@ -446,7 +448,7 @@ def coralflow_test(
                 "//tests/cocotb:xprop.cfg",
             ]),
             base_test_args = VCS_TEST_ARGS + list(test_args),
-            test_tags = _unique(["vcs", "rtl", "vcs_cocotb_single_test"] + tags),
+            test_tags = _unique(["vcs", "rtl", "vcs_cocotb_single_test", toplevel_tag] + tags),
             extra_env = [
                 "CORALFLOW_TARGET=vcs",
                 "CORALFLOW_HIGHMEM=" + highmem_env,
@@ -456,15 +458,17 @@ def coralflow_test(
 
     if "uvm" in targets:
         uvm_testcases = None if uvm_batch else _filter_testcases(testcases, "uvm", exclude_testcases)
-        uvm_extra_env = {}
+        uvm_extra_env = {
+            "CORALFLOW_DECLARED_TOPLEVEL": resolved_toplevel,
+        }
         if uvm_batch:
-            uvm_extra_env = {
+            uvm_extra_env.update({
                 "CORALFLOW_UVM_BATCH": "1",
                 "CORALFLOW_DATA_ELFS": " ".join([
                     "$(rlocationpaths {})".format(d)
                     for d in common_data
                 ]),
-            }
+            })
         if resolved_toplevel == "VmeCoreMiniAxi":
             uvm_sim_dep = select({
                 "//tests/uvm:use_vcs_uvm": ["//tests/uvm:uvm_sim_vcs_vme"],
@@ -476,7 +480,7 @@ def coralflow_test(
                 "//conditions:default": ["//tests/uvm:uvm_sim_verilator_dut"],
             })
         uvm_size = _effective_size(size, uvm_testcases)
-        uvm_base_tags = ["uvm", "rtl"]
+        uvm_base_tags = ["uvm", "rtl", toplevel_tag]
         if not any([t.startswith("cpu:") for t in tags]):
             uvm_cpus = ACTION_JOBS if uvm_batch else min(NUM_CPUS, 2)
             uvm_base_tags.append("cpu:{}".format(uvm_cpus))

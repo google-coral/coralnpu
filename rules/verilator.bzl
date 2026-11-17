@@ -1,7 +1,9 @@
 """Bazel functions for Verilator."""
 
+load("@bazel_skylib//rules:common_settings.bzl", "BuildSettingInfo")
 load("@coralnpu_host_cpus//:defs.bzl", "MAKE_JOBS")
 load("@coralnpu_hw//rules:coco_tb.bzl", "verilator_make_parallelism", "verilator_resource_estimator")
+load("@coralnpu_hw//rules:coverage.bzl", "verilator_coverage_flags")
 load("@rules_cc//cc:find_cc_toolchain.bzl", "find_cc_toolchain")
 load("@rules_cc//cc/common:cc_info.bzl", "CcInfo")
 load("//rules:verilog.bzl", "VerilogInfo")
@@ -166,10 +168,16 @@ def _uvm_verilator_cc_library_impl(ctx):
     )
     add_input(vlt_file)
 
+    cov_mode = ctx.attr._rtl_coverage[BuildSettingInfo].value
+    cov_enabled = cov_mode != "off"
+    if cov_enabled:
+        add_input(ctx.file._coverage_waivers)
+
     # 2. Collect CcInfo dependencies
     all_cc_deps = [dep for dep in ctx.attr.deps if CcInfo in dep]
-    if ctx.attr._verilator_runtime and CcInfo in ctx.attr._verilator_runtime:
-        all_cc_deps.append(ctx.attr._verilator_runtime)
+    runtime_dep = ctx.attr._verilator_runtime_cov if cov_enabled else ctx.attr._verilator_runtime
+    if runtime_dep and CcInfo in runtime_dep:
+        all_cc_deps.append(runtime_dep)
 
     # 3. Codegen Action: Run Verilator to generate C++ code into cpp_fast_dir, cpp_slow_dir, and hdr_dir
     cpp_fast_dir = ctx.actions.declare_directory(ctx.label.name + "_cpp_fast")
@@ -211,6 +219,9 @@ def _uvm_verilator_cc_library_impl(ctx):
         "--output-groups",
         str(min(MAKE_JOBS, 32)),
     ])
+    if cov_enabled:
+        verilator_flags.extend(verilator_coverage_flags(cov_mode))
+        verilator_flags.append(ctx.file._coverage_waivers.path)
     verilator_flags.append(vlt_file.path)
     verilator_flags.extend(verilog_paths)
 
@@ -243,7 +254,7 @@ def _uvm_verilator_cc_library_impl(ctx):
         "-DVL_TIME_CONTEXT",
         "-DVM_TIMING=1",
         "-DVM_VPI=1",
-        "-DVM_COVERAGE=0",
+        "-DVM_COVERAGE=1" if cov_enabled else "-DVM_COVERAGE=0",
         "-DVM_SC=0",
         "-DVM_TRACE=0",
         "-DVM_TRACE_FST=0",
@@ -350,6 +361,16 @@ _uvm_verilator_cc_library = rule(
         ),
         "_verilator_runtime": attr.label(
             default = "@verilator//:verilator_runtime",
+        ),
+        "_verilator_runtime_cov": attr.label(
+            default = "@verilator//:verilator_runtime_cov",
+        ),
+        "_rtl_coverage": attr.label(
+            default = Label("@coralnpu_hw//rules:rtl_coverage"),
+        ),
+        "_coverage_waivers": attr.label(
+            default = Label("@coralnpu_hw//rules:coverage_waivers.vlt"),
+            allow_single_file = True,
         ),
         "_uvm_lib": attr.label(
             default = "@uvm//:all_srcs",

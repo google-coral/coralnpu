@@ -37,7 +37,11 @@ from coralnpu_test_utils.sim_backends.fpga_test_fixture import FpgaTestFixture
 from coralnpu_test_utils.sim_backends.mpact_npusim_test_fixture import MpactNpuSimTestFixture
 from coralnpu_test_utils.sim_backends.uvm_test_fixture import (
     UvmTestFixture,
+    _PersistentUvmWorker,
+    _UvmCoverageSession,
+    _copy_writable_tree,
     _shutdown_all_workers,
+    merge_verilator_dat_files,
 )
 from coralnpu_test_utils.sim_backends.verilator_test_fixture import VerilatorTestFixture
 
@@ -1194,6 +1198,292 @@ class TestFpgaTestFixture(unittest.TestCase):
         )
         self.assertIn("lhs", syms)
         highmem_fixture.spi_master.load_elf.assert_called_once()
+
+
+class TestUvmCoverageSession(unittest.TestCase):
+    """Tests Verilator and VCS coverage session management in UvmTestFixture."""
+
+    def test_verilator_multipart_merge_and_metadata(self):
+        import json
+
+        session = _UvmCoverageSession()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            env = {
+                "CORALFLOW_RTL_COVERAGE": "all",
+                "TEST_UNDECLARED_OUTPUTS_DIR": tmpdir,
+                "TEST_TARGET": "//tests/isg:isg_regression_uvm",
+                "CORALFLOW_DECLARED_TOPLEVEL": "CoreMiniAxi",
+            }
+            with patch.dict(os.environ, env, clear=False):
+                args1 = session.prepare_args("/path/to/uvm_sim_verilator_vme")
+                args2 = session.prepare_args("/path/to/uvm_sim_verilator_vme")
+                self.assertEqual(len(args1), 1)
+                self.assertEqual(len(args2), 1)
+                part1 = args1[0].removeprefix("+verilator+coverage+file+")
+                part2 = args2[0].removeprefix("+verilator+coverage+file+")
+
+                # Calling finalize() before a persistent worker writes its .dat
+                # must NOT drop pending part paths.
+                session.finalize()
+                self.assertEqual(len(session.verilator_parts), 2)
+
+                pathlib.Path(part1).write_text(
+                    "# SystemC::Coverage-3\n"
+                    "C '\x01f\x02Lsu.sv\x01l\x0210\x01t\x02line\x01' 3\n"
+                    "C '\x01f\x02Lsu.sv\x01l\x0220\x01t\x02line\x01' 0\n",
+                    encoding="utf-8",
+                )
+                pathlib.Path(part2).write_text(
+                    "# SystemC::Coverage-3\n"
+                    "C '\x01f\x02Lsu.sv\x01l\x0210\x01t\x02line\x01' 5\n"
+                    "C '\x01f\x02Lsu.sv\x01l\x0220\x01t\x02line\x01' 2\n",
+                    encoding="utf-8",
+                )
+                session.finalize()
+
+                merged_path = pathlib.Path(tmpdir) / "coverage.dat"
+                meta_path = pathlib.Path(tmpdir) / "coverage_meta.json"
+                self.assertTrue(merged_path.exists())
+                self.assertTrue(meta_path.exists())
+                self.assertFalse(pathlib.Path(part1).exists())
+                self.assertFalse(pathlib.Path(part2).exists())
+
+                merged_text = merged_path.read_text(encoding="utf-8")
+                self.assertIn("l\x0210\x01t\x02line\x01' 8", merged_text)
+                self.assertIn("l\x0220\x01t\x02line\x01' 2", merged_text)
+
+                meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                self.assertEqual(meta["simulator"], "verilator")
+                self.assertEqual(meta["backend"], "uvm")
+                self.assertEqual(
+                    meta["model_label"], "//tests/uvm:uvm_sim_verilator_vme"
+                )
+                self.assertEqual(meta["prod_toplevel"], "VmeCoreMiniAxi")
+                self.assertEqual(meta["declared_toplevel"], "CoreMiniAxi")
+                self.assertEqual(meta["artifact"], "coverage.dat")
+
+    def test_vcs_vdb_copy_and_shard_metadata(self):
+        import json
+
+        session = _UvmCoverageSession()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            sim_dir = pathlib.Path(tmpdir) / "sim"
+            out_dir = pathlib.Path(tmpdir) / "out"
+            sim_dir.mkdir()
+            sim_bin = sim_dir / "uvm_sim_vcs"
+            sim_bin.write_text("#!/bin/sh\n", encoding="utf-8")
+            static_vdb = sim_dir / "uvm_sim_vcs_simv.vdb"
+            (static_vdb / "snps").mkdir(parents=True)
+            (static_vdb / "snps" / "shape.db").write_text(
+                "shape", encoding="utf-8"
+            )
+
+            env = {
+                "CORALFLOW_RTL_COVERAGE": "line",
+                "TEST_UNDECLARED_OUTPUTS_DIR": str(out_dir),
+                "TEST_TARGET": "//tests/cocotb:rvv_test_uvm",
+                "TEST_SHARD_INDEX": "2",
+            }
+            with patch.dict(os.environ, env, clear=False):
+                args = session.prepare_args(str(sim_bin))
+                self.assertIn("-cm", args)
+                self.assertIn("line", args)
+                self.assertIn("-cm_dir", args)
+                session.finalize()
+
+                vdb_out = out_dir / "cov_shard_2.vdb"
+                meta_path = out_dir / "coverage_meta_shard_2.json"
+                self.assertTrue((vdb_out / "snps" / "shape.db").exists())
+                self.assertTrue(meta_path.exists())
+                meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                self.assertEqual(meta["simulator"], "vcs")
+                self.assertEqual(
+                    meta["model_label"], "//tests/uvm:uvm_sim_vcs"
+                )
+                self.assertEqual(meta["prod_toplevel"], "RvvCoreMiniAxi")
+                self.assertEqual(meta["shard_index"], 2)
+
+    def test_merge_verilator_dat_deduplicates_passthrough_lines(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = pathlib.Path(tmpdir)
+            out = root / "coverage.dat"
+            p1 = root / "p1.dat"
+            p2 = root / "p2.dat"
+            p3 = root / "p3.dat"
+            p1.write_text(
+                "# SystemC::Coverage-3\n"
+                "# meta-a\n"
+                "# meta-b\n"
+                "C 'k1' 1\n",
+                encoding="utf-8",
+            )
+            p2.write_text(
+                "# SystemC::Coverage-3\n"
+                "# meta-a\n"
+                "# meta-c\n"
+                "C 'k1' 2\n",
+                encoding="utf-8",
+            )
+            p3.write_text(
+                "# SystemC::Coverage-3\n"
+                "# meta-b\n"
+                "C 'k1' 4\n",
+                encoding="utf-8",
+            )
+            self.assertTrue(
+                merge_verilator_dat_files([str(p1), str(p2)], str(out))
+            )
+            self.assertTrue(
+                merge_verilator_dat_files([str(out), str(p3)], str(out))
+            )
+            lines = out.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(
+                [l for l in lines if l.startswith("# meta-")],
+                ["# meta-a", "# meta-b", "# meta-c"],
+            )
+            self.assertIn("C 'k1' 7", lines)
+
+    def test_vcs_vdb_realpath_fallback_and_missing_vdb_raises(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = pathlib.Path(tmpdir)
+            real_dir = root / "real"
+            link_dir = root / "runfiles"
+            out_dir = root / "out"
+            real_dir.mkdir()
+            link_dir.mkdir()
+            real_bin = real_dir / "uvm_sim_vcs"
+            real_bin.write_text("#!/bin/sh\n", encoding="utf-8")
+            real_vdb = real_dir / "uvm_sim_vcs_simv.vdb"
+            (real_vdb / "snps").mkdir(parents=True)
+            (real_vdb / "snps" / "shape.db").write_text("s", encoding="utf-8")
+            link_bin = link_dir / "uvm_sim_vcs"
+            link_bin.symlink_to(real_bin)
+
+            env = {
+                "CORALFLOW_RTL_COVERAGE": "line",
+                "TEST_UNDECLARED_OUTPUTS_DIR": str(out_dir),
+                "TEST_TARGET": "//tests/cocotb:rvv_test_uvm",
+            }
+            with patch.dict(os.environ, env, clear=False):
+                # 1. Symlinked binary falls back to realpath + '_simv.vdb'.
+                session = _UvmCoverageSession()
+                args = session.prepare_args(str(link_bin))
+                self.assertIn("-cm_dir", args)
+                self.assertTrue(
+                    (out_dir / "cov.vdb" / "snps" / "shape.db").exists()
+                )
+
+                # 2. Missing static .vdb fails fast with FileNotFoundError.
+                missing_bin = root / "no_vdb" / "uvm_sim_vcs"
+                missing_bin.parent.mkdir()
+                missing_bin.write_text("#!/bin/sh\n", encoding="utf-8")
+                bad_session = _UvmCoverageSession()
+                with self.assertRaises(FileNotFoundError):
+                    bad_session.prepare_args(str(missing_bin))
+
+                # 3. Empty static .vdb (without snps/ contents) also fails fast.
+                empty_vdb = missing_bin.parent / "uvm_sim_vcs_simv.vdb"
+                empty_vdb.mkdir()
+                empty_session = _UvmCoverageSession()
+                with self.assertRaises(FileNotFoundError):
+                    empty_session.prepare_args(str(missing_bin))
+
+    def test_copy_writable_tree_readonly_dst_exec_bit_and_symlinks(self):
+        import stat as stat_mod
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = pathlib.Path(tmpdir)
+            src = root / "src"
+            dst = root / "dst"
+            (src / "sub").mkdir(parents=True)
+            exe_file = src / "sub" / "tool.sh"
+            exe_file.write_text("#!/bin/sh\n", encoding="utf-8")
+            exe_file.chmod(0o555)
+            data_file = src / "sub" / "data.txt"
+            data_file.write_text("v2", encoding="utf-8")
+            data_file.chmod(0o444)
+            os.symlink("/nonexistent/dangling_target", src / "dangling_link")
+
+            # Pre-populate dst with read-only files & directory (0o444/0o555).
+            (dst / "sub").mkdir(parents=True)
+            old_data = dst / "sub" / "data.txt"
+            old_data.write_text("v1", encoding="utf-8")
+            old_data.chmod(0o444)
+            (dst / "sub").chmod(0o555)
+            dst.chmod(0o555)
+
+            try:
+                _copy_writable_tree(str(src), str(dst))
+                self.assertEqual((dst / "sub" / "data.txt").read_text(), "v2")
+                self.assertTrue(
+                    bool((dst / "sub" / "tool.sh").stat().st_mode
+                         & stat_mod.S_IXUSR),
+                    "Executable bit must be preserved",
+                )
+                self.assertTrue(
+                    bool((dst / "sub" / "tool.sh").stat().st_mode
+                         & stat_mod.S_IWUSR),
+                    "Owner write bit must be added",
+                )
+                self.assertTrue((dst / "dangling_link").is_symlink())
+            finally:
+                for p in (dst, dst / "sub", dst / "sub" / "data.txt",
+                          dst / "sub" / "tool.sh"):
+                    if p.exists() and not p.is_symlink():
+                        p.chmod(0o755 if p.is_dir() else 0o644)
+
+    def test_persistent_worker_timeout_kills_immediately_without_graceful_wait(
+        self,
+    ):
+        r_fd, w_fd = os.pipe()
+        os.set_blocking(r_fd, False)
+        fake_stdout = os.fdopen(r_fd, "rb", buffering=0)
+        fake_proc = MagicMock()
+        fake_proc.stdout = fake_stdout
+        fake_proc.poll.return_value = None
+        wait_timeouts = []
+
+        def fake_wait(timeout=None):
+            wait_timeouts.append(timeout)
+            return -9
+
+        fake_proc.wait.side_effect = fake_wait
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            elf = pathlib.Path(tmpdir) / "test.elf"
+            elf.write_bytes(b"\x7fELF")
+            worker = _PersistentUvmWorker("/fake/uvm_sim_verilator")
+            with (
+                    patch.dict(
+                        os.environ,
+                        {"CORALFLOW_RTL_COVERAGE": "all"},
+                        clear=False,
+                    ),
+                    patch(
+                        "coralnpu_test_utils.sim_backends.uvm_test_fixture.subprocess.Popen",
+                        return_value=fake_proc,
+                    ),
+            ):
+                try:
+                    with self.assertRaises(TimeoutError):
+                        worker.run_test(
+                            elf_path=str(elf),
+                            entry_point=0,
+                            tohost_addr=0,
+                            timeout_sec=0.05,
+                            timeout_cycles=100,
+                            halt_on_wfi=True,
+                            patch_file=None,
+                            dump_file=None,
+                        )
+                finally:
+                    os.close(w_fd)
+            fake_proc.kill.assert_called_once()
+            self.assertEqual(
+                wait_timeouts,
+                [None],
+                f"Timeout close must kill immediately without graceful wait: {wait_timeouts}",
+            )
 
 
 if __name__ == "__main__":

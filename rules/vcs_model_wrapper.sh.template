@@ -32,27 +32,16 @@ set -e
 # %{VCS_LIB_DIR}%
 
 EXECROOT=$PWD
-if [ -z "$LM_LICENSE_FILE" ]; then
-    if [ -n "$LICENSE_SERVER_VCSSIM" ]; then
-        export LM_LICENSE_FILE="$LICENSE_SERVER_VCSSIM"
-        echo "Mapped LICENSE_SERVER_VCSSIM to LM_LICENSE_FILE: $LM_LICENSE_FILE"
-    else
-        echo "Error: LM_LICENSE_FILE and LICENSE_SERVER_VCSSIM are not set."
-        exit 1
-    fi
-fi
-if [ -z "$VCS_HOME" ]; then
-    echo "Error: VCS_HOME is not set"
-    exit 1
-fi
-if [ -z "$VERDI_HOME" ]; then
-    echo "Error: VERDI_HOME is not set"
-    exit 1
+if [ -z "$LM_LICENSE_FILE" ] && [ -n "$LICENSE_SERVER_VCSSIM" ]; then
+    export LM_LICENSE_FILE="$LICENSE_SERVER_VCSSIM"
+    echo "Mapped LICENSE_SERVER_VCSSIM to LM_LICENSE_FILE: $LM_LICENSE_FILE"
 fi
 export LD_LIBRARY_PATH=$EXECROOT/%{VCS_LIB_DIR}%${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
-mkdir -p %{OUTDIR_NAME}%_tmp
-cd %{OUTDIR_NAME}%_tmp
-vcs %{VCS_OPTS}% %{LOAD_ARG}% %{BUILD_ARGS}% %{INCLUDES}% %{DEFINES}% %{PARAMETERS}% -top %{HDL_TOPLEVEL}% %{SOURCES}% -o simv
+TMPDIR_PATH="$(mktemp -d "$EXECROOT/%{OUTDIR_NAME}%_tmp.XXXXXX")"
+trap 'rm -rf "$TMPDIR_PATH"' EXIT
+cp -f "$EXECROOT/%{VCS_LIB_DIR}%"/*.so "$TMPDIR_PATH"/
+cd "$TMPDIR_PATH"
+vcs %{VCS_OPTS}% -Mdir=csrc %{LOAD_ARG}% %{BUILD_ARGS}% %{INCLUDES}% %{DEFINES}% %{PARAMETERS}% -top %{HDL_TOPLEVEL}% %{SOURCES}% -o simv
 cp simv $EXECROOT/%{OUTPUT_SIMV}%
 mkdir -p $EXECROOT/%{OUTPUT_DAIDIR}%
 cp -r simv.daidir/* $EXECROOT/%{OUTPUT_DAIDIR}%/

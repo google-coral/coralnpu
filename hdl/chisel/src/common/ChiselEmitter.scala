@@ -45,8 +45,10 @@ object ChiselEmitter {
     var chiselArgs                = List[String]()
     var targetDir: Option[String] = None
     var splitDir: Option[String]  = options.emitSplitDir
+    var emitSourceLocators        = false
+    var emitCoveragePragmas       = false
 
-    // Parse --target-dir and optional --split-dir
+    // Parse --target-dir, --split-dir, --emit-source-locators, and --emit-coverage-pragmas
     var i = 0
     while (i < args.length) {
       val arg = args(i)
@@ -60,15 +62,28 @@ object ChiselEmitter {
       } else if (arg == "--split-dir" && i + 1 < args.length) {
         splitDir = Some(args(i + 1))
         i += 1
+      } else if (arg == "--emit-source-locators") {
+        emitSourceLocators = true
+      } else if (arg == "--emit-coverage-pragmas") {
+        emitCoveragePragmas = true
       } else {
         chiselArgs = chiselArgs :+ arg
       }
       i += 1
     }
 
+    val effectiveFirtoolOpts =
+      if (emitSourceLocators) {
+        options.firtoolOpts.map(
+          _.replace("locationInfoStyle=none", "locationInfoStyle=wrapInAtSquareBracket")
+        )
+      } else {
+        options.firtoolOpts
+      }
+
     lazy val dut            = gen
     val systemVerilogSource =
-      ChiselStage.emitSystemVerilog(dut, chiselArgs.toArray, options.firtoolOpts)
+      ChiselStage.emitSystemVerilog(dut, chiselArgs.toArray, effectiveFirtoolOpts)
     val resourcesSeparator =
       "// ----- 8< ----- FILE \"firrtl_black_box_resource_files.f\" ----- 8< -----"
     val strippedVerilogSource = systemVerilogSource.split(resourcesSeparator)(0)
@@ -93,21 +108,40 @@ object ChiselEmitter {
             targetDir = dir,
             customDefines = options.defines,
             emitZip = options.emitZip,
-            splitDir = splitDir
+            splitDir = splitDir,
+            emitCoveragePragmas = emitCoveragePragmas
           )
         }
 
         // 2. Verification wrapper for monolithic Verilog output
         val verificationPattern =
           """(?m)(^//.*FILE\s*"verification/[^"]+".*$\n(?:[\s\S]*?))(?=\n//.*FILE\s*"|\z)""".r
-        val wrappedVerilogSource = verificationPattern.replaceAllIn(
+        val verifWrappedSource = verificationPattern.replaceAllIn(
           strippedVerilogSource,
           m => {
-            java.util.regex.Matcher.quoteReplacement(
-              s"`ifndef SYNTHESIS // Added by ChiselEmitter Verification Wrapper\n\n${m.group(1)}\n`endif // Added by ChiselEmitter Verification Wrapper"
-            )
+            val wrapperBody =
+              if (emitCoveragePragmas) {
+                s"`ifndef SYNTHESIS // Added by ChiselEmitter Verification Wrapper\n/* verilator coverage_off */\n// VCS coverage off\n\n${m.group(1)}\n// VCS coverage on\n/* verilator coverage_on */\n`endif // Added by ChiselEmitter Verification Wrapper"
+              } else {
+                s"`ifndef SYNTHESIS // Added by ChiselEmitter Verification Wrapper\n\n${m.group(1)}\n`endif // Added by ChiselEmitter Verification Wrapper"
+              }
+            java.util.regex.Matcher.quoteReplacement(wrapperBody)
           }
         )
+        val rvviTracePattern =
+          """(?m)^(?:module|interface)\s+(?:RvviTrace\w*|rvviTrace)\b[\s\S]*?^end(?:module|interface)\b.*$""".r
+        val wrappedVerilogSource =
+          if (emitCoveragePragmas) {
+            rvviTracePattern.replaceAllIn(
+              verifWrappedSource,
+              m =>
+                java.util.regex.Matcher.quoteReplacement(
+                  s"/* verilator coverage_off */\n// VCS coverage off\n${m.group(0)}\n// VCS coverage on\n/* verilator coverage_on */"
+                )
+            )
+          } else {
+            verifWrappedSource
+          }
 
         // 3. Write monolithic SystemVerilog
         Files.write(
@@ -141,7 +175,8 @@ object ChiselEmitter {
     targetDir: String,
     customDefines: Seq[String],
     emitZip: Boolean,
-    splitDir: Option[String]
+    splitDir: Option[String],
+    emitCoveragePragmas: Boolean
   ): Unit = {
     val fileSepRegex   = """(?m)^//.*FILE\s*"([^"]+)".*$""".r
     val fileSepMatches = fileSepRegex.findAllMatchIn(strippedVerilogSource).toList
@@ -211,7 +246,11 @@ object ChiselEmitter {
         }
       } else {
         val body = if (normalizedPath.startsWith("verification/")) {
-          s"`ifndef SYNTHESIS // Added by ChiselEmitter Verification Wrapper\n\n${rawBody.trim}\n\n`endif // Added by ChiselEmitter Verification Wrapper\n"
+          if (emitCoveragePragmas) {
+            s"`ifndef SYNTHESIS // Added by ChiselEmitter Verification Wrapper\n/* verilator coverage_off */\n// VCS coverage off\n\n${rawBody.trim}\n\n// VCS coverage on\n/* verilator coverage_on */\n`endif // Added by ChiselEmitter Verification Wrapper\n"
+          } else {
+            s"`ifndef SYNTHESIS // Added by ChiselEmitter Verification Wrapper\n\n${rawBody.trim}\n\n`endif // Added by ChiselEmitter Verification Wrapper\n"
+          }
         } else {
           rawBody
         }
@@ -236,6 +275,11 @@ object ChiselEmitter {
           modBody =
             modBody.substring(0, endModuleIdx) + inlinedCode + modBody.substring(endModuleIdx)
         }
+      }
+
+      if (emitCoveragePragmas && (modName.startsWith("RvviTrace") || modName == "rvviTrace")) {
+        modBody =
+          s"/* verilator coverage_off */\n// VCS coverage off\n$modBody\n// VCS coverage on\n/* verilator coverage_on */\n"
       }
 
       val fileName    = s"${modName}.sv"

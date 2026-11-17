@@ -54,6 +54,9 @@ py_library(
 py_library(
     name = "uvm_test_fixture",
     srcs = ["uvm_test_fixture.py"],
+    data = [
+        "//rules:rtl_coverage_mode_info",
+    ],
     deps = [
         ":common_utils",
         requirement("numpy"),

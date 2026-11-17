@@ -12,7 +12,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-load("@rules_python//python:defs.bzl", "py_binary")
+load("@bazel_skylib//rules:common_settings.bzl", "string_flag")
+load("@coralnpu_hw//third_party/python:requirements.bzl", "requirement")
+load("@rules_python//python:defs.bzl", "py_binary", "py_test")
+load("//rules:coverage.bzl", "rtl_coverage_mode_file")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -20,6 +23,8 @@ exports_files(glob(["*.bzl"]))
 
 exports_files([
     "default.vlt.tpl",
+    "coverage_waivers.vlt",
+    "vcs_coverage_hier.cfg",
     "chisel_test_runner.sh",
     "vcs_model_wrapper.sh.template",
     # Sourced by cocotb rules. Must be referenced via fully qualified label:
@@ -28,6 +33,43 @@ exports_files([
     "cocotb_wrapper.py",
 ])
 
+string_flag(
+    name = "rtl_coverage",
+    build_setting_default = "off",
+    scope = "universal",
+    values = [
+        "off",
+        "line",
+        "toggle",
+        "all",
+    ],
+)
+
+rtl_coverage_mode_file(
+    name = "rtl_coverage_mode_info",
+    out = "rtl_coverage_mode.txt",
+)
+
+config_setting(
+    name = "rtl_coverage_off",
+    flag_values = {":rtl_coverage": "off"},
+)
+
+config_setting(
+    name = "rtl_coverage_line",
+    flag_values = {":rtl_coverage": "line"},
+)
+
+config_setting(
+    name = "rtl_coverage_toggle",
+    flag_values = {":rtl_coverage": "toggle"},
+)
+
+config_setting(
+    name = "rtl_coverage_all",
+    flag_values = {":rtl_coverage": "all"},
+)
+
 py_binary(
     name = "cocotb_wrapper",
     srcs = ["cocotb_wrapper.py"],
@@ -35,4 +77,18 @@ py_binary(
     srcs_version = "PY3",
     visibility = ["//visibility:public"],
     deps = ["@bazel_tools//tools/python/runfiles"],
+)
+
+py_test(
+    name = "cocotb_wrapper_test",
+    size = "small",
+    srcs = ["cocotb_wrapper_test.py"],
+    data = [
+        ":vcs_model_wrapper.sh.template",
+    ],
+    deps = [
+        ":cocotb_wrapper",
+        requirement("cocotb"),
+        "@bazel_tools//tools/python/runfiles",
+    ],
 )

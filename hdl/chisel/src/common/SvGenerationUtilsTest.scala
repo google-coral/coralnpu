@@ -28,6 +28,27 @@ class BasicModule extends Module {
   io.out := io.in + 1.U
 }
 
+class RvviTraceDummy extends Module {
+  val io = IO(new Bundle {
+    val in  = Input(UInt(32.W))
+    val out = Output(UInt(32.W))
+  })
+
+  io.out := io.in
+}
+
+class AssertAndRvviModule extends Module {
+  val io = IO(new Bundle {
+    val in  = Input(UInt(32.W))
+    val out = Output(UInt(32.W))
+  })
+
+  val trace = Module(new RvviTraceDummy())
+  trace.io.in := io.in
+  chisel3.assert(io.in =/= 0.U, "input must be nonzero")
+  io.out := trace.io.out + 1.U
+}
+
 class ValidModule extends Module {
   val io = IO(new Bundle {
     val in  = Input(Valid(UInt(32.W)))
@@ -263,6 +284,98 @@ class ChiselEmitterSpec extends AnyFreeSpec {
         file.delete()
       }
       deleteRecursively(tempDir)
+      deleteRecursively(splitDir)
+    }
+  }
+
+  "ChiselEmitter emits Scala source locators and coverage pragmas independently" in {
+    val defaultDir = java.nio.file.Files.createTempDirectory("chisel_emitter_default").toFile
+    val locatorDir = java.nio.file.Files.createTempDirectory("chisel_emitter_locators").toFile
+    val pragmaDir  = java.nio.file.Files.createTempDirectory("chisel_emitter_pragmas").toFile
+    val splitDir   = java.nio.file.Files.createTempDirectory("chisel_emitter_pragmas_split").toFile
+
+    try {
+      ChiselEmitter.emit(
+        new AssertAndRvviModule(),
+        Array(s"--target-dir=${defaultDir.getAbsolutePath}"),
+        ChiselEmitterOptions(emitZip = false)
+      )
+      ChiselEmitter.emit(
+        new AssertAndRvviModule(),
+        Array(s"--target-dir=${locatorDir.getAbsolutePath}", "--emit-source-locators"),
+        ChiselEmitterOptions(emitZip = false)
+      )
+      ChiselEmitter.emit(
+        new AssertAndRvviModule(),
+        Array(s"--target-dir=${pragmaDir.getAbsolutePath}", "--emit-coverage-pragmas"),
+        ChiselEmitterOptions(emitZip = false, emitSplitDir = Some(splitDir.getAbsolutePath))
+      )
+
+      val defaultSv = new String(
+        java.nio.file.Files.readAllBytes(
+          new java.io.File(defaultDir, "AssertAndRvviModule.sv").toPath
+        )
+      )
+      val locatorSv = new String(
+        java.nio.file.Files.readAllBytes(
+          new java.io.File(locatorDir, "AssertAndRvviModule.sv").toPath
+        )
+      )
+      val pragmaSv = new String(
+        java.nio.file.Files.readAllBytes(
+          new java.io.File(pragmaDir, "AssertAndRvviModule.sv").toPath
+        )
+      )
+      val splitRvvi = new String(
+        java.nio.file.Files.readAllBytes(new java.io.File(splitDir, "RvviTraceDummy.sv").toPath)
+      )
+
+      assert(
+        !defaultSv.contains("// @["),
+        "Default SV emission must omit firtool source locator comments"
+      )
+      assert(
+        !defaultSv.contains("/* verilator coverage_off */") &&
+          !defaultSv.contains("// VCS coverage off"),
+        "Default SV emission must omit coverage_off pragmas"
+      )
+      assert(
+        locatorSv.contains("// @["),
+        "--emit-source-locators must include firtool @[File.scala:line:col] comments"
+      )
+      assert(
+        !locatorSv.contains("/* verilator coverage_off */") &&
+          !locatorSv.contains("// VCS coverage off"),
+        "--emit-source-locators alone must not inject coverage_off pragmas"
+      )
+      assert(
+        !pragmaSv.contains("// @["),
+        "--emit-coverage-pragmas alone must not emit firtool source locators"
+      )
+      assert(
+        pragmaSv.contains(
+          "/* verilator coverage_off */\n// VCS coverage off\nmodule RvviTraceDummy"
+        ),
+        "--emit-coverage-pragmas must wrap RvviTrace modules in coverage_off pragmas"
+      )
+      assert(
+        pragmaSv.contains(
+          "`ifndef SYNTHESIS // Added by ChiselEmitter Verification Wrapper\n/* verilator coverage_off */\n// VCS coverage off"
+        ),
+        "--emit-coverage-pragmas must wrap verification layers in coverage_off pragmas"
+      )
+      assert(
+        splitRvvi.contains("/* verilator coverage_off */\n// VCS coverage off"),
+        "--emit-coverage-pragmas must also wrap split-dir RvviTrace modules"
+      )
+    } finally {
+      def deleteRecursively(file: java.io.File): Unit = {
+        if (file.isDirectory) file.listFiles().foreach(deleteRecursively)
+        file.delete()
+      }
+      deleteRecursively(defaultDir)
+      deleteRecursively(locatorDir)
+      deleteRecursively(pragmaDir)
       deleteRecursively(splitDir)
     }
   }

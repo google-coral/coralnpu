@@ -21,11 +21,13 @@ from __future__ import annotations
 
 import asyncio
 import atexit
+import json
 import logging
 import os
 import re
 import select
 import shutil
+import stat
 import struct
 import subprocess
 import tempfile
@@ -50,6 +52,287 @@ def _env_flag(name: str, default: bool = False) -> bool:
     if not val:
         return default
     return val.lower() in ("1", "true", "yes", "on")
+
+
+def _vcs_cm_arg(cov_mode: str) -> str:
+    # Keep in sync with vcs_coverage_cm_arg in rules/coverage.bzl and
+    # _vcs_cm_arg in rules/cocotb_wrapper.py.
+    if cov_mode == "line":
+        return "line"
+    if cov_mode == "toggle":
+        return "tgl"
+    if cov_mode == "all":
+        return "line+cond+tgl+fsm+branch+assert"
+    return ""
+
+
+def _make_tree_writable(root_dir: str) -> None:
+    if not os.path.exists(root_dir) or os.path.islink(root_dir):
+        return
+    st = os.lstat(root_dir)
+    if stat.S_ISDIR(st.st_mode):
+        os.chmod(root_dir, st.st_mode | stat.S_IRWXU)
+    else:
+        os.chmod(root_dir, st.st_mode | stat.S_IWUSR)
+        return
+    for root, dirs, files in os.walk(root_dir):
+        for d in dirs:
+            p = os.path.join(root, d)
+            if not os.path.islink(p):
+                os.chmod(p, os.lstat(p).st_mode | stat.S_IRWXU)
+        for f in files:
+            p = os.path.join(root, f)
+            if not os.path.islink(p):
+                os.chmod(p, os.lstat(p).st_mode | stat.S_IWUSR)
+
+
+def _copy_writable_tree(src_dir: str, dst_dir: str) -> None:
+    if os.path.exists(dst_dir):
+        _make_tree_writable(dst_dir)
+    shutil.copytree(src_dir, dst_dir, symlinks=True, dirs_exist_ok=True)
+    _make_tree_writable(dst_dir)
+
+
+def _is_valid_static_vdb(path: str) -> bool:
+    snps_dir = os.path.join(path, "snps")
+    if not os.path.isdir(snps_dir):
+        return False
+    with os.scandir(snps_dir) as it:
+        return any(it)
+
+
+def _get_rtl_coverage_mode() -> str:
+    env_mode = os.environ.get("CORALFLOW_RTL_COVERAGE", "").strip()
+    if env_mode:
+        return env_mode
+    mode_file = resolve_runfile_path("rules/rtl_coverage_mode.txt")
+    if mode_file and os.path.exists(mode_file):
+        try:
+            with open(mode_file, "r", encoding="utf-8") as fp:
+                val = fp.read().strip()
+                if val:
+                    return val
+        except OSError:
+            pass
+    return "off"
+
+
+def merge_verilator_dat_files(dat_paths: list[str], output_path: str) -> bool:
+    """Merges one or more Verilator SystemC::Coverage-3 .dat files."""
+    existing = [
+        p for p in dat_paths if p and os.path.exists(p) and os.path.getsize(p)
+    ]
+    if not existing:
+        return False
+    if len(existing) == 1:
+        src_abs = os.path.abspath(existing[0])
+        dst_abs = os.path.abspath(output_path)
+        if src_abs == dst_abs:
+            return True
+        shutil.move(src_abs, dst_abs)
+        return True
+
+    header = "# SystemC::Coverage-3\n"
+    ordered_keys: list[str] = []
+    counts: dict[str, int] = {}
+    passthrough_lines: list[str] = []
+    seen_passthrough: set[str] = set()
+
+    for path in existing:
+        with open(path, "r", encoding="utf-8", errors="replace") as fp:
+            for raw_line in fp:
+                line = raw_line.rstrip("\r\n")
+                if not line:
+                    continue
+                if line.startswith("# SystemC::Coverage"):
+                    header = line + "\n"
+                    continue
+                if line.startswith("C '"):
+                    sep_idx = line.rfind("' ")
+                    if sep_idx > 2:
+                        point_key = line[3:sep_idx]
+                        try:
+                            hits = int(line[sep_idx + 2:].strip())
+                        except ValueError:
+                            hits = 0
+                        if point_key not in counts:
+                            ordered_keys.append(point_key)
+                            counts[point_key] = hits
+                        else:
+                            counts[point_key] += hits
+                        continue
+                if line not in seen_passthrough:
+                    seen_passthrough.add(line)
+                    passthrough_lines.append(line)
+
+    tmp_path = output_path + ".tmp"
+    with open(tmp_path, "w", encoding="utf-8") as out_fp:
+        out_fp.write(header)
+        for passthrough in passthrough_lines:
+            out_fp.write(passthrough + "\n")
+        for key in ordered_keys:
+            out_fp.write(f"C '{key}' {counts[key]}\n")
+    os.replace(tmp_path, output_path)
+    return True
+
+
+class _UvmCoverageSession:
+    """Tracks per-invocation coverage parts and writes coverage_meta.json."""
+
+    def __init__(self) -> None:
+        self.reset()
+
+    def reset(self) -> None:
+        self.seq: int = 0
+        self.cov_mode: str = "off"
+        self.simulator: str = ""
+        self.model_label: str = ""
+        self.hdl_toplevel: str = ""
+        self.prod_toplevel: str = ""
+        self.verilator_parts: list[str] = []
+        self.vcs_vdb_initialized: bool = False
+
+    def prepare_args(self, sim_binary: str) -> list[str]:
+        cov_mode = _get_rtl_coverage_mode()
+        out_dir = os.environ.get("TEST_UNDECLARED_OUTPUTS_DIR", "").strip()
+        if cov_mode == "off" or not out_dir:
+            return []
+
+        os.makedirs(out_dir, exist_ok=True)
+        self.seq += 1
+        self.cov_mode = cov_mode
+        base_name = os.path.basename(sim_binary)
+        is_vcs = "vcs" in base_name or os.path.exists(sim_binary + "_simv")
+        is_vme = "_vme" in base_name
+        self.simulator = "vcs" if is_vcs else "verilator"
+        self.model_label = (
+            f"//tests/uvm:uvm_sim_{self.simulator}" +
+            ("_vme" if is_vme else "")
+        )
+        self.hdl_toplevel = (
+            "VmeCoreMiniVerificationAxi"
+            if is_vme else "RvvCoreMiniVerificationAxi"
+        )
+        self.prod_toplevel = ("VmeCoreMiniAxi" if is_vme else "RvvCoreMiniAxi")
+
+        shard_idx = os.environ.get("TEST_SHARD_INDEX", "").strip()
+        shard_suffix = f"_shard_{shard_idx}" if shard_idx else ""
+
+        if self.simulator == "verilator":
+            part_path = os.path.join(
+                os.path.abspath(out_dir),
+                f".coverage_part{shard_suffix}_{self.seq}.dat",
+            )
+            self.verilator_parts.append(part_path)
+            return [f"+verilator+coverage+file+{part_path}"]
+
+        cm_arg = _vcs_cm_arg(cov_mode)
+        if not cm_arg:
+            return []
+        target_vdb = os.path.join(
+            os.path.abspath(out_dir), f"cov{shard_suffix}.vdb"
+        )
+        if not self.vcs_vdb_initialized:
+            vdb_candidates = [sim_binary + "_simv.vdb"]
+            real_vdb = os.path.realpath(sim_binary) + "_simv.vdb"
+            if real_vdb not in vdb_candidates:
+                vdb_candidates.append(real_vdb)
+            src_vdb = next(
+                (c for c in vdb_candidates if _is_valid_static_vdb(c)), None
+            )
+            if not src_vdb:
+                raise FileNotFoundError(
+                    "Missing compile-time VCS coverage database "
+                    f"(checked {', '.join(vdb_candidates)}; expected non-empty "
+                    "snps/ directory). Build with --//rules:rtl_coverage=... "
+                    "instead of setting CORALFLOW_RTL_COVERAGE alone."
+                )
+            _copy_writable_tree(src_vdb, target_vdb)
+            self.vcs_vdb_initialized = True
+        raw_target = os.environ.get("TEST_TARGET", "uvm_vcs")
+        clean_name = re.sub(r"[^A-Za-z0-9_]+", "_", raw_target).strip("_")
+        return [
+            "-cm",
+            cm_arg,
+            "-cm_dir",
+            target_vdb,
+            "-cm_name",
+            f"{clean_name}{shard_suffix}_{self.seq}",
+        ]
+
+    def finalize(self) -> None:
+        out_dir = os.environ.get("TEST_UNDECLARED_OUTPUTS_DIR", "").strip()
+        if self.cov_mode == "off" or not out_dir or not os.path.isdir(out_dir):
+            return
+
+        shard_idx = os.environ.get("TEST_SHARD_INDEX", "").strip()
+        shard_suffix = f"_shard_{shard_idx}" if shard_idx else ""
+
+        if self.simulator == "verilator":
+            artifact_name = f"coverage{shard_suffix}.dat"
+            artifact_path = os.path.join(out_dir, artifact_name)
+            ready_parts = [
+                p for p in self.verilator_parts
+                if os.path.exists(p) and os.path.getsize(p) > 0
+            ]
+            if not ready_parts:
+                return
+            pending_parts = [
+                p for p in self.verilator_parts if p not in ready_parts
+            ]
+            sources = (([artifact_path] if os.path.exists(artifact_path) else
+                        []) + ready_parts)
+            merged = merge_verilator_dat_files(sources, artifact_path)
+            for part in ready_parts:
+                if os.path.exists(part):
+                    try:
+                        os.remove(part)
+                    except OSError:
+                        pass
+            self.verilator_parts = pending_parts
+            if not merged:
+                return
+        elif self.simulator == "vcs":
+            artifact_name = f"cov{shard_suffix}.vdb"
+            artifact_path = os.path.join(out_dir, artifact_name)
+            if not os.path.exists(artifact_path):
+                return
+        else:
+            return
+
+        meta = {
+            "schema_version":
+            1,
+            "test_target":
+            os.environ.get("TEST_TARGET", ""),
+            "backend":
+            "uvm",
+            "simulator":
+            self.simulator,
+            "model_label":
+            self.model_label,
+            "hdl_toplevel":
+            self.hdl_toplevel,
+            "declared_toplevel":
+            os.environ.get("CORALFLOW_DECLARED_TOPLEVEL", self.prod_toplevel),
+            "dut_scope":
+            "coralnpu_tb_top.u_dut",
+            "prod_toplevel":
+            self.prod_toplevel,
+            "coverage_mode":
+            self.cov_mode,
+            "artifact":
+            artifact_name,
+            "shard_index":
+            int(shard_idx) if shard_idx.isdigit() else None,
+        }
+        meta_path = os.path.join(out_dir, f"coverage_meta{shard_suffix}.json")
+        with open(meta_path, "w", encoding="utf-8") as meta_fp:
+            json.dump(meta, meta_fp, indent=2)
+            meta_fp.write("\n")
+
+
+_UVM_COVERAGE_SESSION = _UvmCoverageSession()
 
 
 def _effective_timeout_sec(
@@ -149,6 +432,7 @@ class _PersistentUvmWorker:
         ]
         if self.verbose:
             cmd.append("+COSIM_TRACE_LOG")
+        cmd.extend(_UVM_COVERAGE_SESSION.prepare_args(self.sim_binary))
 
         logger.info(
             "Starting persistent UVM Simulator worker: %s", " ".join(cmd)
@@ -210,7 +494,7 @@ class _PersistentUvmWorker:
         while True:
             remaining_ms = int((deadline - time.monotonic()) * 1000)
             if remaining_ms <= 0:
-                self.close()
+                self.close(graceful=False)
                 raise TimeoutError(decoded_so_far)
 
             events = poller.poll(min(remaining_ms, 1000))
@@ -247,12 +531,13 @@ class _PersistentUvmWorker:
                     return decoded_so_far[start_idx:], 0
                 return decoded_so_far, 0
 
-    def close(self) -> None:
+    def close(self, graceful: bool = True) -> None:
         if self.fifo_w_fd is not None:
-            try:
-                os.write(self.fifo_w_fd, b"QUIT\n")
-            except OSError:
-                pass
+            if graceful:
+                try:
+                    os.write(self.fifo_w_fd, b"QUIT\n")
+                except OSError:
+                    pass
             try:
                 os.close(self.fifo_w_fd)
             except OSError:
@@ -268,9 +553,19 @@ class _PersistentUvmWorker:
 
         if self.process is not None:
             if self.process.poll() is None:
-                try:
-                    self.process.wait(timeout=2.0)
-                except subprocess.TimeoutExpired:
+                if graceful:
+                    shutdown_timeout = (
+                        180.0 if _get_rtl_coverage_mode() != "off" else 15.0
+                    )
+                    try:
+                        self.process.wait(timeout=shutdown_timeout)
+                    except subprocess.TimeoutExpired:
+                        try:
+                            self.process.kill()
+                        except OSError:
+                            pass
+                        self.process.wait()
+                else:
                     try:
                         self.process.kill()
                     except OSError:
@@ -282,6 +577,7 @@ class _PersistentUvmWorker:
                 except OSError:
                     pass
             self.process = None
+            _UVM_COVERAGE_SESSION.finalize()
 
         if self.temp_dir and os.path.exists(self.temp_dir):
             shutil.rmtree(self.temp_dir, ignore_errors=True)
@@ -296,6 +592,7 @@ def _shutdown_all_workers() -> None:
     for worker in list(_ACTIVE_WORKERS.values()):
         worker.close()
     _ACTIVE_WORKERS.clear()
+    _UVM_COVERAGE_SESSION.finalize()
 
 
 atexit.register(_shutdown_all_workers)
@@ -646,6 +943,7 @@ class UvmTestFixture(BaseCoralNPUFixture):
             cmd.append(f"+COSIM_LSU_MEM_CHECK={1 if lsu_mem_check else 0}")
             if verbose:
                 cmd.append("+COSIM_TRACE_LOG")
+            cmd.extend(_UVM_COVERAGE_SESSION.prepare_args(sim_binary))
 
             logger.info("Launching UVM Simulator: %s", " ".join(cmd))
 
@@ -708,6 +1006,7 @@ class UvmTestFixture(BaseCoralNPUFixture):
                 except ProcessLookupError:
                     pass
                 await process.wait()
+            _UVM_COVERAGE_SESSION.finalize()
 
             if patch_file and os.path.exists(patch_file):
                 try:
@@ -905,8 +1204,9 @@ class UvmTestFixture(BaseCoralNPUFixture):
 
             verbose = _env_flag("CORALFLOW_VERBOSE", default=False)
             lsu_mem_check = self._is_lsu_mem_check_enabled()
+            sim_binary = self._get_simulator_binary()
             cmd = [
-                self._get_simulator_binary(),
+                sim_binary,
                 f"+TEST_ELF={resolved_entries[0][0]}",
                 "+UVM_TESTNAME=coralnpu_regression_test",
                 f"+REGRESSION_LIST={reg_list_file}",
@@ -914,6 +1214,7 @@ class UvmTestFixture(BaseCoralNPUFixture):
             cmd.append(f"+COSIM_LSU_MEM_CHECK={1 if lsu_mem_check else 0}")
             if verbose:
                 cmd.append("+COSIM_TRACE_LOG")
+            cmd.extend(_UVM_COVERAGE_SESSION.prepare_args(sim_binary))
 
             logger.info(
                 "Launching UVM Batch Simulator (%d ELFs): %s",
@@ -1050,6 +1351,7 @@ class UvmTestFixture(BaseCoralNPUFixture):
                 except ProcessLookupError:
                     pass
                 await process.wait()
+            _UVM_COVERAGE_SESSION.finalize()
 
             if reg_list_file and os.path.exists(reg_list_file):
                 try:

@@ -14,7 +14,9 @@
 
 """Bazel functions for VCS."""
 
+load("@bazel_skylib//rules:common_settings.bzl", "BuildSettingInfo")
 load("@coralnpu_host_cpus//:defs.bzl", "MAKE_JOBS")
+load("@coralnpu_hw//rules:coverage.bzl", "vcs_coverage_cm_arg")
 load("@rules_cc//cc/common:cc_info.bzl", "CcInfo")
 load("//rules:verilog.bzl", "VerilogInfo", "collect_verilog_files")
 
@@ -121,15 +123,16 @@ def _vcs_binary_impl(ctx):
 
     script = ctx.actions.declare_file(ctx.attr.name + "_vcs_link.sh")
 
+    stripped_dir = vcs_simv_output.path + ".stripped_libs"
     script_content = [
         "#!/bin/bash",
         "set -e",
-        "mkdir -p stripped_libs",
+        "mkdir -p %s" % stripped_dir,
     ]
 
     stripped_libs = []
     for lib in libs:
-        stripped_path = "stripped_libs/" + lib.basename
+        stripped_path = stripped_dir + "/" + lib.basename
         script_content.append("cp -f %s %s" % (lib.path, stripped_path))
         script_content.append("chmod +w %s" % stripped_path)
         script_content.append("objcopy --remove-section=.sframe %s" % stripped_path)
@@ -137,7 +140,7 @@ def _vcs_binary_impl(ctx):
 
     stripped_objects = []
     for obj in objects:
-        stripped_path = "stripped_libs/" + obj.basename
+        stripped_path = stripped_dir + "/" + obj.basename
         script_content.append("cp -f %s %s" % (obj.path, stripped_path))
         script_content.append("chmod +w %s" % stripped_path)
         script_content.append("objcopy --remove-section=.sframe %s" % stripped_path)
@@ -273,6 +276,13 @@ _vcs_binary = rule(
 def vcs_binary(name, tags = [], **kwargs):
     _vcs_binary(name = name, tags = ["vcs"] + tags, **kwargs)
 
+def _execroot_path(path):
+    if path.startswith("/"):
+        return path
+    if path == ".":
+        return "$EXECROOT"
+    return "$EXECROOT/" + path
+
 def _vcs_model_impl(ctx):
     all_sources = []
     for src in ctx.attr.verilog_sources:
@@ -322,11 +332,15 @@ def _vcs_model_impl(ctx):
             compilation_context = dep[CcInfo].compilation_context
             headers_depsets.append(compilation_context.headers)
             for inc in compilation_context.includes.to_list():
-                cflags += ["-cflags", "-I" + inc]
+                # Exclude Verilator's svdpi/vpi headers so VCS uses $VCS_HOME/include.
+                if "verilator" not in inc:
+                    cflags += ["-cflags", '"-I%s"' % _execroot_path(inc)]
             for inc in compilation_context.quote_includes.to_list():
-                cflags += ["-cflags", "-I" + inc]
+                if "verilator" not in inc:
+                    cflags += ["-cflags", '"-I%s"' % _execroot_path(inc)]
             for inc in compilation_context.system_includes.to_list():
-                cflags += ["-cflags", "-I" + inc]
+                if "verilator" not in inc:
+                    cflags += ["-cflags", '"-I%s"' % _execroot_path(inc)]
 
             transitive_linker_inputs = depset([], transitive = [dep[CcInfo].linking_context.linker_inputs])
             for link in transitive_linker_inputs.to_list():
@@ -359,30 +373,45 @@ def _vcs_model_impl(ctx):
     vcs_binary_output = ctx.actions.declare_file(ctx.attr.name)
     vcs_simv_output = ctx.actions.declare_file(ctx.attr.name + "_simv")
     vcs_daidir_output = ctx.actions.declare_directory(ctx.attr.name + "_simv.daidir")
+    cov_mode = ctx.attr._rtl_coverage[BuildSettingInfo].value
+    cm_arg = vcs_coverage_cm_arg(cov_mode)
+    vcs_vdb_output = (
+        ctx.actions.declare_directory(ctx.attr.name + "_simv.vdb") if cm_arg else None
+    )
 
     script = ctx.actions.declare_file(ctx.attr.name + "_vcs_compile.sh")
 
+    simv_base = vcs_simv_output.basename
+    stripped_dir = "$TMPDIR_PATH/stripped_libs"
+    tmp_simv = "$TMPDIR_PATH/" + simv_base
+    tmp_daidir = tmp_simv + ".daidir"
+    tmp_vdb = tmp_simv + ".vdb"
     script_content = [
         "#!/bin/bash",
         "set -e",
-        "mkdir -p stripped_libs",
+        "EXECROOT=$PWD",
+        'TMPDIR_PATH="$(mktemp -d "$EXECROOT/%s_tmp.XXXXXX")"' % ctx.attr.name,
+        """trap 'rm -rf "$TMPDIR_PATH"' EXIT""",
+        'mkdir -p "%s"' % stripped_dir,
     ]
 
     stripped_libs = []
     for i, lib in enumerate(unique_libs):
-        stripped_path = "stripped_libs/%d_%s" % (i, lib.basename)
-        script_content.append("cp -f %s %s" % (lib.path, stripped_path))
-        script_content.append("chmod +w %s" % stripped_path)
-        script_content.append("objcopy --remove-section=.sframe %s 2>/dev/null || true" % stripped_path)
-        stripped_libs.append(stripped_path)
+        stripped_path = "%s/%d_%s" % (stripped_dir, i, lib.basename)
+        script_content.append('cp -f "%s" "%s"' % (_execroot_path(lib.path), stripped_path))
+        script_content.append('chmod +w "%s"' % stripped_path)
+        script_content.append('objcopy --remove-section=.sframe "%s" 2>/dev/null || true' % stripped_path)
+        stripped_libs.append('"%s"' % stripped_path)
 
     stripped_objects = []
     for i, obj in enumerate(unique_objects):
-        stripped_path = "stripped_libs/%d_%s" % (i, obj.basename)
-        script_content.append("cp -f %s %s" % (obj.path, stripped_path))
-        script_content.append("chmod +w %s" % stripped_path)
-        script_content.append("objcopy --remove-section=.sframe %s 2>/dev/null || true" % stripped_path)
-        stripped_objects.append(stripped_path)
+        stripped_path = "%s/%d_%s" % (stripped_dir, i, obj.basename)
+        script_content.append('cp -f "%s" "%s"' % (_execroot_path(obj.path), stripped_path))
+        script_content.append('chmod +w "%s"' % stripped_path)
+        script_content.append('objcopy --remove-section=.sframe "%s" 2>/dev/null || true' % stripped_path)
+        stripped_objects.append('"%s"' % stripped_path)
+
+    script_content.append('cd "$TMPDIR_PATH"')
 
     vcs_command = [
         "vcs",
@@ -393,7 +422,7 @@ def _vcs_model_impl(ctx):
         "-debug_access+all",
         "+notimingcheck",
         "-timescale=1ns/1ps",
-        "-Mdir=" + vcs_simv_output.path + ".csrc",
+        '-Mdir="$TMPDIR_PATH/csrc"',
         "-cpp",
         "clang++",
         "-cflags",
@@ -401,30 +430,45 @@ def _vcs_model_impl(ctx):
         "-cflags",
         "-I.",
         "-cflags",
-        "-I..",
+        '"-I$EXECROOT"',
+        "-cflags",
+        '"-I$EXECROOT/.."',
         "-LDFLAGS",
-        "\"-lstdc++ -lm -lpthread -latomic -ldl\"",
+        '"-lstdc++ -lm -lpthread -latomic -ldl"',
         "-o",
-        vcs_simv_output.path,
+        '"%s"' % tmp_simv,
     ]
 
     if ctx.attr.hdl_toplevel:
         vcs_command.extend(["-top", ctx.attr.hdl_toplevel])
 
     for inc_file in ctx.files.include_dirs:
-        vcs_command.append("+incdir+" + inc_file.path)
-    vcs_command.append("+incdir+.")
-    vcs_command.append("+incdir+tests/uvm")
-    vcs_command.append("+incdir+tests/uvm/common")
+        vcs_command.append('"+incdir+%s"' % _execroot_path(inc_file.path))
+    vcs_command.append('"+incdir+$EXECROOT"')
+    vcs_command.append('"+incdir+$EXECROOT/tests/uvm"')
+    vcs_command.append('"+incdir+$EXECROOT/tests/uvm/common"')
 
     vcs_command += cflags
     vcs_command += ctx.attr.cflags
+    if cm_arg:
+        vcs_command.extend([
+            "-cm",
+            cm_arg,
+            "-cm_report",
+            "noinitial",
+            "-cm_seqnoconst",
+            "-cm_dir",
+            '"%s"' % tmp_vdb,
+            "-cm_hier",
+            '"%s"' % _execroot_path(ctx.file._vcs_coverage_hier.path),
+            "-suppress=VCM-HFUFR",
+        ])
 
     for f in sorted_sv_files:
-        vcs_command.append(f.path)
+        vcs_command.append('"%s"' % _execroot_path(f.path))
 
     for f in c_files:
-        vcs_command.append(f.path)
+        vcs_command.append('"%s"' % _execroot_path(f.path))
 
     for lib_path in stripped_libs:
         vcs_command.append(lib_path)
@@ -433,6 +477,16 @@ def _vcs_model_impl(ctx):
         vcs_command.append(obj_path)
 
     script_content.append(" ".join(vcs_command))
+    script_content.append('cp "%s" "$EXECROOT/%s"' % (tmp_simv, vcs_simv_output.path))
+    script_content.append('mkdir -p "$EXECROOT/%s"' % vcs_daidir_output.path)
+    script_content.append('cp -r "%s/." "$EXECROOT/%s/"' % (tmp_daidir, vcs_daidir_output.path))
+    if vcs_vdb_output:
+        script_content.append('mkdir -p "$EXECROOT/%s"' % vcs_vdb_output.path)
+        script_content.append('if [ -d "%s" ]; then cp -r "%s/." "$EXECROOT/%s/"; fi' % (
+            tmp_vdb,
+            tmp_vdb,
+            vcs_vdb_output.path,
+        ))
     ctx.actions.write(script, "\n".join(script_content), is_executable = True)
 
     runner_content = [
@@ -457,14 +511,16 @@ def _vcs_model_impl(ctx):
     ctx.actions.write(vcs_binary_output, "\n".join(runner_content), is_executable = True)
 
     headers_depset = depset([], transitive = headers_depsets)
+    extra_cov_inputs = [ctx.file._vcs_coverage_hier] if cm_arg else []
     action_inputs = depset(
-        all_sources + unique_libs + unique_objects + ctx.files.coralnpu_mpact_lib + ctx.files.deps,
+        all_sources + unique_libs + unique_objects + ctx.files.coralnpu_mpact_lib + ctx.files.deps + extra_cov_inputs,
         transitive = [headers_depset],
     )
+    compile_outputs = [vcs_simv_output, vcs_daidir_output] + ([vcs_vdb_output] if vcs_vdb_output else [])
 
     ctx.actions.run(
         inputs = action_inputs,
-        outputs = [vcs_simv_output, vcs_daidir_output],
+        outputs = compile_outputs,
         executable = script,
         mnemonic = "VcsCompile",
         resource_set = _vcs_resource_estimator,
@@ -473,14 +529,15 @@ def _vcs_model_impl(ctx):
         progress_message = "[VCS Compile] Compiling VCS model %s" % ctx.label,
     )
 
+    cov_runfiles = all_sources if cm_arg else []
     return [
         DefaultInfo(
             files = depset([vcs_binary_output]),
-            runfiles = ctx.runfiles(files = [vcs_simv_output, vcs_daidir_output]),
+            runfiles = ctx.runfiles(files = compile_outputs + cov_runfiles),
             executable = vcs_binary_output,
         ),
         OutputGroupInfo(
-            all_files = depset([vcs_binary_output, vcs_simv_output, vcs_daidir_output]),
+            all_files = depset([vcs_binary_output] + compile_outputs),
         ),
     ]
 
@@ -499,6 +556,13 @@ _vcs_model = rule(
         "_cc_toolchain": attr.label(
             doc = "CC compiler.",
             default = Label("@bazel_tools//tools/cpp:current_cc_toolchain"),
+        ),
+        "_rtl_coverage": attr.label(
+            default = Label("@coralnpu_hw//rules:rtl_coverage"),
+        ),
+        "_vcs_coverage_hier": attr.label(
+            default = Label("@coralnpu_hw//rules:vcs_coverage_hier.cfg"),
+            allow_single_file = True,
         ),
     },
     toolchains = [

@@ -1,0 +1,10 @@
+`verilator_config
+// Exclude non-synthesizable UVM library, testbench, co-simulation, and RVVI files.
+coverage_off -file "*tests/uvm/*"
+coverage_off -file "*/uvm/*"
+coverage_off -file "*+uvm/*"
+coverage_off -file "*uvm_pkg*"
+coverage_off -file "*uvm_macros*"
+coverage_off -file "*verilated_std*"
+coverage_off -file "*RVVI*"
+coverage_off -file "*rvviTrace*"
