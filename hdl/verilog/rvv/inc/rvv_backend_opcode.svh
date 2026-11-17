@@ -234,6 +234,7 @@
 `ifdef ZVT_ON
   parameter VTXMMXTVV = 6'b111_100; 
   // vwxunary0 and vrxunary0
+  parameter VTDISCARD = 5'b11100;
   parameter VTMVVT    = 5'b11111;
   parameter VTZERO    = 5'b11110;
 `endif // ZVT_ON

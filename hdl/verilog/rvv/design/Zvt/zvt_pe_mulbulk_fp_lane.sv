@@ -6,7 +6,7 @@ module zvt_pe_mulbulk_fp_lane#(
   parameter fpnew_pkg::fmt_logic_t   FP_FMT_CONFIG = 5'b10001,          // Indicates which data types are supported
   parameter int unsigned             NUM_MID_REGS = 1,
   // Align products s.t. absolute largest have significand[MSB]=1 which results in better precision
-  parameter logic                    ALIGN_PRODUCT_TO_MSB = 1'b1,
+  parameter logic                    ALIGN_PRODUCT_TO_MSB = 1'b0,
   // Do not change
   localparam int unsigned WIDTH          = fpnew_pkg::max_fp_width(FP_FMT_CONFIG),
   localparam int unsigned NUM_FORMATS    = fpnew_pkg::NUM_FP_FORMATS
@@ -413,7 +413,7 @@ module zvt_pe_mulbulk_fp_lane#(
           for (k = 0; k < FMT_VEC_LEN; k = k + 1) begin: load
             wire fpu_product_t this_prod = mid_data_pipe[NUM_MID_REGS][i].fmt_products[k];
             assign fmt_tree_sign[0][k] = this_prod.sign;
-            wire [PROD_SIG_BITS+1:0] this_prod_tail = ALIGN_PRODUCT_TO_MSB ?
+            wire [PROD_SIG_BITS+1:0] this_prod_tail = (!ALIGN_PRODUCT_TO_MSB) ?
               {this_prod.significand | PROD_SIG_BITS'(this_prod.round_bit | this_prod.sticky_bit), 2'b00} :
               {this_prod.significand, this_prod.round_bit, this_prod.sticky_bit};
             assign fmt_tree_significand[0][k] = mid_data_pipe[NUM_MID_REGS][i].fmt_product_en[k] ?
