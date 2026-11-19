@@ -332,6 +332,191 @@ class CsrSpec extends AnyFreeSpec with ChiselSim {
         dut.io.req.valid.poke(false.B)
         dut.clock.step()
       }
+
+      // 3. mcountinhibit (0x320) WARL legalization and counter gating
+      {
+        dut.reset.poke(true.B)
+        dut.clock.step()
+        dut.reset.poke(false.B)
+        initDut(dut)
+        dut.clock.step()
+
+        def csrWrite(index: Int, data: BigInt, checkTrace: Option[BigInt] = None): Unit = {
+          dut.io.req.valid.poke(true.B)
+          dut.io.req.bits.op.poke(CsrOp.CSRRW)
+          dut.io.req.bits.index.poke(index.U)
+          dut.io.req.bits.addr.poke(0.U)
+          dut.io.req.bits.rs1.poke(5.U)
+          dut.clock.step()
+          dut.io.req.valid.poke(false.B)
+          dut.io.rs1.data.poke(data.U)
+          checkTrace.foreach { expected =>
+            assert(
+              dut.io.trace.valid.peek().litToBoolean,
+              s"CSR 0x${index.toHexString} write must assert trace.valid"
+            )
+            assert(
+              dut.io.trace.data.peek().litValue == expected,
+              s"CSR 0x${index.toHexString} trace data expected 0x${expected.toString(16)}, got 0x${dut.io.trace.data.peek().litValue.toString(16)}"
+            )
+          }
+          dut.clock.step()
+        }
+
+        def csrRead(index: Int): BigInt = {
+          dut.io.req.valid.poke(true.B)
+          dut.io.req.bits.op.poke(CsrOp.CSRRS)
+          dut.io.req.bits.index.poke(index.U)
+          dut.io.req.bits.addr.poke(5.U)
+          dut.io.req.bits.rs1.poke(0.U)
+          dut.io.rs1.data.poke(0.U)
+          dut.clock.step()
+          val res = dut.io.rd.bits.data.peek().litValue
+          dut.io.req.valid.poke(false.B)
+          dut.clock.step()
+          res
+        }
+
+        // Reset value of mcountinhibit (0x320) must be 0
+        val resetInhibit = csrRead(0x320)
+        assert(
+          resetInhibit == 0,
+          s"mcountinhibit reset value must be 0, got 0x${resetInhibit.toString(16)}"
+        )
+
+        // Write all ones -> WARL legalizes to 0x5 (CY bit 0 and IR bit 2 only; bit 1 and HPM3..31 zero)
+        csrWrite(0x320, BigInt("ffffffff", 16), checkTrace = Some(BigInt(5)))
+        val warlInhibit = csrRead(0x320)
+        assert(
+          warlInhibit == 5,
+          s"mcountinhibit readback must be 0x5, got 0x${warlInhibit.toString(16)}"
+        )
+
+        // Inhibit CY only (0x1): mcycle freezes (even on explicit write at wrap boundary), minstret advances
+        csrWrite(0x320, BigInt(1))
+        csrWrite(0xb00, BigInt("ffffffff", 16)) // mcycle
+        csrWrite(0xb80, BigInt(7))              // mcycleh
+
+        dut.io.counters.nRetired.poke(2.U)
+        dut.clock.step(4)
+        dut.io.counters.nRetired.poke(0.U)
+
+        val frozenMcycle  = csrRead(0xb00)
+        val frozenMcycleh = csrRead(0xb80)
+        assert(
+          frozenMcycle == BigInt("ffffffff", 16),
+          s"mcycle must stay frozen at 0xffffffff when CY=1, got 0x${frozenMcycle.toString(16)}"
+        )
+        assert(
+          frozenMcycleh == 7,
+          s"mcycleh must stay frozen at 7 when CY=1, got 0x${frozenMcycleh.toString(16)}"
+        )
+        val instretAfterCyInhibit = csrRead(0xb02)
+        assert(
+          instretAfterCyInhibit >= 8,
+          s"minstret must advance when IR=0, got $instretAfterCyInhibit"
+        )
+
+        // Inhibit IR only (0x4): the csrw instruction's own delayed retirement pulse (1 cycle after
+        // Execute) still counts under the pre-write IR=0 state, then subsequent retirements freeze
+        // while mcycle advances and wraps mcycleh -> 8.
+        val beforeIrInhibitWrite = csrRead(0xb02)
+        csrWrite(0x320, BigInt(4))
+        // Cycle 1 after Execute: RetirementBuffer deqReady_reg for the csrw itself arrives (must count)
+        dut.io.counters.nRetired.poke(1.U)
+        dut.clock.step()
+        // Cycles 2..5 after Execute: subsequent instructions must be inhibited while IR=1
+        dut.io.counters.nRetired.poke(3.U)
+        dut.clock.step(4)
+        dut.io.counters.nRetired.poke(0.U)
+
+        val frozenMinstret = csrRead(0xb02)
+        assert(
+          frozenMinstret == beforeIrInhibitWrite + 1,
+          s"minstret must count pre-write retirement (+1) then freeze at ${beforeIrInhibitWrite + 1} when IR=1, got $frozenMinstret"
+        )
+        val wrappedMcycleh = csrRead(0xb80)
+        assert(
+          wrappedMcycleh == 8,
+          s"mcycleh must wrap to 8 when CY=0, got $wrappedMcycleh"
+        )
+      }
+    }
+  }
+
+  "CSR Operations (RV64)" in {
+    val p64 = new Parameters(xlen = 64)
+    p64.enableFloat = false
+    p64.enableRvv = false
+    p64.enableVme = false
+    simulate(new Csr(p64)) { dut =>
+      dut.io.csr.in.value.foreach(_.poke(0.U))
+      dut.io.req.valid.poke(false.B)
+      dut.io.req.bits.addr.poke(0.U)
+      dut.io.req.bits.index.poke(CsrAddress.RESERVED.asUInt)
+      dut.io.req.bits.op.poke(CsrOp.CSRRW)
+      dut.io.req.bits.rs1.poke(0.U)
+      dut.io.rs1.valid.poke(true.B)
+      dut.io.rs1.data.poke(0.U)
+      dut.io.bru.in.mode.valid.poke(false.B)
+      dut.io.bru.in.mode.bits.poke(CsrMode.Machine)
+      dut.io.bru.in.mcause.valid.poke(false.B)
+      dut.io.bru.in.mcause.bits.poke(0.U)
+      dut.io.bru.in.mepc.valid.poke(false.B)
+      dut.io.bru.in.mepc.bits.poke(0.U)
+      dut.io.bru.in.mtval.valid.poke(false.B)
+      dut.io.bru.in.mtval.bits.poke(0.U)
+      dut.io.bru.in.halt.poke(false.B)
+      dut.io.bru.in.fault.poke(false.B)
+      dut.io.bru.in.wfi.poke(false.B)
+      dut.io.counters.nRetired.poke(0.U)
+      dut.io.irq.poke(false.B)
+      dut.io.dm.debug_req.poke(false.B)
+      dut.io.dm.resume_req.poke(false.B)
+      dut.io.dm.current_pc.poke(0.U)
+      dut.io.dm.next_pc.poke(0.U)
+      dut.io.timer_irq.poke(false.B)
+      dut.io.software_irq.poke(false.B)
+      dut.clock.step()
+
+      def csrWrite64(index: Int, data: BigInt): Unit = {
+        dut.io.req.valid.poke(true.B)
+        dut.io.req.bits.op.poke(CsrOp.CSRRW)
+        dut.io.req.bits.index.poke(index.U)
+        dut.io.req.bits.addr.poke(0.U)
+        dut.io.req.bits.rs1.poke(5.U)
+        dut.clock.step()
+        dut.io.req.valid.poke(false.B)
+        dut.io.rs1.data.poke(data.U)
+        dut.clock.step()
+      }
+
+      def csrRead64(index: Int): BigInt = {
+        dut.io.req.valid.poke(true.B)
+        dut.io.req.bits.op.poke(CsrOp.CSRRS)
+        dut.io.req.bits.index.poke(index.U)
+        dut.io.req.bits.addr.poke(5.U)
+        dut.io.req.bits.rs1.poke(0.U)
+        dut.io.rs1.data.poke(0.U)
+        dut.clock.step()
+        val res = dut.io.rd.bits.data.peek().litValue
+        dut.io.req.valid.poke(false.B)
+        dut.clock.step()
+        res
+      }
+
+      csrWrite64(0x320, BigInt("ffffffffffffffff", 16))
+      assert(csrRead64(0x320) == 5, "RV64 mcountinhibit must WARL-mask to 0x5")
+
+      val fullCy = BigInt("1122334455667788", 16)
+      val fullIr = BigInt("99aabbccddeeff00", 16)
+      csrWrite64(0xb00, fullCy)
+      csrWrite64(0xb02, fullIr)
+      dut.io.counters.nRetired.poke(2.U)
+      dut.clock.step(4)
+      dut.io.counters.nRetired.poke(0.U)
+      assert(csrRead64(0xb00) == fullCy, "RV64 mcycle must freeze when CY=1")
+      assert(csrRead64(0xb02) == fullIr, "RV64 minstret must freeze when IR=1")
     }
   }
 

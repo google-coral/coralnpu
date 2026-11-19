@@ -1425,6 +1425,7 @@ package coralnpu_cosim_checker_pkg;
         12'h304: return "mie";
         12'h305: return "mtvec";
         12'h310: return "mstatush";
+        12'h320: return "mcountinhibit";
         12'h340: return "mscratch";
         12'h341: return "mepc";
         12'h342: return "mcause";

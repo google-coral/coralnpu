@@ -108,14 +108,14 @@ int ParseVprIndex(const std::string &name) {
 
 int ParseCsrIndex(const std::string &name) {
   static const std::unordered_map<std::string, int> kCsrMap = {
-      {"fflags", 0x001}, {"frm", 0x002},      {"fcsr", 0x003},    {"mstatus", 0x300},
-      {"misa", 0x301},   {"mie", 0x304},      {"mtvec", 0x305},   {"mscratch", 0x340},
-      {"mepc", 0x341},   {"mcause", 0x342},   {"mtval", 0x343},   {"mip", 0x344},
-      {"mcycle", 0xB00}, {"minstret", 0xB02}, {"mcycleh", 0xB80}, {"minstreth", 0xB82},
-      {"cycle", 0xC00},  {"time", 0xC01},     {"instret", 0xC02}, {"cycleh", 0xC80},
-      {"timeh", 0xC81},  {"instreth", 0xC82}, {"vstart", 0x008},  {"vxsat", 0x009},
-      {"vxrm", 0x00A},   {"vcsr", 0x00F},     {"vl", 0xC20},      {"vtype", 0xC21},
-      {"vlenb", 0xC22},  {"mtype", 0xC23},
+      {"fflags", 0x001},    {"frm", 0x002},    {"fcsr", 0x003},     {"mstatus", 0x300},
+      {"misa", 0x301},      {"mie", 0x304},    {"mtvec", 0x305},    {"mcountinhibit", 0x320},
+      {"mscratch", 0x340},  {"mepc", 0x341},   {"mcause", 0x342},   {"mtval", 0x343},
+      {"mip", 0x344},       {"mcycle", 0xB00}, {"minstret", 0xB02}, {"mcycleh", 0xB80},
+      {"minstreth", 0xB82}, {"cycle", 0xC00},  {"time", 0xC01},     {"instret", 0xC02},
+      {"cycleh", 0xC80},    {"timeh", 0xC81},  {"instreth", 0xC82}, {"vstart", 0x008},
+      {"vxsat", 0x009},     {"vxrm", 0x00A},   {"vcsr", 0x00F},     {"vl", 0xC20},
+      {"vtype", 0xC21},     {"vlenb", 0xC22},  {"mtype", 0xC23},
   };
 
   auto it = kCsrMap.find(name);
@@ -152,6 +152,10 @@ static void ConfigureCoralNpuCsrs(processor_t *proc) {
   // Configure mtvec with a write mask rejecting non-zero MODE bits.
   state->add_csr(CSR_MTVEC,
                  state->mtvec = std::make_shared<masked_csr_t>(proc, CSR_MTVEC, ~(reg_t)3, 0));
+  // CoralNPU implements only CY (bit 0) and IR (bit 2) in mcountinhibit (0x320).
+  state->add_csr(CSR_MCOUNTINHIBIT,
+                 state->mcountinhibit = std::make_shared<masked_csr_t>(
+                     proc, CSR_MCOUNTINHIBIT, MCOUNTINHIBIT_CY | MCOUNTINHIBIT_IR, 0));
 }
 
 class CoralNpuMemTracer : public memtracer_t {

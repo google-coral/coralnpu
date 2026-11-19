@@ -134,6 +134,42 @@ TEST(SpikeSimulatorTest, MtvecDirectModeOnly) {
   EXPECT_EQ(sim.ReadRegister("mtvec"), 0x30000);
 }
 
+TEST(SpikeSimulatorTest, McountinhibitWarlAndCounterGating) {
+  SpikeSimulator sim;
+
+  // Reset value must be 0, and writing all ones must WARL-mask to 0x5 (CY | IR).
+  EXPECT_EQ(sim.ReadRegister("mcountinhibit"), 0u);
+  sim.WriteRegister("mcountinhibit", 0xFFFFFFFFu);
+  EXPECT_EQ(sim.ReadRegister("mcountinhibit"), 0x5u);
+
+  // Execute instructions at ITCM 0x100 with CY=1, IR=0 (0x1): mcycle freezes, minstret advances.
+  const uint32_t kBase = 0x00000100u;
+  for (uint32_t i = 0; i < 8; ++i) {
+    sim.WriteWord(kBase + 4 * i, 0x00000013u);  // nop (addi x0, x0, 0)
+  }
+  sim.WriteRegister("pc", kBase);
+  sim.WriteRegister("mcountinhibit", 0x1u);
+  uint64_t cy0 = sim.ReadRegister("mcycle");
+  uint64_t ir0 = sim.ReadRegister("minstret");
+  ASSERT_EQ(sim.Step(4), 4);
+  EXPECT_EQ(sim.ReadRegister("mcycle"), cy0);
+  EXPECT_EQ(sim.ReadRegister("minstret"), ir0 + 4);
+
+  // Switch to CY=0, IR=1 (0x4): minstret freezes, mcycle advances.
+  sim.WriteRegister("mcountinhibit", 0x4u);
+  uint64_t cy1 = sim.ReadRegister("mcycle");
+  uint64_t ir1 = sim.ReadRegister("minstret");
+  ASSERT_EQ(sim.Step(4), 4);
+  EXPECT_EQ(sim.ReadRegister("mcycle"), cy1 + 4);
+  EXPECT_EQ(sim.ReadRegister("minstret"), ir1);
+
+  // Verify WARL mask persists across Reset().
+  sim.Reset();
+  EXPECT_EQ(sim.ReadRegister("mcountinhibit"), 0u);
+  sim.WriteRegister("mcountinhibit", 0xFFFFFFFFu);
+  EXPECT_EQ(sim.ReadRegister("mcountinhibit"), 0x5u);
+}
+
 TEST(SpikeSimulatorTest, VectorRegisterReadWrite128Bit) {
   SpikeSimulator sim;
 

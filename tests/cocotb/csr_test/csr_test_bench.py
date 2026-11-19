@@ -63,5 +63,54 @@ async def csr_read_write_test(fixture):
     assert test_status == 0, "CSR test failed in program"
 
 
+@coralflow_test
+async def csr_mcountinhibit_test(fixture):
+    """Test mcountinhibit WARL behavior and mcycle/minstret counter gating."""
+    r = runfiles.Create()
+    elf_path = r.Rlocation(
+        "coralnpu_hw/tests/cocotb/csr_test/csr_mcountinhibit_program.elf"
+    )
+    if not elf_path:
+        raise ValueError("Could not find csr_mcountinhibit_program.elf.")
+
+    await fixture.load_elf_and_lookup_symbols(
+        elf_path, ["mcountinhibit_results"]
+    )
+    await fixture.run_to_halt()
+    assert not fixture.fault(), "Unexpected fault during mcountinhibit test"
+
+    results = (await fixture.read("mcountinhibit_results",
+                                  9 * 4)).view(np.uint32)
+    reset_val = int(results[0])
+    warl_val = int(results[1])
+    cy_inhibit_lo = int(results[2])
+    cy_inhibit_hi = int(results[3])
+    ir_delta_cy_inh = int(results[4])
+    ir_delta_ir_inh = int(results[5])
+    cy_delta_ir_inh = int(results[6])
+    resume_cy_delta = int(results[7])
+    resume_ir_delta = int(results[8])
+
+    assert reset_val == 0, f"Expected reset mcountinhibit=0, got 0x{reset_val:x}"
+    assert warl_val == 0x5, (
+        f"Expected WARL mcountinhibit=0x5, got 0x{warl_val:08x}"
+    )
+    assert cy_inhibit_lo == 0xFFFFFFFE and cy_inhibit_hi == 0x7, (
+        f"Expected frozen mcycle=0x7_fffffffe, got 0x{cy_inhibit_hi:x}_{cy_inhibit_lo:08x}"
+    )
+    assert ir_delta_cy_inh >= 5, (
+        f"Expected minstret to advance (>=5) when IR=0, got {ir_delta_cy_inh}"
+    )
+    assert ir_delta_ir_inh == 0, (
+        f"Expected minstret delta=0 when IR=1, got {ir_delta_ir_inh}"
+    )
+    assert cy_delta_ir_inh > 0, (
+        f"Expected mcycle to advance when CY=0, got {cy_delta_ir_inh}"
+    )
+    assert resume_cy_delta > 0 and resume_ir_delta >= 5, (
+        f"Expected counters to resume (cy={resume_cy_delta}, ir={resume_ir_delta})"
+    )
+
+
 if __name__ == "__main__":
     coralflow_main()
