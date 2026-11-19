@@ -892,6 +892,72 @@ async def core_mini_axi_dma_strided_test(fixture):
 
 
 @coralflow_test
+async def core_mini_axi_dma_tile_test(fixture):
+    r = runfiles.Create()
+    elf_path = r.Rlocation("coralnpu_hw/tests/cocotb/dma_tile_test.elf")
+
+    symbols = await fixture.load_elf_and_lookup_symbols(
+        elf_path,
+        ['matrix', 'dst', 'results'],
+    )
+
+    tile = 16
+    dst_size = tile * tile + 16
+    await fixture.write('dst', np.full(dst_size, 0xA5, dtype=np.uint8))
+
+    await fixture.run_to_halt(timeout_cycles=500000)
+
+    results = (await fixture.read('results', 7 * 4)).view(np.uint32)
+    status = int(results[0])
+    timed_out = int(results[1])
+    dst_addr = int(results[2])
+    src_addr = int(results[3])
+    faulted = int(results[4])
+    mcause = int(results[5])
+    mtval = int(results[6])
+    error_bits = [
+        name for bit, name in ((3, "align_error"), (4, "cfg_error"),
+                               (5, "xfer_error")) if status & (1 << bit)
+    ]
+    logging.info(
+        f"STATUS: 0x{status:08x}, src_addr: 0x{src_addr:08x}, "
+        f"dst_addr: 0x{dst_addr:08x}"
+    )
+
+    assert not fixture.fault(), "DUT reported hardware fault"
+    assert faulted == 0, (
+        f"Firmware faulted: mcause=0x{mcause:08x}, mtval=0x{mtval:08x}"
+    )
+    assert timed_out == 0, "DMA STATUS poll timed out (no done or error)"
+    assert status & 0x2, f"DMA not done: STATUS=0x{status:08x}"
+    assert not status & 0x4, (
+        f"DMA error: STATUS=0x{status:08x}, error bits: {error_bits}"
+    )
+    assert src_addr == symbols['matrix'] + 0x420, (
+        f"tile address 0x{src_addr:08x} != matrix + 0x420"
+    )
+
+    matrix = ((np.arange(64 * 64, dtype=np.uint32) * 37 + 11)
+              & 0xFF).astype(np.uint8).reshape(64, 64)
+    expected = matrix[16:32, 32:48]
+    dst = (await fixture.read('dst', dst_size)).view(np.uint8)
+    actual = dst[:tile * tile].reshape(tile, tile)
+    if not np.array_equal(actual, expected):
+        row = int(np.flatnonzero((actual != expected).any(axis=1))[0])
+        logging.error(
+            f"row {row} expected: {expected[row].tobytes().hex(' ')}"
+        )
+        logging.error(f"row {row} actual:   {actual[row].tobytes().hex(' ')}")
+        assert False, f"tile mismatch in row {row}"
+
+    canary = dst[tile * tile:]
+    assert np.all(canary == 0xA5
+                  ), (f"Canary overwritten: {canary.tobytes().hex(' ')}")
+
+    logging.info("CoreMiniAxi DMA tile test passed!")
+
+
+@coralflow_test
 async def rvv_misa_test(fixture):
     """Validates MISA CSR contents and WARL read/write behavior on RvvCoreMiniAxi."""
     if not _is_rvv_core(fixture):

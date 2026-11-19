@@ -22,6 +22,12 @@ class BypassWrite[T <: Data](t: T, tagWidth: Int) extends Bundle {
   val data = t
 }
 
+class BypassPointers(tagWidth: Int) extends Bundle {
+  val head  = UInt(tagWidth.W)
+  val tail  = UInt(tagWidth.W)
+  val count = UInt((tagWidth + 1).W)
+}
+
 class DmaBypassBuffer[T <: Data](t: T, depth: Int) extends Module {
   require(depth >= 2 && isPow2(depth), "depth must be a power of two, at least 2")
   val tagWidth = log2Ceil(depth)
@@ -36,30 +42,31 @@ class DmaBypassBuffer[T <: Data](t: T, depth: Int) extends Module {
     val empty = Output(Bool())
   })
 
-  val data  = Reg(Vec(depth, t))
-  val full  = RegInit(0.U(depth.W))
-  val head  = RegInit(0.U(tagWidth.W))
-  val tail  = RegInit(0.U(tagWidth.W))
-  val count = RegInit(0.U((tagWidth + 1).W))
+  val data = Reg(Vec(depth, t))
+  val full = RegInit(0.U(depth.W))
+  val ptr  = RegInit(0.U.asTypeOf(new BypassPointers(tagWidth)))
 
   // A slot is in use when its distance from head is below count.
-  val inUse        = VecInit.tabulate(depth)(i => (i.U(tagWidth.W) - head) < count)
+  val inUse        = VecInit.tabulate(depth)(i => (i.U(tagWidth.W) - ptr.head) < ptr.count)
   val awaitingData = inUse.asUInt & ~full
 
   val writeMask = Mux(io.write.valid, UIntToOH(io.write.bits.tag, depth), 0.U(depth.W))
-  val popMask   = Mux(io.out.fire, UIntToOH(head, depth), 0.U(depth.W))
+  val popMask   = Mux(io.out.fire, UIntToOH(ptr.head, depth), 0.U(depth.W))
 
-  full  := Mux(io.clear, 0.U, (full | writeMask) & ~popMask)
-  data  := VecInit.tabulate(depth)(i => Mux(writeMask(i), io.write.bits.data, data(i)))
-  head  := Mux(io.clear, 0.U, Mux(io.out.fire, head + 1.U, head))
-  tail  := Mux(io.clear, 0.U, Mux(io.alloc.fire, tail + 1.U, tail))
-  count := Mux(io.clear, 0.U, count + io.alloc.fire.asUInt - io.out.fire.asUInt)
+  val advanced = Wire(new BypassPointers(tagWidth))
+  advanced.head  := Mux(io.out.fire, ptr.head + 1.U, ptr.head)
+  advanced.tail  := Mux(io.alloc.fire, ptr.tail + 1.U, ptr.tail)
+  advanced.count := ptr.count + io.alloc.fire.asUInt - io.out.fire.asUInt
 
-  io.alloc.valid := !io.clear && (count =/= depth.U)
-  io.alloc.bits  := tail
-  io.out.valid   := !io.clear && full(head)
-  io.out.bits    := data(head)
-  io.empty       := count === 0.U
+  full := Mux(io.clear, 0.U, (full | writeMask) & ~popMask)
+  data := VecInit.tabulate(depth)(i => Mux(writeMask(i), io.write.bits.data, data(i)))
+  ptr  := Mux(io.clear, 0.U.asTypeOf(new BypassPointers(tagWidth)), advanced)
+
+  io.alloc.valid := !io.clear && (ptr.count =/= depth.U)
+  io.alloc.bits  := ptr.tail
+  io.out.valid   := !io.clear && full(ptr.head)
+  io.out.bits    := data(ptr.head)
+  io.empty       := ptr.count === 0.U
 
   assert(
     !io.write.valid || inUse(io.write.bits.tag),

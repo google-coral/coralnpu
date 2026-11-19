@@ -18,18 +18,21 @@
 #define CORALNPU_DMA_BASE 0x00032000u
 
 // Register offsets
-#define DMA_CTRL      0x00
-#define DMA_STATUS    0x04
-#define DMA_SRC_ADDR  0x08
-#define DMA_DST_ADDR  0x0c
-#define DMA_LEN_FLAGS 0x10
-#define DMA_XFER_CFG  0x14
+#define DMA_CTRL       0x00
+#define DMA_STATUS     0x04
+#define DMA_SRC_ADDR   0x20
+#define DMA_DST_ADDR   0x24
+#define DMA_SRC_STRIDE 0x28
+#define DMA_DST_STRIDE 0x2c
+#define DMA_ROW_BYTES  0x30
+#define DMA_ROWS       0x34
+#define DMA_CFG        0x3c
 
 #define CTRL_ENABLE      (1u << 0)
-#define CTRL_START       (1u << 1)
 #define CTRL_CLEAR_ERROR (1u << 3)
 #define STATUS_DONE      (1u << 1)
 #define STATUS_ERROR     (1u << 2)
+#define CFG_MODE_COPY    0u
 
 constexpr uint32_t kBufBytes    = 64;
 constexpr uint32_t kCanaryBytes = 16;
@@ -95,19 +98,22 @@ int main() {
     canary[i] = kCanaryValue;
   }
 
-  // 2. Error bits are sticky; clear them so START is not ignored.
+  // 2. Error bits are sticky; clear them so the submit is not dropped.
   if (dma_rd(DMA_STATUS) & STATUS_ERROR) {
     dma_wr(DMA_CTRL, CTRL_CLEAR_ERROR);
   }
+  dma_wr(DMA_CTRL, CTRL_ENABLE);
 
   // 3. Make the buffer writes visible before the DMA reads memory, then
-  //    program a memcopy and start it.
+  //    push a COPY descriptor; the CFG write submits it.
   fence();
   dma_wr(DMA_SRC_ADDR, (uint32_t)(uintptr_t)src);
   dma_wr(DMA_DST_ADDR, (uint32_t)(uintptr_t)dst);
-  dma_wr(DMA_LEN_FLAGS, kBufBytes);  // xfer_width = 0, bits [31:27] = 0.
-  dma_wr(DMA_XFER_CFG, 1);           // n_areas = 1: memcopy.
-  dma_wr(DMA_CTRL, CTRL_ENABLE | CTRL_START);
+  dma_wr(DMA_SRC_STRIDE, 0);
+  dma_wr(DMA_DST_STRIDE, 0);
+  dma_wr(DMA_ROW_BYTES, kBufBytes);
+  dma_wr(DMA_ROWS, 1);
+  dma_wr(DMA_CFG, CFG_MODE_COPY);
 
   // 4. Poll until done or error.
   uint32_t status    = 0;

@@ -25,9 +25,10 @@ object DmaGeometry {
   def eMax(p: TLULParameters)   = gMax(p) // elemSize == N gives G == 1: pass-through (memcopy)
   def eWidth(p: TLULParameters) = log2Ceil(eMax(p) + 1)
   def sWidth(p: TLULParameters) = log2Ceil(p.w + 1)
-  def lenBits                   = (new DmaLenFlags).xfer_len.getWidth
+  def lenBits                   = 24      // ROW_BYTES[23:0]
+  def rowsBits                  = 16      // ROWS[15:0]
   def pWidth(p: TLULParameters) = lenBits - gMax(p) + 1
-  // Holds totalBeats = ceil(len / N) for the largest len.
+  // Holds beatsPerRow = ceil(ROW_BYTES / N) for the largest ROW_BYTES.
   def beatWidth(p: TLULParameters) = log2Ceil(((BigInt(1) << lenBits) + p.w - 1) / p.w + 1)
   val bypassDepth                  = 16
   def bypassTagWidth               = log2Ceil(bypassDepth)
@@ -62,8 +63,10 @@ class FillDescriptor(val p: TLULParameters) extends Bundle {
   val passes        = UInt(DmaGeometry.pWidth(p).W)
   val logElemSize   = UInt(DmaGeometry.eWidth(p).W)
   // Memcopy streams through the bypass buffer; pass fields are then unused.
-  val bypass     = Bool()
-  val totalBeats = UInt(DmaGeometry.beatWidth(p).W)
+  val bypass      = Bool()
+  val rows        = UInt(DmaGeometry.rowsBits.W)
+  val beatsPerRow = UInt(DmaGeometry.beatWidth(p).W)
+  val srcStride   = UInt(p.a.W)
 }
 
 class DrainDescriptor(val p: TLULParameters) extends Bundle {
@@ -73,11 +76,14 @@ class DrainDescriptor(val p: TLULParameters) extends Bundle {
   val passes        = UInt(DmaGeometry.pWidth(p).W)
   val rowPitch      = UInt(p.a.W)
   val passAdvance   = UInt(p.a.W)
-  // Byte enables for the final beat; all-ones when areaSize is a whole multiple of p.w.
-  val lastMask   = UInt(p.w.W)
-  val maskAll    = Bool()
-  val bypass     = Bool()
-  val totalBeats = UInt(DmaGeometry.beatWidth(p).W)
+  // Byte enables for the last beat of each row in COPY, and of the final pass in strided;
+  // all-ones when ROW_BYTES is a whole multiple of p.w.
+  val lastMask    = UInt(p.w.W)
+  val maskAll     = Bool()
+  val bypass      = Bool()
+  val rows        = UInt(DmaGeometry.rowsBits.W)
+  val beatsPerRow = UInt(DmaGeometry.beatWidth(p).W)
+  val dstStride   = UInt(p.a.W)
 }
 
 class DrainStatus(val p: TLULParameters) extends Bundle {
@@ -85,10 +91,12 @@ class DrainStatus(val p: TLULParameters) extends Bundle {
   val received      = UInt(DmaGeometry.sWidth(p).W)
   val errSticky     = Bool()
   val passRemaining = UInt(DmaGeometry.pWidth(p).W)
-  val passBase      = UInt(p.a.W)
+  val passBase      = UInt(p.a.W) // row base in COPY
   val addr          = UInt(p.a.W)
-  // Bypass only: Puts issued this job, and Puts not yet acked.
-  val beats       = UInt(DmaGeometry.beatWidth(p).W)
+  // Bypass only: row and beat being issued, Put tag, and Puts not yet acked.
+  val row         = UInt(DmaGeometry.rowsBits.W)
+  val beat        = UInt(DmaGeometry.beatWidth(p).W)
+  val putTag      = UInt(DmaGeometry.bypassTagWidth.W)
   val outstanding = UInt(DmaGeometry.outstandingWidth.W)
 }
 
@@ -98,27 +106,35 @@ class FillStatus(val p: TLULParameters) extends Bundle {
   val received      = UInt(DmaGeometry.sWidth(p).W)
   val errSticky     = Bool()
   val passRemaining = UInt(DmaGeometry.pWidth(p).W)
-  val srcBase       = UInt(p.a.W)
-  // Bypass only: Gets issued this job, and Gets not yet answered.
-  val beats       = UInt(DmaGeometry.beatWidth(p).W)
+  val srcBase       = UInt(p.a.W) // row base in COPY
+  // Bypass only: row and beat being issued, and Gets not yet answered.
+  val row         = UInt(DmaGeometry.rowsBits.W)
+  val beat        = UInt(DmaGeometry.beatWidth(p).W)
   val outstanding = UInt(DmaGeometry.outstandingWidth.W)
 }
 
-// The LEN_FLAGS CSR word, mirroring len_flags in coralnpu_dma_descriptor_t.
-// First field is the MSB, so xfer_len lands at [23:0]. Widths here are the only
-// definition; downstream code uses getWidth rather than repeating them.
-// xfer_width = log2(element size in bytes), used as logElemSize; it is no longer
-// required to equal gMax.
-class DmaLenFlags extends Bundle {
-  val reserved   = UInt(2.W)
-  val poll_en    = Bool()
-  val dst_fixed  = Bool()
-  val src_fixed  = Bool()
-  val xfer_width = UInt(3.W)
-  val xfer_len   = UInt(24.W)
+object DmaMode {
+  val Copy         = 0
+  val DeInterleave = 1
+  val Transpose    = 2 // reserved
 }
 
-class XferCfg extends Bundle {
-  val reserved = UInt(24.W)
-  val n_areas  = UInt(8.W)
+// W7 (CFG / SUBMIT). First field is the MSB, so mode lands at [1:0].
+class DmaCfgWord extends Bundle {
+  val reserved  = UInt(22.W)
+  val nChannels = UInt(5.W)
+  val xferWidth = UInt(3.W)
+  val mode      = UInt(2.W)
+}
+
+// The descriptor window W0..W7: staged by software, latched at submit.
+class DmaDescriptorRegs(val p: TLULParameters) extends Bundle {
+  val srcAddr     = UInt(p.a.W)
+  val dstAddr     = UInt(p.a.W)
+  val srcStride   = UInt(p.a.W)
+  val dstStride   = UInt(p.a.W)
+  val rowBytes    = UInt(DmaGeometry.lenBits.W)
+  val rows        = UInt(DmaGeometry.rowsBits.W)
+  val planeStride = UInt(p.a.W)
+  val cfg         = new DmaCfgWord
 }

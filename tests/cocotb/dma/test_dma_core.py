@@ -11,12 +11,12 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Cocotb testbench for DmaCore (memcopy).
+"""Cocotb testbench for DmaCore.
 
 Structure mirrors the flow the DMA will be driven with from C:
 
-    1. write SRC_ADDR, DST_ADDR, LEN_FLAGS over the TL-UL device port
-    2. write CTRL.start
+    1. set CTRL.enable over the TL-UL device port
+    2. push a descriptor into W0..W7; the write of W7 submits it
     3. a memory agent on the host port serves Gets and absorbs Puts
     4. poll STATUS until done
     5. compare the agent's memory against the expected result
@@ -32,22 +32,27 @@ from cocotb.triggers import ClockCycles, FallingEdge, RisingEdge
 # DLENB in bytes. p.w = dataBits / 8.
 N = 16
 GMAX = N.bit_length() - 1  # 4
-BUF_BYTES = N * N  # 256; one memcopy pass = N beats of N bytes
+BUF_BYTES = N * N  # 256; one strided pass = N beats of N bytes
 
 CLK_PERIOD_NS = 10
 
 CTRL = 0x00
 STATUS = 0x04
-SRC_ADDR = 0x08
-DST_ADDR = 0x0C
-LEN_FLAGS = 0x10
-XFER_CFG = 0x14
-AREA_SIZE = 0x18
-PASS_REM = 0x1C
+DONE_COUNT = 0x08
+PASS_REM = 0x0C
+SRC_ADDR_HI = 0x10
+DST_ADDR_HI = 0x14
+RSVD_18 = 0x18
+RSVD_1C = 0x1C
+DESC_BASE = 0x20  # W0..W7: SRC_ADDR, DST_ADDR, SRC_STRIDE, DST_STRIDE,
+#                 ROW_BYTES, ROWS, PLANE_STRIDE, CFG
+CFG = DESC_BASE + 7 * 4
 
 CTRL_ENABLE = 1 << 0
-CTRL_START = 1 << 1
 CTRL_CLEAR_ERR = 1 << 3
+
+MODE_COPY = 0
+MODE_DEINT = 1
 
 STATUS_BUSY = 1 << 0
 STATUS_DONE = 1 << 1
@@ -71,17 +76,32 @@ SRC_BASE = 0x8000_0000
 DST_BASE = 0x2000_0000
 
 
-def make_len_flags(length, width_log2=GMAX, src_fixed=0, dst_fixed=0):
-    """Pack LEN_FLAGS. Mirrors coralnpu_dma_make_len_flags() in the C header."""
-    return ((length & 0x00FFFFFF)
-            | ((width_log2 & 0x7) << 24)
-            | ((1 if src_fixed else 0) << 27)
-            | ((1 if dst_fixed else 0) << 28))
+def make_cfg(mode, xfer_width=0, n_channels=0):
+    """Pack W7 (CFG / SUBMIT): MODE [1:0], XFER_WIDTH [4:2], N_CHANNELS [9:5]."""
+    return (mode
+            & 0x3) | ((xfer_width & 0x7) << 2) | ((n_channels & 0x1F) << 5)
 
 
-def make_xfer_cfg(n_areas):
-    """Pack XFER_CFG. n_areas lands at [7:0]."""
-    return n_areas & 0xFF
+def round_up(n, m=N):
+    return (n + m - 1) // m * m
+
+
+def copy_descriptor(src, dst, row_bytes, rows=1, src_stride=0, dst_stride=0):
+    """W0..W7 for a COPY of rows x row_bytes."""
+    return [
+        src, dst, src_stride, dst_stride, row_bytes, rows, 0,
+        make_cfg(MODE_COPY)
+    ]
+
+
+def deint_descriptor(src, dst, area_size, n_channels, elem_size):
+    """W0..W7 for a 1-D de-interleave into n_channels planes of area_size bytes."""
+    return [
+        src, dst, 0, 0, area_size, 1,
+        round_up(area_size),
+        make_cfg(MODE_DEINT,
+                 elem_size.bit_length() - 1, n_channels)
+    ]
 
 
 def golden_planes(src_bytes, n_areas, elem_size):
@@ -94,72 +114,105 @@ def golden_planes(src_bytes, n_areas, elem_size):
     return [planes[j].tobytes() for j in range(n_areas)]
 
 
-async def csr_write(dut, addr, value):
-    """32-bit register write. One PutPartialData beat with a 4-byte mask.
+async def tl_device_access(dut, opcode, addr, size, mask, data=0):
+    """One A beat on the device port and its D response.
 
-    All five registers live in one aligned N-byte beat, so the byte offset
-    inside the beat selects which lane carries the data. DmaCsr extracts that
-    lane statically per register, the same way CoreTlulCSR does.
+    Returns (d_data, d_error, stall_cycles), where stall_cycles counts the
+    cycles the beat was offered with a_ready low.
     """
-    byte_off = addr % N
     await RisingEdge(dut.clock)
     dut.io_tl_device_a_valid.value = 1
-    dut.io_tl_device_a_bits_opcode.value = OP_A_PUT_PARTIAL
+    dut.io_tl_device_a_bits_opcode.value = opcode
     dut.io_tl_device_a_bits_param.value = 0
-    dut.io_tl_device_a_bits_size.value = 2  # 4 bytes
+    dut.io_tl_device_a_bits_size.value = size
     dut.io_tl_device_a_bits_source.value = 0
     dut.io_tl_device_a_bits_address.value = addr
-    dut.io_tl_device_a_bits_mask.value = 0xF << byte_off
-    dut.io_tl_device_a_bits_data.value = (value & 0xFFFFFFFF) << (8 * byte_off)
+    dut.io_tl_device_a_bits_mask.value = mask
+    dut.io_tl_device_a_bits_data.value = data
 
+    stall_cycles = 0
     while True:
         await FallingEdge(dut.clock)
         if dut.io_tl_device_a_ready.value == 1:
             break
+        stall_cycles += 1
     await RisingEdge(dut.clock)
     dut.io_tl_device_a_valid.value = 0
 
-    await _await_csr_response(dut)
+    d_data, d_error = await _await_csr_response(dut)
+    return d_data, d_error, stall_cycles
+
+
+async def csr_write(dut, addr, value):
+    """32-bit register write. One PutPartialData beat with a 4-byte mask.
+
+    The byte offset inside the aligned N-byte beat selects the lane that
+    carries the data, the same way CoreTlulCSR does.
+    """
+    byte_off = addr % N
+    _, err, _ = await tl_device_access(
+        dut, OP_A_PUT_PARTIAL, addr, 2, 0xF << byte_off,
+        (value & 0xFFFFFFFF) << (8 * byte_off)
+    )
+    assert err == 0, f"CSR write to 0x{addr:02x} returned error"
 
 
 async def csr_read(dut, addr):
     """32-bit register read. One Get beat."""
     byte_off = addr % N
-    await RisingEdge(dut.clock)
-    dut.io_tl_device_a_valid.value = 1
-    dut.io_tl_device_a_bits_opcode.value = OP_A_GET
-    dut.io_tl_device_a_bits_param.value = 0
-    dut.io_tl_device_a_bits_size.value = 2
-    dut.io_tl_device_a_bits_source.value = 0
-    dut.io_tl_device_a_bits_address.value = addr
-    dut.io_tl_device_a_bits_mask.value = 0xF << byte_off
-    dut.io_tl_device_a_bits_data.value = 0
-
-    while True:
-        await FallingEdge(dut.clock)
-        if dut.io_tl_device_a_ready.value == 1:
-            break
-    await RisingEdge(dut.clock)
-    dut.io_tl_device_a_valid.value = 0
-
-    data = await _await_csr_response(dut)
+    data, err, _ = await tl_device_access(
+        dut, OP_A_GET, addr, 2, 0xF << byte_off
+    )
+    assert err == 0, f"CSR read of 0x{addr:02x} returned error (unmapped address?)"
     if CSR_READ_DATA_IN_LANE:
         return (data >> (8 * byte_off)) & 0xFFFFFFFF
     return data & 0xFFFFFFFF
 
 
+async def csr_read_error(dut, addr):
+    """Read addr and return only the D-channel error bit."""
+    _, err, _ = await tl_device_access(
+        dut, OP_A_GET, addr, 2, 0xF << (addr % N)
+    )
+    return err
+
+
+async def push_scalar(dut, words):
+    """Push W0..W7 as eight 32-bit Puts; the last one, W7, submits."""
+    for i, word in enumerate(words):
+        await csr_write(dut, DESC_BASE + 4 * i, word)
+
+
+async def push_vector(dut, words):
+    """Push W0..W7 as two full 128-bit Puts, like a vector segmented store.
+
+    Beat A carries W0..W3 at 0x20, beat B carries W4..W7 at 0x30 and submits.
+    Returns the stall cycles of (beat A, beat B).
+    """
+    stalls = []
+    for beat in range(2):
+        data = 0
+        for i, word in enumerate(words[4 * beat:4 * beat + 4]):
+            data |= (word & 0xFFFFFFFF) << (32 * i)
+        _, err, stall = await tl_device_access(
+            dut, OP_A_PUT_FULL, DESC_BASE + N * beat, GMAX, (1 << N) - 1, data
+        )
+        assert err == 0, f"descriptor beat {beat} returned error"
+        stalls.append(stall)
+    return tuple(stalls)
+
+
 async def _await_csr_response(dut):
-    """Wait for the D beat, check error, return the raw data word."""
+    """Wait for the D beat and return (data, error)."""
     dut.io_tl_device_d_ready.value = 1
     while True:
         await FallingEdge(dut.clock)
         if dut.io_tl_device_d_valid.value == 1:
             data = int(dut.io_tl_device_d_bits_data.value)
             err = int(dut.io_tl_device_d_bits_error.value)
-            assert err == 0, "CSR access returned error (unmapped address?)"
             await RisingEdge(dut.clock)
             dut.io_tl_device_d_ready.value = 0
-            return data
+            return data, err
 
 
 class TlulMemoryAgent:
@@ -388,25 +441,30 @@ def timeout_for(length, agent, n_areas=1):
     return beats * (agent.max_latency + 16) + 1000
 
 
-async def dma_transfer(
-    dut, agent, src, dst, length, n_areas=1, elem_size=None
-):
-    """Drive one full transfer the way the C library will.
+async def submit(dut, words, push=push_vector):
+    """Enable and clear errors, then push one descriptor."""
+    await csr_write(dut, CTRL, CTRL_ENABLE | CTRL_CLEAR_ERR)
+    return await push(dut, words)
 
-    n_areas=1 is a plain memcopy. Returns the STATUS word at completion.
+
+async def dma_transfer(
+    dut, agent, src, dst, length, n_areas=1, elem_size=None, push=push_vector
+):
+    """Drive one full 1-D transfer the way the C library will.
+
+    n_areas=1 is a COPY of length bytes; otherwise a de-interleave into n_areas
+    planes. Returns the STATUS word at completion.
     """
     if elem_size is None:
         elem_size = N if n_areas == 1 else 1
-    width_log2 = elem_size.bit_length() - 1
 
-    await csr_write(dut, SRC_ADDR, src)
-    await csr_write(dut, DST_ADDR, dst)
-    await csr_write(dut, LEN_FLAGS, make_len_flags(length, width_log2))
-    await csr_write(dut, XFER_CFG, make_xfer_cfg(n_areas))
-    # Hardware no longer divides; strided jobs supply area_size. Memcopy ignores it.
-    if n_areas > 1:
-        await csr_write(dut, AREA_SIZE, length // n_areas)
-    await csr_write(dut, CTRL, CTRL_ENABLE | CTRL_CLEAR_ERR | CTRL_START)
+    if n_areas == 1:
+        words = copy_descriptor(src, dst, length)
+    else:
+        words = deint_descriptor(
+            src, dst, length // n_areas, n_areas, elem_size
+        )
+    await submit(dut, words, push)
     return await wait_done(dut, timeout_for(length, agent, n_areas))
 
 
@@ -566,23 +624,28 @@ async def test_dma_align_error(dut):
 
 @cocotb.test()
 async def test_dma_cfg_error(dut):
-    """Unsupported LEN_FLAGS configurations set cfg_error."""
+    """Unsupported descriptor configurations set cfg_error."""
     agent = await setup(dut)
 
     cases = [
-        ("len == 0", make_len_flags(0)),
-        ("width_log2 > gMax", make_len_flags(N, width_log2=GMAX + 1)),
-        ("src_fixed", make_len_flags(N, src_fixed=1)),
-        ("dst_fixed", make_len_flags(N, dst_fixed=1)),
+        ("ROW_BYTES == 0", copy_descriptor(SRC_BASE, DST_BASE, 0)),
+        (
+            "XFER_WIDTH > gMax", [
+                SRC_BASE, DST_BASE, 0, 0, 48, 1, 48,
+                make_cfg(MODE_DEINT, GMAX + 1, 3)
+            ]
+        ),
+        (
+            "N_CHANNELS > N", [
+                SRC_BASE, DST_BASE, 0, 0, 48, 1, 48,
+                make_cfg(MODE_DEINT, 0, N + 1)
+            ]
+        ),
     ]
 
-    for name, flags in cases:
+    for name, words in cases:
         gets_before, puts_before = agent.gets, agent.puts
-        await csr_write(dut, SRC_ADDR, SRC_BASE)
-        await csr_write(dut, DST_ADDR, DST_BASE)
-        await csr_write(dut, LEN_FLAGS, flags)
-        await csr_write(dut, XFER_CFG, make_xfer_cfg(1))
-        await csr_write(dut, CTRL, CTRL_ENABLE | CTRL_CLEAR_ERR | CTRL_START)
+        await submit(dut, words)
         status = await wait_done(dut, 500)
 
         assert status & STATUS_ERROR, f"{name}: expected error"
@@ -595,16 +658,11 @@ async def test_dma_cfg_error(dut):
 
 @cocotb.test()
 async def test_dma_cfg_error_area_size_zero(dut):
-    """A strided start with area_size == 0 sets cfg_error and issues no traffic."""
+    """A de-interleave with ROW_BYTES == 0 sets cfg_error and issues no traffic."""
     agent = await setup(dut)
     gets_before, puts_before = agent.gets, agent.puts
 
-    await csr_write(dut, SRC_ADDR, SRC_BASE)
-    await csr_write(dut, DST_ADDR, DST_BASE)
-    await csr_write(dut, LEN_FLAGS, make_len_flags(48, 0))
-    await csr_write(dut, XFER_CFG, make_xfer_cfg(3))
-    await csr_write(dut, AREA_SIZE, 0)
-    await csr_write(dut, CTRL, CTRL_ENABLE | CTRL_CLEAR_ERR | CTRL_START)
+    await submit(dut, deint_descriptor(SRC_BASE, DST_BASE, 0, 3, 1))
     status = await wait_done(dut, 500)
 
     assert status & STATUS_ERROR, f"expected error, got 0x{status:02x}"
@@ -684,25 +742,23 @@ async def test_dma_strided_tail(dut):
 
 @cocotb.test()
 async def test_dma_error_gate(dut):
-    """A start is refused until software clears the error."""
+    """A submit is dropped while an error is sticky; after CLEAR_ERROR it works."""
     agent = await setup(dut)
 
     # Misaligned src -> align_error, and no bus traffic.
     status = await dma_transfer(dut, agent, SRC_BASE + 1, DST_BASE, N)
     assert status & STATUS_ALIGN_ERR, f"expected align_err, got 0x{status:02x}"
 
-    # Fix the address but do NOT clear: the start must be refused.
+    # Fix the address but do NOT clear: the submit must be dropped.
     gets_before, puts_before = agent.gets, agent.puts
-    await csr_write(dut, SRC_ADDR, SRC_BASE)
-    await csr_write(dut, DST_ADDR, DST_BASE)
-    await csr_write(dut, LEN_FLAGS, make_len_flags(N, GMAX))
-    await csr_write(dut, XFER_CFG, make_xfer_cfg(1))
-    await csr_write(
-        dut, CTRL, CTRL_ENABLE | CTRL_START
-    )  # deliberately no clear
+    await push_vector(dut, copy_descriptor(SRC_BASE, DST_BASE, N))
     await ClockCycles(dut.clock, 50)
     assert agent.gets == gets_before and agent.puts == puts_before, (
         "transfer started while an error was still set"
+    )
+    status = await csr_read(dut, STATUS)
+    assert status & STATUS_ALIGN_ERR and not (status & STATUS_BUSY), (
+        f"dropped submit changed STATUS: 0x{status:02x}"
     )
 
     # Clear (run_and_check goes through dma_transfer, which clears) -> it works.
@@ -764,11 +820,7 @@ async def test_dma_bypass_bus_error(dut):
     agent.preload_random(SRC_BASE, length)
     agent.error_addrs.add(SRC_BASE + 20 * N)
 
-    await csr_write(dut, SRC_ADDR, SRC_BASE)
-    await csr_write(dut, DST_ADDR, DST_BASE)
-    await csr_write(dut, LEN_FLAGS, make_len_flags(length, GMAX))
-    await csr_write(dut, XFER_CFG, make_xfer_cfg(1))
-    await csr_write(dut, CTRL, CTRL_ENABLE | CTRL_CLEAR_ERR | CTRL_START)
+    await submit(dut, copy_descriptor(SRC_BASE, DST_BASE, length))
     status = await wait_done(dut, timeout_for(length, agent))
 
     assert status & STATUS_ERROR, f"expected error, got 0x{status:02x}"
@@ -811,3 +863,326 @@ async def test_dma_mode_switch(dut):
         dut, agent, length=777, src=SRC_BASE + 0x8000, dst=DST_BASE + 0x20000
     )
     dut._log.info("mode switch PASSED")
+
+
+def preload_rows(agent, src, rows, row_bytes, src_stride):
+    """Random source covering every row, including each row's last-beat over-read."""
+    return agent.preload_random(
+        src, (rows - 1) * src_stride + round_up(row_bytes)
+    )
+
+
+async def copy_2d(dut, agent, words, push=push_vector):
+    """Submit a COPY descriptor and wait for it; returns the STATUS word."""
+    rows, row_bytes = words[5], words[4]
+    await submit(dut, words, push)
+    beats = rows * (round_up(row_bytes) // N)
+    return await wait_done(dut, beats * (agent.max_latency + 16) + 1000)
+
+
+def check_rows(dut, agent, src_bytes, words):
+    """dst row r == src row r, and the bytes after each dst row are untouched."""
+    _, dst, src_stride, dst_stride, row_bytes, rows, _, _ = words
+    for r in range(rows):
+        expected = src_bytes[r * src_stride:r * src_stride + row_bytes]
+        actual = agent.read(dst + r * dst_stride, row_bytes)
+        if not np.array_equal(actual, expected):
+            bad = int(np.flatnonzero(actual != expected)[0])
+            dut._log.error(
+                f"row {r} byte {bad}: expected {list(expected[bad:bad + 8])}"
+            )
+            dut._log.error(
+                f"row {r} byte {bad}: actual   {list(actual[bad:bad + 8])}"
+            )
+            assert False, f"row {r} mismatch, descriptor {words}"
+        last = r == rows - 1
+        gap = (round_up(row_bytes) if last else dst_stride) - row_bytes
+        if gap:
+            assert not agent.touched(dst + r * dst_stride + row_bytes, gap), (
+                f"row {r}: drain wrote into the {gap}-byte gap after the row"
+            )
+
+
+async def run_2d_copy(
+    dut, agent, src, dst, rows, row_bytes, src_stride, dst_stride
+):
+    src_bytes = preload_rows(agent, src, rows, row_bytes, src_stride)
+    words = copy_descriptor(src, dst, row_bytes, rows, src_stride, dst_stride)
+    status = await copy_2d(dut, agent, words)
+    assert status & STATUS_DONE, f"expected done, got 0x{status:02x}, {words}"
+    assert not (
+        status & STATUS_ERROR
+    ), f"unexpected error 0x{status:02x}, {words}"
+    check_rows(dut, agent, src_bytes, words)
+    agent.assert_quiescent()
+    assert dut.io_busy.value == 0, "busy still asserted after done"
+
+
+@cocotb.test()
+async def test_dma_2d_copy(dut):
+    """Strided-row COPY over a grid of strides, row counts and row sizes."""
+    agent = await setup(dut)
+    case = 0
+    for stride in (16, 48, 64, 304):
+        for rows in (1, 2, 16):
+            for row_bytes in (16, 40, 48, 100):
+                # Destination rows must not overlap; source rows may.
+                dst_stride = stride if stride >= round_up(
+                    row_bytes
+                ) else round_up(row_bytes)
+                case += 1
+                await run_2d_copy(
+                    dut, agent, SRC_BASE, DST_BASE + case * 0x10000, rows,
+                    row_bytes, stride, dst_stride
+                )
+                dut._log.info(
+                    f"2d copy rows={rows} row_bytes={row_bytes} "
+                    f"src_stride={stride} dst_stride={dst_stride} PASSED"
+                )
+
+
+@cocotb.test()
+async def test_dma_2d_copy_randomized(dut):
+    """Random 2-D COPY descriptors with reordering, latency and backpressure."""
+    agent = await setup(
+        dut, min_latency=4, max_latency=40, reorder=True, p_a_ready=0.7
+    )
+    for i in range(30):
+        rows = random.randint(1, 16)
+        row_bytes = random.randint(1, 200)
+        src_stride = N * random.randint(0, 24)
+        dst_stride = round_up(row_bytes) + N * random.randint(0, 8)
+        src = SRC_BASE + random.randint(0, 64) * N
+        dst = DST_BASE + (i + 1) * 0x20000
+        dut._log.info(
+            f"[{i + 1:02d}/30] rows={rows} row_bytes={row_bytes} "
+            f"src_stride={src_stride} dst_stride={dst_stride}"
+        )
+        await run_2d_copy(
+            dut, agent, src, dst, rows, row_bytes, src_stride, dst_stride
+        )
+    dut._log.info("2d copy randomized PASSED")
+
+
+@cocotb.test()
+async def test_dma_push_scalar_vs_vector(dut):
+    """The same descriptor pushed word by word or as two beats gives the same copy."""
+    agent = await setup(dut)
+    rows, row_bytes, src_stride, dst_stride = 5, 40, 64, 48
+    src_bytes = preload_rows(agent, SRC_BASE, rows, row_bytes, src_stride)
+
+    results = []
+    for k, push in enumerate((push_scalar, push_vector)):
+        dst = DST_BASE + k * 0x10000
+        words = copy_descriptor(
+            SRC_BASE, dst, row_bytes, rows, src_stride, dst_stride
+        )
+        status = await copy_2d(dut, agent, words, push)
+        assert status & STATUS_DONE and not (status & STATUS_ERROR), (
+            f"{push.__name__}: status 0x{status:02x}"
+        )
+        check_rows(dut, agent, src_bytes, words)
+        results.append([
+            agent.read(dst + r * dst_stride, row_bytes) for r in range(rows)
+        ])
+
+    assert all(np.array_equal(a, b) for a, b in zip(*results)
+               ), ("push_scalar and push_vector produced different results")
+    dut._log.info("push scalar vs vector PASSED")
+
+
+@cocotb.test()
+async def test_dma_submit_backpressure(dut):
+    """A submit while busy stalls beat B until the job ends; beat A is never stalled."""
+    agent = await setup(dut, min_latency=20, max_latency=20)
+    len1, len2 = 4096, 512
+    src1, src2 = SRC_BASE, SRC_BASE + 0x10000
+    dst1, dst2 = DST_BASE, DST_BASE + 0x10000
+    data1 = agent.preload_random(src1, len1)
+    data2 = agent.preload_random(src2, len2)
+    done_before = await csr_read(dut, DONE_COUNT)
+    await csr_write(dut, CTRL, CTRL_ENABLE | CTRL_CLEAR_ERR)
+
+    busy_fall = []
+
+    async def first_busy_fall():
+        while int(dut.io_busy.value) == 0:
+            await RisingEdge(dut.clock)
+        while int(dut.io_busy.value) == 1:
+            await RisingEdge(dut.clock)
+        busy_fall.append(agent.cycle)
+
+    watcher = cocotb.start_soon(first_busy_fall())
+    stalls1 = await push_vector(dut, copy_descriptor(src1, dst1, len1))
+    assert stalls1 == (0, 0), f"first submit stalled while idle: {stalls1}"
+
+    stall_a, stall_b = await push_vector(
+        dut, copy_descriptor(src2, dst2, len2)
+    )
+    accepted_b = agent.cycle
+    await watcher
+    assert stall_a == 0, f"beat A (W0..W3) stalled {stall_a} cycles"
+    assert stall_b > 0, "beat B (W4..W7) was accepted while job 1 was running"
+    assert accepted_b > busy_fall[0], (
+        f"beat B accepted at cycle {accepted_b}, before job 1 ended at {busy_fall[0]}"
+    )
+
+    status = await wait_done(dut, timeout_for(len2, agent))
+    assert status & STATUS_DONE and not (
+        status & STATUS_ERROR
+    ), f"status 0x{status:02x}"
+    assert np.array_equal(agent.read(dst1, len1), data1), "job 1 data mismatch"
+    assert np.array_equal(agent.read(dst2, len2), data2), "job 2 data mismatch"
+    agent.assert_quiescent()
+
+    done_after = await csr_read(dut, DONE_COUNT)
+    assert (done_after - done_before) & 0xFF == 2, (
+        f"DONE_COUNT went from {done_before} to {done_after}, expected +2"
+    )
+    dut._log.info(
+        f"submit backpressure PASSED (beat B stalled {stall_b} cycles)"
+    )
+
+
+@cocotb.test()
+async def test_dma_submit_disabled(dut):
+    """With ENABLE=0 a submit is dropped with cfg_err, without stalling or traffic."""
+    agent = await setup(dut)
+    await csr_write(dut, CTRL, CTRL_CLEAR_ERR)  # ENABLE stays 0
+    gets_before, puts_before = agent.gets, agent.puts
+
+    stalls = await push_vector(dut, copy_descriptor(SRC_BASE, DST_BASE, 64))
+    assert stalls == (0, 0), f"disabled submit stalled: {stalls}"
+    await ClockCycles(dut.clock, 20)
+
+    status = await csr_read(dut, STATUS)
+    assert status & STATUS_CFG_ERR and status & STATUS_ERROR, (
+        f"expected cfg_err, got 0x{status:02x}"
+    )
+    assert not (
+        status & (STATUS_BUSY | STATUS_DONE)
+    ), f"job ran: 0x{status:02x}"
+    assert agent.gets == gets_before and agent.puts == puts_before, (
+        "disabled submit issued bus traffic"
+    )
+
+    await run_and_check(dut, agent, length=64)
+    dut._log.info("submit disabled PASSED")
+
+
+@cocotb.test()
+async def test_dma_submit_rejects(dut):
+    """Invalid descriptors are rejected with no traffic; ROWS == 1 ignores strides."""
+    agent = await setup(dut)
+
+    deint = lambda rows, n_ch: [
+        SRC_BASE, DST_BASE, 0, 0, 48, rows, 48,
+        make_cfg(MODE_DEINT, 0, n_ch)
+    ]
+    cases = [
+        (
+            "MODE=2", [SRC_BASE, DST_BASE, 0, 0, 64, 1, 0,
+                       make_cfg(2)], STATUS_CFG_ERR
+        ),
+        (
+            "MODE=3", [SRC_BASE, DST_BASE, 0, 0, 64, 1, 0,
+                       make_cfg(3)], STATUS_CFG_ERR
+        ),
+        ("DE-INTERLEAVE ROWS=2", deint(2, 3), STATUS_CFG_ERR),
+        ("DE-INTERLEAVE N_CHANNELS=1", deint(1, 1), STATUS_CFG_ERR),
+        (
+            "ROWS=0", copy_descriptor(SRC_BASE, DST_BASE, 64,
+                                      rows=0), STATUS_CFG_ERR
+        ),
+        (
+            "ROW_BYTES=0", copy_descriptor(SRC_BASE, DST_BASE,
+                                           0), STATUS_CFG_ERR
+        ),
+        (
+            "unaligned SRC_STRIDE",
+            copy_descriptor(
+                SRC_BASE, DST_BASE, 64, rows=2, src_stride=72, dst_stride=64
+            ),
+            STATUS_ALIGN_ERR,
+        ),
+    ]
+    # submit() writes CTRL = ENABLE | CLEAR_ERROR first, so each case starts error-free.
+    for name, words, bit in cases:
+        gets_before, puts_before = agent.gets, agent.puts
+        await submit(dut, words)
+        status = await wait_done(dut, 500)
+        assert status & STATUS_ERROR and status & bit, f"{name}: got 0x{status:02x}"
+        assert agent.gets == gets_before and agent.puts == puts_before, (
+            f"{name}: rejected descriptor issued bus traffic"
+        )
+        dut._log.info(f"reject [{name}] PASSED")
+
+    # A Put that enables only part of a 32-bit lane is a bus error: no lane is written,
+    # nothing is submitted, nothing stalls, and no sticky DMA error is set.
+    await csr_write(dut, CTRL, CTRL_ENABLE | CTRL_CLEAR_ERR)
+    w_dst = DESC_BASE + 4
+    dst_before = await csr_read(dut, w_dst)
+    gets_before, puts_before = agent.gets, agent.puts
+    _, err, _ = await tl_device_access(
+        dut, OP_A_PUT_PARTIAL, w_dst, 0, 1 << (w_dst % N), 0xAB <<
+        (8 * (w_dst % N))
+    )
+    assert err == 1, "byte Put to DST_ADDR did not return d_error"
+    assert await csr_read(
+        dut, w_dst
+    ) == dst_before, "byte Put changed DST_ADDR"
+
+    words = copy_descriptor(SRC_BASE, DST_BASE + 0x20000, 64)
+    for i, word in enumerate(words[:7]):
+        await csr_write(dut, DESC_BASE + 4 * i, word)
+    _, err, stall = await tl_device_access(
+        dut, OP_A_PUT_PARTIAL, CFG, 2, 0x3 << (CFG % N), words[7] <<
+        (8 * (CFG % N))
+    )
+    assert err == 1, "partial-mask Put to W7 did not return d_error"
+    assert stall == 0, f"partial-mask Put to W7 stalled {stall} cycles"
+    await ClockCycles(dut.clock, 50)
+    status = await csr_read(dut, STATUS)
+    assert not (status & (STATUS_BUSY | STATUS_ERROR)), (
+        f"partial-mask Put submitted or set an error: 0x{status:02x}"
+    )
+    assert agent.gets == gets_before and agent.puts == puts_before, (
+        "partial-mask Put to W7 issued bus traffic"
+    )
+    dut._log.info("reject [partial-lane Put] PASSED")
+
+    # With one row the strides are ignored, so unaligned ones must not be rejected.
+    await run_2d_copy(dut, agent, SRC_BASE, DST_BASE + 0x10000, 1, 40, 7, 9)
+    dut._log.info("ROWS == 1 with unaligned strides PASSED")
+
+
+@cocotb.test()
+async def test_dma_csr_readback(dut):
+    """W0..W7 read back staged values; reserved words read 0; beyond 0x3F errors."""
+    agent = await setup(dut)
+    await csr_write(
+        dut, CTRL, CTRL_CLEAR_ERR
+    )  # ENABLE=0: the W7 write only stages
+
+    written = [
+        0x11223340, 0x55667780, 0x00000120, 0x00000450, 0xFFFFFFFF, 0xFFFFFFFF,
+        0x89ABCDE0, 0xFFFFFFFF
+    ]
+    expected = written[:4] + [0x00FFFFFF, 0x0000FFFF, written[6], 0x000003FF]
+    await push_scalar(dut, written)
+    for i, value in enumerate(expected):
+        got = await csr_read(dut, DESC_BASE + 4 * i)
+        assert got == value, f"W{i}: read 0x{got:08x}, expected 0x{value:08x}"
+
+    for addr in (SRC_ADDR_HI, DST_ADDR_HI, RSVD_18, RSVD_1C):
+        await csr_write(dut, addr, 0xFFFFFFFF)
+        got = await csr_read(dut, addr)
+        assert got == 0, f"reserved 0x{addr:02x} read 0x{got:08x}"
+
+    for addr in (0x40, 0x100):
+        assert await csr_read_error(
+            dut, addr
+        ) == 1, f"0x{addr:02x} did not error"
+
+    assert agent.gets == 0 and agent.puts == 0, "register accesses issued bus traffic"
+    dut._log.info("csr readback PASSED")

@@ -90,6 +90,13 @@ DMA_CORE_TESTCASES = [
     "test_dma_bypass_used",
     "test_dma_bypass_bus_error",
     "test_dma_mode_switch",
+    "test_dma_2d_copy",
+    "test_dma_2d_copy_randomized",
+    "test_dma_push_scalar_vs_vector",
+    "test_dma_submit_backpressure",
+    "test_dma_submit_disabled",
+    "test_dma_submit_rejects",
+    "test_dma_csr_readback",
 ]
 # END_TESTCASES_FOR_dma_core_cocotb_test
 
