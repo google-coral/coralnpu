@@ -83,16 +83,23 @@ struct VmeMsettnMsettypeResult {
   uint32_t msetmtypei_mtype_csr;
 
   // Issue 2a: msettn when mtwiden == 0 (SEW8, LMUL1 -> VLMAX = 16).
+  uint32_t mtwiden0_rs1_zero_rd;
+  uint32_t mtwiden0_rs1_zero_vl;
   uint32_t mtwiden0_rd_x0_rd;
   uint32_t mtwiden0_rd_x0_vl;
   uint32_t mtwiden0_x0_x0_vl_before;
   uint32_t mtwiden0_x0_x0_vl_after;
+  uint32_t mtwiden0_x0_rs1_vl;
+  uint32_t vsetivli_x0_x0_vl_after;
+  uint32_t vsetivli_rd_x0_rd;
+  uint32_t vsetivli_rd_x0_vl;
 
   // Issue 2b: msettn when mtwiden == 0 (SEW8, LMUL2 -> VLMAX = 32 > ETE = 16).
   uint32_t mtwiden0_lmul2_rs1_24_rd;
   uint32_t mtwiden0_lmul2_rs1_24_vl;
   uint32_t mtwiden0_lmul2_rd_x0_rd;
   uint32_t mtwiden0_lmul2_rd_x0_vl;
+  uint32_t mtwiden0_lmul2_x0_x0_vl_after;
 
   // Issue 2c: msettn when mtwiden != 0 (mtwiden = 1, SEW8 -> LMUL*EVE = 16, ETE = 16).
   uint32_t mtwiden1_rs1_24_rd;
@@ -141,7 +148,13 @@ static void run_msettn_msettype_checks(void) {
   vme_msettn_msettype_result.msetmtypei_mtype_csr = vme_read_mtype();
 
   // 2a. msettn when mtwiden == 0 (SEW8, LMUL1 -> VLMAX = 16).
+  // Zvt §12.1.1.4: msettn is not special-cased when rd and/or rs1 is x0.
   vme_msetmtype(0x0000, 0x00);
+  (void)vme_msettn(5);
+  vme_msettn_msettype_result.mtwiden0_rs1_zero_rd = vme_msettn(0);
+  vme_msettn_msettype_result.mtwiden0_rs1_zero_vl = vme_read_vl();
+
+  (void)vme_msettn(5);
   vme_msettn_msettype_result.mtwiden0_rd_x0_rd = vme_msettn_rd_x0();
   vme_msettn_msettype_result.mtwiden0_rd_x0_vl = vme_read_vl();
 
@@ -150,12 +163,27 @@ static void run_msettn_msettype_checks(void) {
   vme_msettn_x0_x0();
   vme_msettn_msettype_result.mtwiden0_x0_x0_vl_after = vme_read_vl();
 
+  vme_msettn_x0_rs1(11);
+  vme_msettn_msettype_result.mtwiden0_x0_rs1_vl = vme_read_vl();
+
+  // Also check msettn x0 operands immediately after vsetivli clears mtype (mtwiden == 0, vl == 5).
+  asm volatile("vsetivli zero, 5, e8, m1, tu, mu" ::: "vl", "vtype");
+  vme_msettn_x0_x0();
+  vme_msettn_msettype_result.vsetivli_x0_x0_vl_after = vme_read_vl();
+
+  asm volatile("vsetivli zero, 5, e8, m1, tu, mu" ::: "vl", "vtype");
+  vme_msettn_msettype_result.vsetivli_rd_x0_rd = vme_msettn_rd_x0();
+  vme_msettn_msettype_result.vsetivli_rd_x0_vl = vme_read_vl();
+
   // 2b. msettn when mtwiden == 0 (SEW8, LMUL2 -> VLMAX = 32 > ETE = 16).
   vme_msetmtype(0x0000, 0x01);
   vme_msettn_msettype_result.mtwiden0_lmul2_rs1_24_rd = vme_msettn(24);
   vme_msettn_msettype_result.mtwiden0_lmul2_rs1_24_vl = vme_read_vl();
   vme_msettn_msettype_result.mtwiden0_lmul2_rd_x0_rd  = vme_msettn_rd_x0();
   vme_msettn_msettype_result.mtwiden0_lmul2_rd_x0_vl  = vme_read_vl();
+  (void)vme_msettn(24);
+  vme_msettn_x0_x0();
+  vme_msettn_msettype_result.mtwiden0_lmul2_x0_x0_vl_after = vme_read_vl();
 
   // 2c. msettn when mtwiden != 0 (mtwiden = 1, SEW8 -> LMUL*EVE = 16, ETE = 16).
   vme_msetmtype(MtypeValue(16, 1, 1), 0x01);

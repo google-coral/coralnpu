@@ -1825,9 +1825,9 @@ async def vme_mstatus_ms_test(fixture):
 async def vme_msettn_msettype_test(fixture):
     """Verify msetmtype/msetmtypei XRF writeback suppression and msettn behavior:
     1. msetmtype / msetmtypei must not write back vl to XRF.
-    2. msettn behavior when mtwiden == 0 (vsetvl semantics including rs1 == x0
-       Table 46 AVL encoding and vill preservation) vs mtwiden != 0
-       (min(rs1, LMUL*EVE, ETE) with x[x0] == 0).
+    2. msettn behavior when mtwiden == 0 (clamps x[rs1] to VLMAX using x[x0] == 0
+       without vsetvl rs1 == x0 special-casing, and preserves vill) vs mtwiden != 0
+       (min(x[rs1], LMUL*EVE, ETE) with x[x0] == 0).
     """
     r = runfiles.Create()
     elf_path = r.Rlocation(
@@ -1850,7 +1850,7 @@ async def vme_msettn_msettype_test(fixture):
 
     await fixture.run_to_halt()
 
-    num_words = 31
+    num_words = 38
     raw = await fixture.read("vme_msettn_msettype_result", num_words * 4)
     vals = [int(x) for x in np.frombuffer(raw, dtype=np.uint32)]
 
@@ -1863,36 +1863,43 @@ async def vme_msettn_msettype_test(fixture):
         ("msetmtypei_vl_csr", vals[4], 0),
         ("msetmtypei_mtype_csr", vals[5], 3),
         # Issue 2a: msettn when mtwiden == 0 (SEW8, LMUL1 -> VLMAX = 16)
-        ("mtwiden0_rd_x0_rd", vals[6], 16),
-        ("mtwiden0_rd_x0_vl", vals[7], 16),
-        ("mtwiden0_x0_x0_vl_before", vals[8], 7),
-        ("mtwiden0_x0_x0_vl_after", vals[9], 7),
+        ("mtwiden0_rs1_zero_rd", vals[6], 0),
+        ("mtwiden0_rs1_zero_vl", vals[7], 0),
+        ("mtwiden0_rd_x0_rd", vals[8], 0),
+        ("mtwiden0_rd_x0_vl", vals[9], 0),
+        ("mtwiden0_x0_x0_vl_before", vals[10], 7),
+        ("mtwiden0_x0_x0_vl_after", vals[11], 0),
+        ("mtwiden0_x0_rs1_vl", vals[12], 11),
+        ("vsetivli_x0_x0_vl_after", vals[13], 0),
+        ("vsetivli_rd_x0_rd", vals[14], 0),
+        ("vsetivli_rd_x0_vl", vals[15], 0),
         # Issue 2b: msettn when mtwiden == 0 (SEW8, LMUL2 -> VLMAX = 32 > ETE = 16)
-        ("mtwiden0_lmul2_rs1_24_rd", vals[10], 24),
-        ("mtwiden0_lmul2_rs1_24_vl", vals[11], 24),
-        ("mtwiden0_lmul2_rd_x0_rd", vals[12], 32),
-        ("mtwiden0_lmul2_rd_x0_vl", vals[13], 32),
+        ("mtwiden0_lmul2_rs1_24_rd", vals[16], 24),
+        ("mtwiden0_lmul2_rs1_24_vl", vals[17], 24),
+        ("mtwiden0_lmul2_rd_x0_rd", vals[18], 0),
+        ("mtwiden0_lmul2_rd_x0_vl", vals[19], 0),
+        ("mtwiden0_lmul2_x0_x0_vl_after", vals[20], 0),
         # Issue 2c: msettn when mtwiden != 0 (mtwiden = 1, SEW8 -> LMUL*EVE = 16, ETE = 16)
-        ("mtwiden1_rs1_24_rd", vals[14], 16),
-        ("mtwiden1_rs1_24_vl", vals[15], 16),
-        ("mtwiden1_rd_x0_rd", vals[16], 0),
-        ("mtwiden1_rd_x0_vl", vals[17], 0),
-        ("mtwiden1_x0_x0_vl_after", vals[18], 0),
+        ("mtwiden1_rs1_24_rd", vals[21], 16),
+        ("mtwiden1_rs1_24_vl", vals[22], 16),
+        ("mtwiden1_rd_x0_rd", vals[23], 0),
+        ("mtwiden1_rd_x0_vl", vals[24], 0),
+        ("mtwiden1_x0_x0_vl_after", vals[25], 0),
         # Issue 2d: msettn when mtwiden == 0 and vtype.vill == 1
-        ("mtwiden0_vill_rd", vals[19], 0),
-        ("mtwiden0_vill_vl", vals[20], 0),
-        ("mtwiden0_vill_vtype", vals[21], 0x80000000),
+        ("mtwiden0_vill_rd", vals[26], 0),
+        ("mtwiden0_vill_vl", vals[27], 0),
+        ("mtwiden0_vill_vtype", vals[28], 0x80000000),
         # Issue 2e: msetmtype with TEW > ELEN (mtwiden=2, SEW=32 -> TEW=64 > ELEN=32)
-        ("tew64_vill_mtype", vals[22], 0),
-        ("tew64_vill_vtype", vals[23], 0x80000000),
-        ("tew64_vill_rd", vals[24], 0),
-        ("tew64_vill_vl", vals[25], 0),
-        ("tew64_vill_rd_x0_rd", vals[26], 0),
-        ("tew64_vill_rd_x0_vl", vals[27], 0),
+        ("tew64_vill_mtype", vals[29], 0),
+        ("tew64_vill_vtype", vals[30], 0x80000000),
+        ("tew64_vill_rd", vals[31], 0),
+        ("tew64_vill_vl", vals[32], 0),
+        ("tew64_vill_rd_x0_rd", vals[33], 0),
+        ("tew64_vill_rd_x0_vl", vals[34], 0),
         # Issue 2f: msetmtype with mtwiden != 0 derives vlmul from (mtwiden, vsew)
-        ("derived_vlmul_mtype", vals[28], 0x2021),
-        ("derived_vlmul_vtype", vals[29], 0x000000D2),
-        ("derived_vlmul_tn", vals[30], 16),
+        ("derived_vlmul_mtype", vals[35], 0x2021),
+        ("derived_vlmul_vtype", vals[36], 0x000000D2),
+        ("derived_vlmul_tn", vals[37], 16),
     ]
 
     mismatches = []

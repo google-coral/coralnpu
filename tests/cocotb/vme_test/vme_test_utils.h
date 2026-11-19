@@ -50,19 +50,26 @@ static inline __attribute__((always_inline)) uint32_t vme_msettn(uint32_t avl) {
 }
 
 // msettn rd, x0  (rd = t0 != x0, rs1 = x0)
-//   When mtwiden == 0: vl <- VLMAX; rd <- vl (vsetvl AVL=~0 semantics)
-//   When mtwiden != 0: vl <- 0;     rd <- 0  (uses x[x0] = 0)
+//   Zvt §12.1.1.4: msettn is not special-cased when rd and/or rs1 is x0;
+//   uses x[x0] = 0 for both mtwiden == 0 and mtwiden != 0 (vl <- 0, rd <- 0).
 static inline __attribute__((always_inline)) uint32_t vme_msettn_rd_x0(void) {
-  register uint32_t t0_out asm("t0");
-  asm volatile(".insn r 0b1010111, 0b111, 0b1000100, t0, x0, x0" : "=r"(t0_out));
+  register uint32_t t0_out asm("t0") = 0xFFFFFFFFu;
+  asm volatile(".insn r 0b1010111, 0b111, 0b1000100, t0, x0, x0" : "+r"(t0_out));
   return t0_out;
 }
 
 // msettn x0, x0  (rd = x0, rs1 = x0)
-//   When mtwiden == 0: keep existing vl (vsetvl keep-vl semantics)
-//   When mtwiden != 0: vl <- 0          (uses x[x0] = 0)
+//   Zvt §12.1.1.4: msettn is not special-cased when rd and/or rs1 is x0;
+//   uses x[x0] = 0 for both mtwiden == 0 and mtwiden != 0 (vl <- 0).
 static inline __attribute__((always_inline)) void vme_msettn_x0_x0(void) {
   asm volatile(".insn r 0b1010111, 0b111, 0b1000100, x0, x0, x0" ::: "memory");
+}
+
+// msettn x0, rs1  (rd = x0, rs1 = a0 != x0)
+//   Updates vl without XRF writeback.
+static inline __attribute__((always_inline)) void vme_msettn_x0_rs1(uint32_t avl) {
+  register uint32_t a0_arg asm("a0") = avl;
+  asm volatile(".insn r 0b1010111, 0b111, 0b1000100, x0, a0, x0" : : "r"(a0_arg) : "memory");
 }
 
 // msetmtype probe helper to verify msetmtype sets vl=0 and mtype without corrupting XRF.

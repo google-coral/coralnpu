@@ -428,21 +428,11 @@ module RvvFrontEnd#(parameter N = 4,
                      (inst_q[i].bits[17:15] == 3'b000)) begin  // msettn / msettm / msettk
           unique case (inst_q[i].bits[14:13])
             2'b00: begin  // msettn rd, rs1
-              if (inst_config_state[i].mtwiden == 2'b00) begin
-                // Zvt §12.1.1.5: When mtwiden == 0, msettn sets vl and writes rd
-                // as if by vsetvli/vsetvl (including rs1 == x0 Table 46 semantics).
-                unique case (inst_q[i].bits[12:8])
-                  0: unique case (inst_q[i].bits[4:0])
-                    0:  avl[i] = inst_config_state[i].vl;  // rd = x0, rs1 = x0
-                    default: avl[i] = 32'hFFFFFFFF;        // rd != x0, rs1 = x0
-                  endcase
-                  default: avl[i] = reg_read_data_i[2*i];  // rs1 != x0
-                endcase
-              end else begin
-                // Zvt §12.1.1.5: When mtwiden != 0, vl <- min(rs1, LMUL*EVE, ETE)
-                // using x[rs1] directly (x[x0] == 0).
-                avl[i] = reg_read_data_i[2*i];
-              end
+              // Zvt §12.1.1.4: msettn is not special-cased when rd and/or rs1
+              // is x0; always read x[rs1] (x[x0] == 0). vconfig_change clamps
+              // avl to VLMAX (which equals min(LMUL*EVE, ETE) = 16 when
+              // mtwiden != 0).
+              avl[i] = reg_read_data_i[2*i];
               vconfig_change[i] = 1;
               is_msettn[i] = 1;
             end
