@@ -237,4 +237,46 @@ class FRegfileSpec extends AnyFreeSpec with ChiselSim {
       }
     }
   }
+
+  "Masked write clears scoreboard without overwriting register" in {
+    simulate(new FRegfile(p, 1, 2)) { dut =>
+      dut.io.scoreboard_set.poke((BigInt(1) << 5).U)
+      dut.clock.step()
+      dut.io.scoreboard_set.poke(0)
+
+      // Establish known value in f5 via unmasked write.
+      dut.io.write_ports(1).valid.poke(true.B)
+      dut.io.write_ports(1).addr.poke(5)
+      dut.io.write_ports(1).data.sign.poke(0)
+      dut.io.write_ports(1).data.exponent.poke(127)
+      dut.io.write_ports(1).data.mantissa.poke(0)
+      dut.clock.step()
+      dut.io.write_ports(1).valid.poke(false.B)
+      dut.io.scoreboard.expect(0)
+
+      // Mark f5 busy again and complete with write_mask(1) = true.
+      dut.io.scoreboard_set.poke((BigInt(1) << 5).U)
+      dut.clock.step()
+      dut.io.scoreboard_set.poke(0)
+      dut.io.scoreboard.expect(BigInt(1) << 5)
+
+      dut.io.write_ports(1).valid.poke(true.B)
+      dut.io.write_ports(1).addr.poke(5)
+      dut.io.write_ports(1).data.sign.poke(1)
+      dut.io.write_ports(1).data.exponent.poke(200)
+      dut.io.write_ports(1).data.mantissa.poke(123)
+      dut.io.write_mask(1).poke(true.B)
+      dut.clock.step()
+
+      dut.io.write_ports(1).valid.poke(false.B)
+      dut.io.write_mask(1).poke(false.B)
+      dut.io.scoreboard.expect(0)
+
+      dut.io.read_ports(0).valid.poke(true.B)
+      dut.io.read_ports(0).addr.poke(5)
+      dut.io.read_ports(0).data.sign.expect(0)
+      dut.io.read_ports(0).data.exponent.expect(127)
+      dut.io.read_ports(0).data.mantissa.expect(0)
+    }
+  }
 }

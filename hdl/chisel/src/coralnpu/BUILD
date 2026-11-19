@@ -354,6 +354,7 @@ chisel_test(
     name = "coralnpu_lsu_tests",
     size = "medium",
     srcs = [
+        "scalar/LsuLoadFaultTest.scala",
         "scalar/LsuTest.scala",
     ],
     deps = [

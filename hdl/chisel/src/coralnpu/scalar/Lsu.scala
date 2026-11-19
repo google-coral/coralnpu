@@ -46,8 +46,9 @@ class Lsu(p: Parameters) extends Module {
     val lsu2vme = Option.when(p.enableVme)(Decoupled(new Lsu2Vme(p)))
 
     // Pipeline control and status.
-    val flush = new IFlushIO(p)
-    val fault = Valid(new LsuFaultInfo(p))
+    val flush   = new IFlushIO(p)
+    val fault   = Valid(new LsuFaultInfo(p))
+    val faulted = Output(Bool())
 
     // RVV config state
     val vlUpdate      = Option.when(p.enableRvv)(Output(Valid(UInt(log2Ceil(p.rvvVlen + 1).W))))
@@ -1845,6 +1846,7 @@ class LsuSuperSlot(p: Parameters) extends Module {
     val active          = Bool()
     val storeComplete   = Bool()
     val fault           = Output(Valid(new LsuFaultInfo(p)))
+    val faulted         = Output(Bool())
     val vlUpdate        = Option.when(p.enableRvv)(Output(Valid(UInt(log2Ceil(p.rvvVlen + 1).W))))
     val ffActive        = Option.when(p.enableRvv)(Output(Bool()))
   })
@@ -2090,7 +2092,8 @@ class LsuSuperSlot(p: Parameters) extends Module {
     )
   }
 
-  io.fault := LsuFaultInfo(p)(rawFault, vstartVal)
+  io.fault   := LsuFaultInfo(p)(rawFault, vstartVal)
+  io.faulted := state.faulted || newFault
 }
 
 class LsuV3(p: Parameters) extends Lsu(p) {
@@ -2193,6 +2196,7 @@ class LsuV3(p: Parameters) extends Lsu(p) {
   // Fault output to core: strictly single-cycle, never re-faults while isFaulted or isFlushing
   io.fault.valid := fireNewFault
   io.fault.bits  := slot.io.fault.bits
+  io.faulted     := slot.io.faulted
 
   // Immediate RS flush on initial fault or pipeline flush
   rs.io.flush := io.pipelineFlush || fireNewFault

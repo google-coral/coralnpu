@@ -63,6 +63,11 @@ coralnpu_v2_binary(
 )
 
 coralnpu_v2_binary(
+    name = "load_fault_preserve_rd",
+    srcs = ["load_fault_preserve_rd.cc"],
+)
+
+coralnpu_v2_binary(
     name = "load_fault_x0",
     srcs = ["load_fault_x0.cc"],
 )
@@ -119,6 +124,7 @@ filegroup(
         ":instr_fault.elf",
         ":load_fault_0.elf",
         ":load_fault_1.elf",
+        ":load_fault_preserve_rd.elf",
         ":load_fault_x0.elf",
         ":loop_fault_retire.elf",
         ":store_fault_0.elf",

@@ -22,6 +22,7 @@ class FRegfile(p: Parameters, n_read: Int, n_write: Int) extends Module {
   val io = IO(new Bundle {
     val read_ports     = Vec(n_read, new FRegfileRead(p))
     val write_ports    = Vec(n_write, new FRegfileWrite(p))
+    val write_mask     = Input(Vec(n_write, Bool()))
     val dm_write_valid = Input(Bool())
 
     val pipelineFlush  = Input(Bool())
@@ -60,8 +61,10 @@ class FRegfile(p: Parameters, n_read: Int, n_write: Int) extends Module {
   // Writes
   val register_write_error = Wire(Vec(p.floatRegCount, Bool()))
   for (i <- 0 until p.floatRegCount) {
-    val valid = io.write_ports.map(x => x.valid & x.addr === i.U)
-    val data  = PriorityMux(valid, io.write_ports.map(_.data))
+    val valid = (0 until n_write).map(j =>
+      io.write_ports(j).valid && !io.write_mask(j) && (io.write_ports(j).addr === i.U)
+    )
+    val data = PriorityMux(valid, io.write_ports.map(_.data))
     register_write_error(i) := PopCount(valid) > 1.U
     when(valid.reduce(_ | _)) {
       fregfile(i) := data
