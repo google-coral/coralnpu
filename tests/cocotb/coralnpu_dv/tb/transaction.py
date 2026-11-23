@@ -35,11 +35,22 @@ def _empty_bytes() -> np.ndarray:
     return np.zeros(0, dtype=np.uint8)
 
 
+def _empty_addrs() -> np.ndarray:
+    return np.zeros(0, dtype=np.int64)
+
+
+def _empty_flags() -> np.ndarray:
+    return np.zeros(0, dtype=bool)
+
+
 @dataclass(eq=False)
 class AxiTransaction:
     kind: TxnKind
     addr: int
     data: np.ndarray = field(default_factory=_empty_bytes)
+    byte_addrs: np.ndarray = field(default_factory=_empty_addrs)
+    # True for each byte of `data` that was X or Z on the bus (stored as 0).
+    x_bytes: np.ndarray = field(default_factory=_empty_flags)
     n_bytes: int = 0
     resp: AxiResp = AxiResp.OKAY
     axi_id: int = 0
@@ -55,8 +66,11 @@ class AxiTransaction:
 
     def __str__(self) -> str:
         data = np.asarray(self.data, dtype=np.uint8)
+        hexes = [f"{byte:02x}" for byte in data]
+        for i in np.flatnonzero(self.x_bytes):
+            hexes[i] = "xx"
         resp = "" if self.resp == AxiResp.OKAY else f" resp={self.resp.name}"
         return (
             f"{self.kind.name} addr={self.addr:#x} len={len(data)}"
-            f" data={data.tobytes().hex()}{resp}"
+            f" data={''.join(hexes)}{resp}"
         )

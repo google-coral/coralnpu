@@ -30,6 +30,10 @@ COUNTER_CSRS = frozenset({
     0xC82,  # instreth
 })
 
+RD_SHIFT = 0x07
+FUNCT3_SHIFT = 0x0C
+CSR_ADDR_SHIFT = 0x14
+
 
 def opcode(insn: int) -> int:
     """Bits [6:0]."""
@@ -38,17 +42,17 @@ def opcode(insn: int) -> int:
 
 def rd(insn: int) -> int:
     """Bits [11:7]: the destination register."""
-    return (insn >> 7) & 0x1F
+    return (insn >> RD_SHIFT) & 0x1F
 
 
 def funct3(insn: int) -> int:
     """Bits [14:12]."""
-    return (insn >> 12) & 0x7
+    return (insn >> FUNCT3_SHIFT) & 0x7
 
 
 def csr_addr(insn: int) -> int:
     """Bits [31:20]: the CSR number of a Zicsr instruction."""
-    return (insn >> 20) & 0xFFF
+    return (insn >> CSR_ADDR_SHIFT) & 0xFFF
 
 
 def is_csr_op(insn: int) -> bool:

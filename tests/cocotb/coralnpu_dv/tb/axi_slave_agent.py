@@ -21,6 +21,7 @@ from cocotb.queue import Queue
 from tb.axi_monitor import AxiMonitor
 from tb.sequences import Sequencer
 from tb.transaction import AxiTransaction, TxnKind
+from tb.axi_protocol_monitor import AxiProtocolMonitor
 
 
 class AxiDriver:
@@ -54,7 +55,11 @@ class AxiSlaveAgent:
         self.driver = AxiDriver(f"{name}.driver", bfm)
         self.sequencer = Sequencer(f"{name}.sequencer", self.driver)
         self.monitor = AxiMonitor(f"{name}.monitor", dut, self.PREFIX)
+        self.protocol = AxiProtocolMonitor(
+            f"{name}.protocol", dut, self.PREFIX
+        )
 
     def start(self):
         self.monitor.start()
+        self.protocol.start()
         self.driver.start()

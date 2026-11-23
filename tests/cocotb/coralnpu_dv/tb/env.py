@@ -15,16 +15,25 @@
 import logging
 from dataclasses import dataclass
 
+from tb.axi_master_agent import AxiMasterAgent
 from tb.axi_slave_agent import AxiSlaveAgent
 from tb.cosim import CosimScoreboard
+from tb.halt_monitor import HaltMonitor
+from tb.irq_agent import IrqAgent
 from tb.lockstep import ExpectedDifferences
+from tb.memory_scoreboard import AxiMemoryScoreboard
 from tb.rvvi_monitor import RvviMonitor
 
 
 @dataclass(frozen=True)
 class EnvConfig:
+    """Selects the components `CoralNpuEnv` builds (~ a UVM config object)"""
     cosim: bool = True
     expected: ExpectedDifferences = ExpectedDifferences()
+    halt_monitor: bool = False
+    irq_agent: bool = False
+    master_agent: bool = False
+    memory_scoreboard: bool = False
 
 
 class CoralNpuEnv:
@@ -45,6 +54,10 @@ class CoralNpuEnv:
         self.iss = iss
         self.scoreboards = list(scoreboards)
         self.axi_slave: AxiSlaveAgent | None = None
+        self.axi_master: AxiMasterAgent | None = None
+        self.irq: IrqAgent | None = None
+        self.halt: HaltMonitor | None = None
+        self.memory: AxiMemoryScoreboard | None = None
         self.rvvi: RvviMonitor | None = None
         self.cosim: CosimScoreboard | None = None
         self.log = logging.getLogger(f"cocotb.{name}")
@@ -57,6 +70,18 @@ class CoralNpuEnv:
         self.axi_slave = AxiSlaveAgent(
             f"{self.name}.axi_slave", self.dut, self.bfm
         )
+        if self.config.master_agent:
+            self.axi_master = AxiMasterAgent(
+                f"{self.name}.axi_master", self.dut
+            )
+        if self.config.irq_agent:
+            self.irq = IrqAgent(f"{self.name}.irq", self.dut)
+        if self.config.halt_monitor:
+            self.halt = HaltMonitor(f"{self.name}.halt", self.dut)
+        if self.config.memory_scoreboard:
+            self.memory = AxiMemoryScoreboard(
+                f"{self.name}.memory", self.bfm.csr_base_addr
+            )
         if self.config.cosim:
             assert self.iss is not None, "EnvConfig(cosim=True) needs an ISS"
             self.rvvi = RvviMonitor(f"{self.name}.rvvi", self.dut)
@@ -68,21 +93,32 @@ class CoralNpuEnv:
             )
 
     def connect_phase(self):
-        writes = self.axi_slave.monitor.write_ap
+        monitor = self.axi_slave.monitor
         for scoreboard in self.scoreboards:
-            writes.connect(scoreboard.analysis_export)
+            monitor.write_ap.connect(scoreboard.analysis_export)
+        if self.memory:
+            monitor.write_ap.connect(self.memory.analysis_export)
+            monitor.read_ap.connect(self.memory.analysis_export)
         if self.cosim:
-            writes.connect(self.cosim.axi_export)
+            monitor.write_ap.connect(self.cosim.axi_export)
             self.rvvi.retire_ap.connect(self.cosim.rvvi_export)
 
     def start_run_phase(self):
+        passive = [self.axi_master, self.halt, self.rvvi, self.memory]
+        for component in passive + [self.cosim] + self.scoreboards:
+            if component:
+                component.start()
         self.axi_slave.start()
-        if self.cosim:
-            self.rvvi.start()
-            self.cosim.start()
-        for scoreboard in self.scoreboards:
-            scoreboard.start()
+        if self.irq:
+            self.irq.start()
 
     def check_phase(self):
+        self.axi_slave.protocol.check_phase()
+        if self.axi_master:
+            self.axi_master.protocol.check_phase()
+        if self.memory:
+            self.memory.check_phase()
+        if self.halt:
+            self.halt.check_phase()
         if self.cosim:
             self.cosim.check_phase(self.rvvi.retire_ap.count)
