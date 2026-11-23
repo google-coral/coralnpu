@@ -680,5 +680,71 @@ async def core_mini_axi_debug_abstract_access_memory(fixture):
         assert new_pc_csr == orig_pc_csr
 
 
+@coralflow_test
+async def core_mini_axi_debug_stopcount(fixture):
+    core_mini_axi = fixture.core_mini_axi
+
+    r = runfiles.Create()
+    with open(r.Rlocation("coralnpu_hw/tests/cocotb/noop.elf"), "rb") as f:
+        entry_point = await core_mini_axi.load_elf(f)
+        await core_mini_axi.dm_request_halt()
+        await core_mini_axi.execute_from(entry_point)
+        await core_mini_axi.dm_wait_for_halted()
+
+        # 1. Default dcsr.stopcount == 0: mcycle increments while halted in Debug Mode.
+        cy0 = await core_mini_axi.dm_read_reg(0xB00)
+        await ClockCycles(core_mini_axi.dut.io_aclk, 200)
+        cy1 = await core_mini_axi.dm_read_reg(0xB00)
+        assert cy1 - cy0 >= 200, (
+            f"Expected mcycle to advance >=200 with stopcount=0, got {cy1 - cy0}"
+        )
+
+        # 2. Set dcsr.stopcount = 1 (bit 10): mcycle freezes while in Debug Mode.
+        dcsr = await core_mini_axi.dm_read_reg(0x7B0)
+        await core_mini_axi.dm_write_reg(0x7B0, dcsr | (1 << 10))
+
+        cy_frozen_0 = await core_mini_axi.dm_read_reg(0xB00)
+        await ClockCycles(core_mini_axi.dut.io_aclk, 500)
+        cy_frozen_1 = await core_mini_axi.dm_read_reg(0xB00)
+        assert cy_frozen_1 == cy_frozen_0, (
+            f"Expected mcycle to freeze in Debug Mode with stopcount=1 ({cy_frozen_0} -> {cy_frozen_1})"
+        )
+
+        # 3. Single-step Machine-Mode instructions with stopcount=1:
+        #    First advance past CRT's initial `csrw minstret[h], 0` instructions,
+        #    then verify mcycle advances only during Machine-Mode execution and
+        #    minstret increments by 2 across the next 2 single-steps.
+        dcsr = await core_mini_axi.dm_read_reg(0x7B0)
+        await core_mini_axi.dm_write_reg(0x7B0, dcsr | (1 << 10) | (1 << 2))
+        for _ in range(2):
+            await core_mini_axi.dm_request_resume()
+            await core_mini_axi.dm_wait_for_halted()
+
+        cy_step_0 = await core_mini_axi.dm_read_reg(0xB00)
+        ir0 = await core_mini_axi.dm_read_reg(0xB02)
+
+        for _ in range(2):
+            await core_mini_axi.dm_request_resume()
+            await core_mini_axi.dm_wait_for_halted()
+            await ClockCycles(core_mini_axi.dut.io_aclk, 200)
+
+        cy_after_steps = await core_mini_axi.dm_read_reg(0xB00)
+        ir_after_steps = await core_mini_axi.dm_read_reg(0xB02)
+        step_cy_delta = cy_after_steps - cy_step_0
+        step_ir_delta = ir_after_steps - ir0
+        assert 0 < step_cy_delta < 25, (
+            f"Expected small Machine-Mode mcycle delta (<25) across 2 steps, got {step_cy_delta}"
+        )
+        assert step_ir_delta == 2, (
+            f"Expected minstret delta of 2 across 2 single-steps, got {step_ir_delta}"
+        )
+
+        # Clear step and finish execution.
+        dcsr = await core_mini_axi.dm_read_reg(0x7B0)
+        await core_mini_axi.dm_write_reg(0x7B0, dcsr & ~(1 << 2))
+        await core_mini_axi.dm_request_resume()
+        await core_mini_axi.wait_for_halted()
+
+
 if __name__ == "__main__":
     coralflow_main()

@@ -693,8 +693,17 @@ class Csr(p: Parameters) extends Module {
     io.rvv.get.vxsat_write.bits   := wdata(0)
   }
 
+  val trigger_enabled     = tdata1.isTrigger6 && tdata1.m
+  val trigger_match       = trigger_enabled && io.dm.current_pc === tdata2
+  val in_debug            = mode === CsrMode.Debug
+  val entering_debug_mode = !in_debug && (io.dm.debug_req || trigger_match)
+
   // mcycle implementation
-  val mcycle_inc = Mux(mcountinhibit_cy, 0.U(64.W), 1.U(64.W))
+  val mcycle_inc = Mux(
+    mcountinhibit_cy || ((in_debug || entering_debug_mode) && dcsr.stopcount),
+    0.U(64.W),
+    1.U(64.W)
+  )
   if (p.xlen == 32) {
     val mcycle_th      = Mux(mcyclehEn, wdata, mcycle(63, 32))
     val mcycle_tl      = Mux(mcycleEn, wdata, mcycle(31, 0))
@@ -734,11 +743,7 @@ class Csr(p: Parameters) extends Module {
     minstret := Mux(minstret_written, wdata, minstret + minstretThisCycle_delayed)
   }
 
-  val trigger_enabled = tdata1.isTrigger6 && tdata1.m
-  val trigger_match   = trigger_enabled && io.dm.current_pc === tdata2
-
-  val entering_debug_mode = (mode =/= CsrMode.Debug) && (io.dm.debug_req || trigger_match)
-  val exiting_debug_mode  = (mode === CsrMode.Debug) && (io.dm.resume_req)
+  val exiting_debug_mode = in_debug && (io.dm.resume_req)
   mode := MuxCase(
     mode,
     Seq(
@@ -824,7 +829,6 @@ class Csr(p: Parameters) extends Module {
   }
 
   // Interrupt generation
-  val in_debug          = mode === CsrMode.Debug
   val interrupt_pending = (mtip_pending || meip_pending || msip_pending) && mstatus_mie && !in_debug
 
   io.bru.out.interrupt := interrupt_pending

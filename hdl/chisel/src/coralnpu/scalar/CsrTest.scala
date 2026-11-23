@@ -441,6 +441,110 @@ class CsrSpec extends AnyFreeSpec with ChiselSim {
           s"mcycleh must wrap to 8 when CY=0, got $wrappedMcycleh"
         )
       }
+
+      // 4. dcsr.stopcount (bit 10) gating on mcycle in Debug Mode
+      {
+        dut.reset.poke(true.B)
+        dut.clock.step()
+        dut.reset.poke(false.B)
+        initDut(dut)
+        dut.clock.step()
+
+        def csrWrite(index: Int, data: BigInt): Unit = {
+          dut.io.req.valid.poke(true.B)
+          dut.io.req.bits.op.poke(CsrOp.CSRRW)
+          dut.io.req.bits.index.poke(index.U)
+          dut.io.req.bits.addr.poke(0.U)
+          dut.io.req.bits.rs1.poke(5.U)
+          dut.clock.step()
+          dut.io.req.valid.poke(false.B)
+          dut.io.rs1.data.poke(data.U)
+          dut.clock.step()
+        }
+
+        def csrRead(index: Int): BigInt = {
+          dut.io.req.valid.poke(true.B)
+          dut.io.req.bits.op.poke(CsrOp.CSRRS)
+          dut.io.req.bits.index.poke(index.U)
+          dut.io.req.bits.addr.poke(5.U)
+          dut.io.req.bits.rs1.poke(0.U)
+          dut.io.rs1.data.poke(0.U)
+          dut.clock.step()
+          val res = dut.io.rd.bits.data.peek().litValue
+          dut.io.req.valid.poke(false.B)
+          dut.clock.step()
+          res
+        }
+
+        // Enter Debug Mode via external debug_req
+        dut.io.dm.debug_req.poke(true.B)
+        dut.clock.step()
+        assert(dut.io.dm.debug_mode.peek().litToBoolean, "Expected core to enter Debug Mode")
+
+        // With stopcount=0 (default), mcycle continues incrementing in Debug Mode
+        val cyDebugRunning0 = csrRead(0xb00)
+        dut.clock.step(6)
+        val cyDebugRunning1 = csrRead(0xb00)
+        assert(
+          cyDebugRunning1 > cyDebugRunning0,
+          s"mcycle must advance in Debug Mode when dcsr.stopcount=0 ($cyDebugRunning0 -> $cyDebugRunning1)"
+        )
+
+        // Set dcsr.stopcount (bit 10) while in Debug Mode and test wrap boundary freeze
+        val dcsrInit = csrRead(0x7b0)
+        csrWrite(0x7b0, dcsrInit | (BigInt(1) << 10))
+        csrWrite(0xb00, BigInt("ffffffff", 16))
+        csrWrite(0xb80, BigInt(3))
+
+        dut.clock.step(8)
+        val cyDebugFrozenLo = csrRead(0xb00)
+        val cyDebugFrozenHi = csrRead(0xb80)
+        assert(
+          cyDebugFrozenLo == BigInt("ffffffff", 16) && cyDebugFrozenHi == 3,
+          s"mcycle must freeze in Debug Mode when dcsr.stopcount=1, got 0x${cyDebugFrozenHi.toString(16)}_${cyDebugFrozenLo.toString(16)}"
+        )
+
+        // Exit Debug Mode with dcsr.stopcount still set: mcycle must resume in Machine Mode
+        dut.io.dm.debug_req.poke(false.B)
+        dut.io.dm.resume_req.poke(true.B)
+        dut.clock.step()
+        dut.io.dm.resume_req.poke(false.B)
+        assert(!dut.io.dm.debug_mode.peek().litToBoolean, "Expected core to exit Debug Mode")
+
+        dut.clock.step(6)
+        val cyMachineHi = csrRead(0xb80)
+        assert(
+          cyMachineHi == 4,
+          s"mcycleh must wrap to 4 after resuming Machine Mode with stopcount=1, got $cyMachineHi"
+        )
+
+        // Re-enter Debug Mode via hardware PC trigger (tdata1 type 6, m=1, execute=1) with stopcount=1:
+        // mcycle must freeze immediately on the entering_debug_mode cycle (zero phantom cycles).
+        csrWrite(0x7a2, BigInt("00000100", 16)) // tdata2 = 0x100
+        csrWrite(0x7a1, BigInt("60000044", 16)) // tdata1: type=6, m=1, execute=1
+        csrWrite(0xb00, BigInt("00001000", 16))
+        dut.io.dm.current_pc.poke("h00000100".U)
+        dut.clock.step()
+        assert(
+          dut.io.dm.debug_mode.peek().litToBoolean,
+          "Expected trigger_match to enter Debug Mode"
+        )
+        dut.clock.step(6)
+        val cyTrigFrozen = csrRead(0xb00)
+        assert(
+          cyTrigFrozen == BigInt("00001000", 16),
+          s"mcycle must freeze at 0x1000 on entering_debug_mode cycle without +1 skew, got 0x${cyTrigFrozen.toString(16)}"
+        )
+
+        // Clearing dcsr.stopcount (1 -> 0) while remaining in Debug Mode must immediately resume mcycle
+        csrWrite(0x7b0, csrRead(0x7b0) & ~(BigInt(1) << 10))
+        dut.clock.step(6)
+        val cyTrigResumed = csrRead(0xb00)
+        assert(
+          cyTrigResumed > cyTrigFrozen,
+          s"mcycle must resume in Debug Mode once stopcount is cleared ($cyTrigFrozen -> $cyTrigResumed)"
+        )
+      }
     }
   }
 
