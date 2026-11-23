@@ -85,10 +85,14 @@ object CsrAddress extends ChiselEnum {
   val MINSTRET      = Value(0xb02.U(12.W))
   val MCYCLEH       = Value(0xb80.U(12.W))
   val MINSTRETH     = Value(0xb82.U(12.W))
+  val CYCLE         = Value(0xc00.U(12.W))
+  val INSTRET       = Value(0xc02.U(12.W))
   val VL            = Value(0xc20.U(12.W))
   val VTYPE         = Value(0xc21.U(12.W))
   val VLENB         = Value(0xc22.U(12.W))
   val MTYPE         = Value(0xc23.U(12.W))
+  val CYCLEH        = Value(0xc80.U(12.W))
+  val INSTRETH      = Value(0xc82.U(12.W))
   val MVENDORID     = Value(0xf11.U(12.W))
   val MARCHID       = Value(0xf12.U(12.W))
   val MIMPID        = Value(0xf13.U(12.W))
@@ -407,11 +411,17 @@ class Csr(p: Parameters) extends Module {
   val mcontext7En = csr_address === CsrAddress.MCONTEXT7
   val mpcEn       = csr_address === CsrAddress.MPC
   val mspEn       = csr_address === CsrAddress.MSP
-  // M-mode performance CSRs.
+  // M-mode performance CSRs and unprivileged read-only shadows.
+  // Per RISC-V Privileged Spec, cycle/instret[h] alias mcycle/minstret[h]
+  // directly; time/timeh (0xC01/0xC81) remain unimplemented and trap.
   val mcycleEn    = csr_address === CsrAddress.MCYCLE
   val minstretEn  = csr_address === CsrAddress.MINSTRET
   val mcyclehEn   = csr_address === CsrAddress.MCYCLEH
   val minstrethEn = csr_address === CsrAddress.MINSTRETH
+  val cycleEn     = csr_address === CsrAddress.CYCLE
+  val instretEn   = csr_address === CsrAddress.INSTRET
+  val cyclehEn    = csr_address === CsrAddress.CYCLEH
+  val instrethEn  = csr_address === CsrAddress.INSTRETH
   // Vector CSRs.
   val vlenbEn = Option.when(p.enableRvv) { csr_address === CsrAddress.VLENB }
   // Matrix CSRs (Zvt). Read-only; updated by mset* through the RVV frontend.
@@ -537,23 +547,23 @@ class Csr(p: Parameters) extends Module {
       mcontext7En     -> mcontext7,
       mpcEn           -> mpc,
       mspEn           -> msp,
-      mcycleEn        -> (if (p.xlen == 32) mcycle(31, 0) else mcycle),
-      minstretEn      -> (if (p.xlen == 32) minstret_val(31, 0) else minstret_val),
-      mvendoridEn     -> mvendorid,
-      marchidEn       -> Cat(0.U((p.xlen - 1).W), marchid),
-      mimpidEn        -> Cat(0.U((p.xlen - 1).W), mimpid),
-      mhartidEn       -> mhartid,
-      kisaEn          -> kisa,
-      kscm0En         -> kscm(31, 0),
-      kscm1En         -> kscm(63, 32),
-      kscm2En         -> kscm(95, 64),
-      kscm3En         -> kscm(127, 96),
-      kscm4En         -> kscm(159, 128)
+      (mcycleEn || cycleEn)     -> (if (p.xlen == 32) mcycle(31, 0) else mcycle),
+      (minstretEn || instretEn) -> (if (p.xlen == 32) minstret_val(31, 0) else minstret_val),
+      mvendoridEn               -> mvendorid,
+      marchidEn                 -> Cat(0.U((p.xlen - 1).W), marchid),
+      mimpidEn                  -> Cat(0.U((p.xlen - 1).W), mimpid),
+      mhartidEn                 -> mhartid,
+      kisaEn                    -> kisa,
+      kscm0En                   -> kscm(31, 0),
+      kscm1En                   -> kscm(63, 32),
+      kscm2En                   -> kscm(95, 64),
+      kscm3En                   -> kscm(127, 96),
+      kscm4En                   -> kscm(159, 128)
     ) ++ (if (p.xlen == 32)
             Seq(
-              mcyclehEn   -> mcycle(63, 32),
-              minstrethEn -> minstret_val(63, 32),
-              mstatushEn  -> 0.U(32.W)
+              (mcyclehEn || cyclehEn)     -> mcycle(63, 32),
+              (minstrethEn || instrethEn) -> minstret_val(63, 32),
+              mstatushEn                  -> 0.U(32.W)
             )
           else Seq()) ++
       Option

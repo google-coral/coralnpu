@@ -320,5 +320,60 @@ class DecodeInstructionSpec extends AnyFreeSpec with Matchers with ChiselSim {
         }
       }
     }
+
+    "should reject all RV32-only high-half CSRs when xlen == 64" in {
+      val p64 = new Parameters(xlen = 64)
+      p64.enableFloat = false
+      p64.enableRvv = false
+      p64.enableVme = false
+      simulate(new DispatchV2(p64)) { dut =>
+        dut.io.halted.poke(false.B)
+        dut.io.lsuActive.poke(false.B)
+        dut.io.scoreboard.regd.poke(0.U)
+        dut.io.scoreboard.comb.poke(0.U)
+        dut.io.branchTaken.poke(false.B)
+        dut.io.interlock.poke(false.B)
+        dut.io.lsuQueueCapacity.poke(7.U)
+        dut.io.retirement_buffer_nSpace.poke(p64.retirementBufferSize.U)
+        dut.io.retirement_buffer_empty.poke(true.B)
+        dut.io.retirement_buffer_trap_pending.poke(false.B)
+        dut.io.single_step.poke(false.B)
+        dut.io.debug_mode.poke(false.B)
+        for (i <- 0 until p64.instructionLanes) {
+          dut.io.jalrTarget(i).data.poke(0.U)
+          dut.io.inst(i).valid.poke(false.B)
+          dut.io.inst(i).bits.addr.poke((4 * i).U)
+          dut.io.inst(i).bits.inst.poke(0x00000013L.U)
+          dut.io.inst(i).bits.brchFwd.poke(false.B)
+          dut.io.lsu(i).ready.poke(true.B)
+          dut.io.mlu(i).ready.poke(true.B)
+          dut.io.dvu(i).ready.poke(true.B)
+        }
+        dut.clock.step()
+
+        def csrrsX1X0(csr: Int): Long =
+          ((csr.toLong & 0xfffL) << 20) | (2L << 12) | (1L << 7) | 0x73L
+
+        // RV64 valid base CSRs: mstatus, mcycle, minstret, cycle, instret
+        for (csr <- Seq(0x300, 0xb00, 0xb02, 0xc00, 0xc02)) {
+          dut.io.inst(0).valid.poke(true.B)
+          dut.io.inst(0).bits.inst.poke(csrrsX1X0(csr).U(32.W))
+          assert(
+            dut.io.csr.valid.peek().litToBoolean && !dut.io.csrFault(0).peek().litToBoolean,
+            s"CSR 0x${csr.toHexString} must be valid on RV64"
+          )
+        }
+
+        // RV32-only high-half CSRs must fault on RV64: mstatush, mcycleh, minstreth, cycleh, instreth
+        for (csr <- Seq(0x310, 0xb80, 0xb82, 0xc80, 0xc82)) {
+          dut.io.inst(0).valid.poke(true.B)
+          dut.io.inst(0).bits.inst.poke(csrrsX1X0(csr).U(32.W))
+          assert(
+            !dut.io.csr.valid.peek().litToBoolean && dut.io.csrFault(0).peek().litToBoolean,
+            s"RV32-only CSR 0x${csr.toHexString} must raise csrFault on RV64"
+          )
+        }
+      }
+    }
   }
 }

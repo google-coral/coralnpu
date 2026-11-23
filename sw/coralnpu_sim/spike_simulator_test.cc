@@ -170,6 +170,67 @@ TEST(SpikeSimulatorTest, McountinhibitWarlAndCounterGating) {
   EXPECT_EQ(sim.ReadRegister("mcountinhibit"), 0x5u);
 }
 
+TEST(SpikeSimulatorTest, ZicntrShadowAliasesAndTimeTrap) {
+  SpikeSimulator sim;
+
+  // Freeze counters via mcountinhibit (0x5) and write distinct 64-bit patterns.
+  sim.WriteRegister("mcountinhibit", 0x5u);
+  sim.WriteRegister("mcycle", 0x55667788u);
+  sim.WriteRegister("mcycleh", 0x11223344u);
+  sim.WriteRegister("minstret", 0xDDEEFF00u);
+  sim.WriteRegister("minstreth", 0x99AABBCCu);
+
+  // Trap handler at 0x200:
+  //   csrr x29, mcause      (0x34202EF3)
+  //   addi x30, x30, 1      (0x001F0F13)
+  //   csrr x31, mepc        (0x34102FF3)
+  //   addi x31, x31, 4      (0x004F8F93)
+  //   csrw mepc, x31        (0x341F9073)
+  //   mret                  (0x30200073)
+  const uint32_t kHandler        = 0x00000200u;
+  const uint32_t handler_insns[] = {
+      0x34202EF3u, 0x001F0F13u, 0x34102FF3u, 0x004F8F93u, 0x341F9073u, 0x30200073u,
+  };
+  for (size_t i = 0; i < 6; ++i) {
+    sim.WriteWord(kHandler + 4 * i, handler_insns[i]);
+  }
+  sim.WriteRegister("mtvec", kHandler);
+  sim.WriteRegister("x30", 0u);
+
+  // Program at 0x100:
+  //   rdcycle x5            (0xC00022F3)
+  //   rdcycleh x6           (0xC8002373)
+  //   rdinstret x7          (0xC02023F3)
+  //   rdinstreth x28        (0xC8202E73)
+  //   csrw cycle, x5        (0xC0029073) -> illegal instruction trap 1
+  //   rdtime x5             (0xC01022F3) -> illegal instruction trap 2
+  //   rdtimeh x5            (0xC81022F3) -> illegal instruction trap 3
+  const uint32_t kProg        = 0x00000100u;
+  const uint32_t prog_insns[] = {
+      0xC00022F3u, 0xC8002373u, 0xC02023F3u, 0xC8202E73u, 0xC0029073u, 0xC01022F3u, 0xC81022F3u,
+  };
+  for (size_t i = 0; i < 7; ++i) {
+    sim.WriteWord(kProg + 4 * i, prog_insns[i]);
+  }
+  sim.WriteRegister("pc", kProg);
+
+  // 4 shadow reads retire in 4 steps without trapping.
+  ASSERT_EQ(sim.Step(4), 4);
+  EXPECT_EQ(sim.ReadRegister("x30"), 0u);
+  EXPECT_EQ(sim.ReadRegister("x5"), 0x55667788u);
+  EXPECT_EQ(sim.ReadRegister("x6"), 0x11223344u);
+  EXPECT_EQ(sim.ReadRegister("x7"), 0xDDEEFF00u);
+  EXPECT_EQ(sim.ReadRegister("x28"), 0x99AABBCCu);
+
+  // Each trapping instruction takes 1 trap step + 6 handler steps = 7 steps (21 total).
+  for (uint32_t expected_traps = 1; expected_traps <= 3; ++expected_traps) {
+    ASSERT_EQ(sim.Step(7), 7);
+    EXPECT_EQ(sim.ReadRegister("x29"), 2u);
+    EXPECT_EQ(sim.ReadRegister("x30"), expected_traps);
+  }
+  EXPECT_EQ(sim.ReadRegister("mcycle"), 0x55667788u);
+}
+
 TEST(SpikeSimulatorTest, VectorRegisterReadWrite128Bit) {
   SpikeSimulator sim;
 

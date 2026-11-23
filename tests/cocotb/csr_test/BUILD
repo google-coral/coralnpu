@@ -18,6 +18,7 @@ load("//rules:coralnpu_v2.bzl", "coralnpu_v2_binary")
 CSR_TEST_TESTCASES = [
     "csr_read_write_test",
     "csr_mcountinhibit_test",
+    "csr_readonly_shadow_test",
 ]
 
 coralflow_test(
@@ -26,11 +27,13 @@ coralflow_test(
     srcs = ["csr_test_bench.py"],
     data = [
         ":csr_mcountinhibit_program.elf",
+        ":csr_readonly_shadow_program.elf",
     ],
     elf = ":csr_test_program.elf",
     exclude_testcases = {
         "uvm": [
             "csr_mcountinhibit_test",
+            "csr_readonly_shadow_test",
         ],
     },
     hdl_toplevel = "CoreMiniAxi",
@@ -54,4 +57,9 @@ coralnpu_v2_binary(
 coralnpu_v2_binary(
     name = "csr_mcountinhibit_program",
     srcs = ["csr_mcountinhibit_program.cc"],
+)
+
+coralnpu_v2_binary(
+    name = "csr_readonly_shadow_program",
+    srcs = ["csr_readonly_shadow_program.cc"],
 )

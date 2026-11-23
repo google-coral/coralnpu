@@ -545,6 +545,74 @@ class CsrSpec extends AnyFreeSpec with ChiselSim {
           s"mcycle must resume in Debug Mode once stopcount is cleared ($cyTrigFrozen -> $cyTrigResumed)"
         )
       }
+
+      // 5. Read-only shadow CSRs: cycle (0xc00), cycleh (0xc80), instret (0xc02), instreth (0xc82)
+      {
+        dut.reset.poke(true.B)
+        dut.clock.step()
+        dut.reset.poke(false.B)
+        initDut(dut)
+        dut.clock.step()
+
+        def csrWrite(index: Int, data: BigInt, expectTraceValid: Boolean = true): Unit = {
+          dut.io.req.valid.poke(true.B)
+          dut.io.req.bits.op.poke(CsrOp.CSRRW)
+          dut.io.req.bits.index.poke(index.U)
+          dut.io.req.bits.addr.poke(0.U)
+          dut.io.req.bits.rs1.poke(5.U)
+          dut.clock.step()
+          dut.io.req.valid.poke(false.B)
+          dut.io.rs1.data.poke(data.U)
+          assert(
+            dut.io.trace.valid.peek().litToBoolean == expectTraceValid,
+            s"CSR 0x${index.toHexString} trace.valid expected $expectTraceValid"
+          )
+          dut.clock.step()
+        }
+
+        def csrRead(index: Int): BigInt = {
+          dut.io.req.valid.poke(true.B)
+          dut.io.req.bits.op.poke(CsrOp.CSRRS)
+          dut.io.req.bits.index.poke(index.U)
+          dut.io.req.bits.addr.poke(5.U)
+          dut.io.req.bits.rs1.poke(0.U)
+          dut.io.rs1.data.poke(0.U)
+          dut.clock.step()
+          val res = dut.io.rd.bits.data.peek().litValue
+          dut.io.req.valid.poke(false.B)
+          dut.clock.step()
+          res
+        }
+
+        // Freeze counters via mcountinhibit (0x5) to verify exact 64-bit shadow aliasing
+        csrWrite(0x320, BigInt(5))
+        csrWrite(0xb00, BigInt("55667788", 16))
+        csrWrite(0xb80, BigInt("11223344", 16))
+        csrWrite(0xb02, BigInt("ddeeff00", 16))
+        csrWrite(0xb82, BigInt("99aabbcc", 16))
+
+        assert(csrRead(0xc00) == BigInt("55667788", 16), "cycle (0xc00) must alias mcycle[31:0]")
+        assert(csrRead(0xc80) == BigInt("11223344", 16), "cycleh (0xc80) must alias mcycle[63:32]")
+        assert(
+          csrRead(0xc02) == BigInt("ddeeff00", 16),
+          "instret (0xc02) must alias minstret[31:0]"
+        )
+        assert(
+          csrRead(0xc82) == BigInt("99aabbcc", 16),
+          "instreth (0xc82) must alias minstret[63:32]"
+        )
+
+        // Direct writes to read-only shadows must suppress trace.valid and leave counters intact
+        csrWrite(0xc00, BigInt(0), expectTraceValid = false)
+        csrWrite(0xc80, BigInt(0), expectTraceValid = false)
+        csrWrite(0xc02, BigInt(0), expectTraceValid = false)
+        csrWrite(0xc82, BigInt(0), expectTraceValid = false)
+
+        assert(csrRead(0xc00) == BigInt("55667788", 16), "cycle write must not mutate mcycle")
+        assert(csrRead(0xc80) == BigInt("11223344", 16), "cycleh write must not mutate mcycleh")
+        assert(csrRead(0xc02) == BigInt("ddeeff00", 16), "instret write must not mutate minstret")
+        assert(csrRead(0xc82) == BigInt("99aabbcc", 16), "instreth write must not mutate minstreth")
+      }
     }
   }
 

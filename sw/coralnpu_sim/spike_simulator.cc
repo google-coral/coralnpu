@@ -156,6 +156,17 @@ static void ConfigureCoralNpuCsrs(processor_t *proc) {
   state->add_csr(CSR_MCOUNTINHIBIT,
                  state->mcountinhibit = std::make_shared<masked_csr_t>(
                      proc, CSR_MCOUNTINHIBIT, MCOUNTINHIBIT_CY | MCOUNTINHIBIT_IR, 0));
+  // Expose cycle/instret[h] read-only shadows while keeping time/timeh (0xC01/0xC81) unimplemented.
+  state->add_csr(CSR_CYCLE, std::make_shared<counter_proxy_csr_t>(proc, CSR_CYCLE,
+                                                                  state->csrmap.at(CSR_MCYCLE)));
+  state->add_csr(CSR_INSTRET, std::make_shared<counter_proxy_csr_t>(
+                                  proc, CSR_INSTRET, state->csrmap.at(CSR_MINSTRET)));
+  if (proc->get_xlen() == 32) {
+    state->add_csr(CSR_CYCLEH, std::make_shared<counter_proxy_csr_t>(
+                                   proc, CSR_CYCLEH, state->csrmap.at(CSR_MCYCLEH)));
+    state->add_csr(CSR_INSTRETH, std::make_shared<counter_proxy_csr_t>(
+                                     proc, CSR_INSTRETH, state->csrmap.at(CSR_MINSTRETH)));
+  }
 }
 
 class CoralNpuMemTracer : public memtracer_t {
@@ -533,6 +544,11 @@ void SpikeSimulator::WriteRegister(const std::string &name, uint64_t value) {
                                                                 value);
       } else {
         impl_->proc->put_csr(csr_num, value);
+        if (csr_num == CSR_MCYCLE || csr_num == CSR_MCYCLEH) {
+          impl_->proc->get_state()->mcycle->bump(0);
+        } else if (csr_num == CSR_MINSTRET || csr_num == CSR_MINSTRETH) {
+          impl_->proc->get_state()->minstret->bump(0);
+        }
       }
     } catch (const std::exception &e) {
       std::cerr << "Warning: put_csr failed for " << name << ": " << e.what() << std::endl;

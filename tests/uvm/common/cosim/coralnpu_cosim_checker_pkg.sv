@@ -289,7 +289,8 @@ package coralnpu_cosim_checker_pkg;
           if (rd != 0 && (csr == 12'hB00 || csr == 12'hB80 ||  // mcycle / mcycleh
               csr == 12'hB02 || csr == 12'hB82 ||  // minstret / minstreth
               csr == 12'hC00 || csr == 12'hC80 ||  // cycle / cycleh
-              csr == 12'hC01 || csr == 12'hC81)) begin  // time / timeh
+              csr == 12'hC01 || csr == 12'hC81 ||  // time / timeh
+              csr == 12'hC02 || csr == 12'hC82)) begin  // instret / instreth
             return 1;
           end
         end
@@ -1453,10 +1454,14 @@ package coralnpu_cosim_checker_pkg;
         12'hb02: return "minstret";
         12'hb80: return "mcycleh";
         12'hb82: return "minstreth";
+        12'hc00: return "cycle";
+        12'hc02: return "instret";
         12'hc20: return "vl";
         12'hc21: return "vtype";
         12'hc22: return "vlenb";
         12'hc23: return "mtype";
+        12'hc80: return "cycleh";
+        12'hc82: return "instreth";
         12'hf11: return "mvendorid";
         12'hf12: return "marchid";
         12'hf13: return "mimpid";

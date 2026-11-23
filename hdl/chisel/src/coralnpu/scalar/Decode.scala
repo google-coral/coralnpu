@@ -1077,7 +1077,17 @@ class DispatchV2(p: Parameters) extends Dispatch(p) {
       val (csr_address, csr_address_valid) = CsrAddress.safe(csr_bits_index)
       val is_csr_write     = !(csr.bits.isOneOf(CsrOp.CSRRS, CsrOp.CSRRC) && rs1Addr(0) === 0.U)
       val is_csr_read_only = csr_bits_index(11, 10) === 3.U
-      val csr_op_valid     = csr_address_valid && !(is_csr_write && is_csr_read_only)
+      val is_csr_rv32_only = if (p.xlen == 64) {
+        csr_address.isOneOf(
+          CsrAddress.MSTATUSH,
+          CsrAddress.MCYCLEH,
+          CsrAddress.MINSTRETH,
+          CsrAddress.CYCLEH,
+          CsrAddress.INSTRETH
+        )
+      } else { false.B }
+      val csr_op_valid =
+        csr_address_valid && !is_csr_rv32_only && !(is_csr_write && is_csr_read_only)
       // Stall reads of vxsat (0x009), vcsr (0x00F), and (when VME is enabled)
       // mtype (0xC23) until the vector unit is idle. These CSRs can be
       // modified by in-flight vector instructions: saturating arithmetic sets

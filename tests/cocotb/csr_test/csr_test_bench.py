@@ -112,5 +112,50 @@ async def csr_mcountinhibit_test(fixture):
     )
 
 
+@coralflow_test
+async def csr_readonly_shadow_test(fixture):
+    """Test read-only shadow CSRs (cycle, cycleh, instret, instreth) and illegal write/time traps."""
+    r = runfiles.Create()
+    elf_path = r.Rlocation(
+        "coralnpu_hw/tests/cocotb/csr_test/csr_readonly_shadow_program.elf"
+    )
+    if not elf_path:
+        raise ValueError("Could not find csr_readonly_shadow_program.elf.")
+
+    await fixture.load_elf_and_lookup_symbols(elf_path, ["shadow_csr_results"])
+    await fixture.run_to_halt()
+    assert not fixture.fault(
+    ), "Unexpected fault during readonly shadow CSR test"
+
+    results = (await fixture.read("shadow_csr_results",
+                                  10 * 4)).view(np.uint32)
+    cycle_lo = int(results[0])
+    cycle_hi = int(results[1])
+    instret_lo = int(results[2])
+    instret_hi = int(results[3])
+    live_cy_delta = int(results[4])
+    live_ir_delta = int(results[5])
+    trap_count = int(results[6])
+    bad_mcause_mask = int(results[7])
+    post_trap_cy = int(results[8])
+    post_trap_ir = int(results[9])
+
+    assert cycle_lo == 0x55667788 and cycle_hi == 0x11223344, (
+        f"Expected cycleh:cycle=0x11223344_55667788, got 0x{cycle_hi:08x}_{cycle_lo:08x}"
+    )
+    assert instret_lo == 0xDDEEFF00 and instret_hi == 0x99AABBCC, (
+        f"Expected instreth:instret=0x99aabbcc_ddeeff00, got 0x{instret_hi:08x}_{instret_lo:08x}"
+    )
+    assert live_cy_delta > 0 and live_ir_delta >= 5, (
+        f"Expected live shadow deltas >0 / >=5, got cy={live_cy_delta}, ir={live_ir_delta}"
+    )
+    assert trap_count == 10 and bad_mcause_mask == 0, (
+        f"Expected 10 illegal-instruction traps (mcause=2), got count={trap_count}, bad={bad_mcause_mask}"
+    )
+    assert post_trap_cy == 0x55667788 and post_trap_ir == 0xDDEEFF00, (
+        f"Expected trapped shadow writes to leave counters intact, got cy=0x{post_trap_cy:08x}, ir=0x{post_trap_ir:08x}"
+    )
+
+
 if __name__ == "__main__":
     coralflow_main()
