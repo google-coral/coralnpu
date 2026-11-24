@@ -26,6 +26,7 @@ import random
 
 import cocotb
 import numpy as np
+from numpy.lib.stride_tricks import as_strided
 from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, FallingEdge, RisingEdge
 
@@ -42,7 +43,7 @@ DONE_COUNT = 0x08
 PASS_REM = 0x0C
 SRC_ADDR_HI = 0x10
 DST_ADDR_HI = 0x14
-RSVD_18 = 0x18
+ROW_REM = 0x18
 RSVD_1C = 0x1C
 DESC_BASE = 0x20  # W0..W7: SRC_ADDR, DST_ADDR, SRC_STRIDE, DST_STRIDE,
 #                 ROW_BYTES, ROWS, PLANE_STRIDE, CFG
@@ -104,14 +105,44 @@ def deint_descriptor(src, dst, area_size, n_channels, elem_size):
     ]
 
 
-def golden_planes(src_bytes, n_areas, elem_size):
-    """Return a list of n_areas plane byte-strings."""
-    if n_areas == 1:
-        return [bytes(src_bytes)]
-    dtype = {1: np.uint8, 2: np.uint16, 4: np.uint32, 8: np.uint64}[elem_size]
-    elems = np.frombuffer(src_bytes, dtype=dtype)
-    planes = elems.reshape(-1, n_areas).T
-    return [planes[j].tobytes() for j in range(n_areas)]
+def expected_dst_image(before, planes, words):
+    """before (the pattern over the destination extent) with the golden rows written in.
+
+    planes is (n_channels, rows, row_bytes) for DE-INTERLEAVE, (rows, row_bytes) for COPY.
+    """
+    dst_stride, plane_stride = words[3], words[6]
+    strides = (plane_stride, dst_stride,
+               1) if planes.ndim == 3 else (dst_stride, 1)
+    image = before.copy()
+    view = as_strided(
+        image, shape=planes.shape, strides=strides, writeable=True
+    )
+    view[...] = planes
+    return image
+
+
+def locate(off, words, n_planes):
+    """Decode a destination offset as (plane, row, byte), or "padding"."""
+    dst_stride, row_bytes, rows, plane_stride = words[3:7]
+    for j in range(n_planes):
+        for r in range(rows):
+            byte = off - j * plane_stride - r * dst_stride
+            if 0 <= byte < row_bytes:
+                return f"plane {j}, row {r}, byte {byte}"
+    return "padding"
+
+
+def assert_dst_image(dut, agent, words, expected, n_planes):
+    """Read the whole destination extent once and compare it with the expected image."""
+    actual = agent.read(words[1], len(expected))
+    if not np.array_equal(actual, expected):
+        off = int(np.flatnonzero(actual != expected)[0])
+        where = locate(off, words, n_planes)
+        dut._log.error(
+            f"first mismatch at dst+{off} ({where}): expected "
+            f"{list(expected[off:off + 8])}, actual {list(actual[off:off + 8])}"
+        )
+        assert False, f"destination mismatch at dst+{off} ({where}), {words}"
 
 
 async def tl_device_access(dut, opcode, addr, size, mask, data=0):
@@ -251,6 +282,8 @@ class TlulMemoryAgent:
         self.puts = 0
         self.puts_with_gets_pending = 0  # Puts accepted while a Get response was still owed
         self.error_addrs = set()
+        self.accesses = []  # (opcode, addr, mask) of every accepted A beat
+        self.read_region = None  # (lo, hi): when set, every Get must lie inside
 
     # ------------------------------------------------------------- signals
 
@@ -275,9 +308,12 @@ class TlulMemoryAgent:
         return np.array([self.mem.get(addr + i, 0) for i in range(n_bytes)],
                         dtype=np.uint8)
 
-    def touched(self, addr, n_bytes):
-        """True if any byte in the range has ever been written."""
-        return any((addr + i) in self.mem for i in range(n_bytes))
+    def fill_pattern(self, addr, n_bytes, pattern=None):
+        """Fill a destination with a random non-zero pattern; returns it."""
+        if pattern is None:
+            pattern = np.random.randint(1, 256, size=n_bytes, dtype=np.uint8)
+        self.preload(addr, pattern.tobytes())
+        return pattern
 
     # ----------------------------------------------------------- internals
 
@@ -310,8 +346,15 @@ class TlulMemoryAgent:
 
         error = addr in self.error_addrs
         latency = random.randint(self.min_latency, self.max_latency)
+        self.accesses.append((opcode, addr, mask))
 
         if opcode == OP_A_GET:
+            if self.read_region is not None:
+                lo, hi = self.read_region
+                assert lo <= addr and addr + self.data_bytes <= hi, (
+                    f"Get at 0x{addr:08x} outside the allowed read region "
+                    f"[0x{lo:08x}, 0x{hi:08x})"
+                )
             self.gets += 1
             self.pending.append({
                 "source": source,
@@ -331,6 +374,10 @@ class TlulMemoryAgent:
                 assert mask == full, (
                     f"PutFullData with partial mask 0x{mask:x} "
                     f"at addr 0x{addr:08x}"
+                )
+            else:
+                assert mask != 0, (
+                    f"PutPartialData with zero mask at addr 0x{addr:08x}"
                 )
             if not error:
                 self._write_word(addr, data, mask)
@@ -475,7 +522,15 @@ async def run_and_check(
     if elem_size is None:
         elem_size = N if n_areas == 1 else 1
 
-    src_bytes = agent.preload_random(src, length).tobytes()
+    if n_areas == 1:
+        words = copy_descriptor(src, dst, length)
+        before = agent.fill_pattern(dst, copy_extent(words))
+    else:
+        words = deint_descriptor(
+            src, dst, length // n_areas, n_areas, elem_size
+        )
+        before = agent.fill_pattern(dst, deint2d_extent(words))
+    src_bytes = agent.preload_random(src, length)
     status = await dma_transfer(
         dut, agent, src, dst, length, n_areas, elem_size
     )
@@ -485,49 +540,28 @@ async def run_and_check(
         status & STATUS_ERROR
     ), f"unexpected error, status 0x{status:02x}"
 
-    # Planes are padded to a whole number of beats, so the destination has gaps.
-    area_size = length // n_areas
-    row_pitch = ((area_size + N - 1) // N) * N
-
-    for j, plane in enumerate(golden_planes(src_bytes, n_areas, elem_size)):
-        plane_dst = dst + j * row_pitch
-        actual = agent.read(plane_dst, area_size).tobytes()
-        if actual != plane:
-            diff = next(i for i in range(area_size) if actual[i] != plane[i])
-            dut._log.error(
-                f"len={length} n_areas={n_areas} elem={elem_size}: "
-                f"plane {j} first diff at byte {diff}"
-            )
-            dut._log.error(f"  expected {list(plane[diff:diff+8])}")
-            dut._log.error(f"  actual   {list(actual[diff:diff+8])}")
-            assert False, f"plane {j} mismatch"
-
-        # The gap after each plane must be untouched: proves maskAll works.
-        gap = row_pitch - area_size
-        if n_areas > 1 and gap:
-            assert not agent.touched(plane_dst + area_size, gap), (
-                f"plane {j}: drain wrote into the {gap}-byte gap after the plane"
-            )
+    if n_areas == 1:
+        check_rows(dut, agent, src_bytes, words, before)
+    else:
+        check_tile_planes(dut, agent, src_bytes, words, before)
 
     agent.assert_quiescent()
     assert dut.io_busy.value == 0, "busy still asserted after done"
 
 
 async def setup(dut, **agent_kwargs):
-    """Start the clock, reset, launch the memory agent."""
+    """Start the clock, reset, launch the memory agent. Seeds and logs the random seed."""
+    seed = getattr(cocotb, "RANDOM_SEED", None)
+    if seed is None:
+        seed = random.SystemRandom().randrange(1 << 32)
+    random.seed(seed)
+    np.random.seed(seed & 0xFFFFFFFF)
+    dut._log.info(f"random seed {seed} (reproduce with RANDOM_SEED={seed})")
     cocotb.start_soon(Clock(dut.clock, CLK_PERIOD_NS, unit="ns").start())
     agent = TlulMemoryAgent(dut, **agent_kwargs)
     cocotb.start_soon(agent.run())
     await reset_dut(dut)
     return agent
-
-
-@cocotb.test()
-async def test_dma_smoke(dut):
-    """Single beat, single chunk. If this fails nothing else matters."""
-    agent = await setup(dut)
-    await run_and_check(dut, agent, length=N)
-    dut._log.info("smoke PASSED")
 
 
 @cocotb.test()
@@ -545,36 +579,8 @@ async def test_dma_partial_tail(dut):
     agent = await setup(dut)
     for length in (1, 2, N - 1, N + 1, 3 * N + 7):
         dst = DST_BASE + 0x1000 * length  # fresh region each time
-        expected = agent.preload_random(SRC_BASE, length)
-        status = await dma_transfer(dut, agent, SRC_BASE, dst, length)
-        assert status & STATUS_DONE
-
-        actual = agent.read(dst, length)
-        assert np.array_equal(actual, expected), f"data mismatch, len={length}"
-
-        # Bytes past len inside the final beat must not have been written.
-        tail = (N - (length % N)) % N
-        if tail:
-            assert not agent.touched(dst + length, tail), (
-                f"drain wrote {tail} bytes past len={length}"
-            )
-        agent.assert_quiescent()
+        await run_and_check(dut, agent, length=length, dst=dst)
         dut._log.info(f"partial tail len={length} PASSED")
-
-
-@cocotb.test()
-async def test_dma_multi_chunk(dut):
-    """len > buffer capacity. Proves the chunk loop and the done condition.
-
-    This is the test that catches a done condition gated only on the drain
-    engine: remaining hits zero when fill ACCEPTS the last chunk, at which
-    point drain has not started and is therefore idle.
-    """
-    agent = await setup(dut)
-    for chunks in (2, 3, 5):
-        length = chunks * BUF_BYTES
-        await run_and_check(dut, agent, length=length)
-        dut._log.info(f"multi chunk, {chunks} chunks PASSED")
 
 
 @cocotb.test()
@@ -590,87 +596,6 @@ async def test_dma_multi_chunk_partial(dut):
                               expected), (f"data mismatch, len={length}")
         agent.assert_quiescent()
         dut._log.info(f"multi chunk partial len={length} PASSED")
-
-
-@cocotb.test()
-async def test_dma_back_to_back(dut):
-    """Several transfers with no reset between. Proves counters clear."""
-    agent = await setup(dut)
-    for i in range(8):
-        length = random.choice([N, 3 * N, BUF_BYTES, BUF_BYTES + N + 3])
-        src = SRC_BASE + i * 0x10000
-        dst = DST_BASE + i * 0x10000
-        await run_and_check(dut, agent, length=length, src=src, dst=dst)
-    dut._log.info("back to back PASSED")
-
-
-@cocotb.test()
-async def test_dma_align_error(dut):
-    """Misaligned src or dst sets align_error and issues no bus traffic."""
-    agent = await setup(dut)
-
-    for src, dst in ((SRC_BASE + 1, DST_BASE), (SRC_BASE, DST_BASE + 4)):
-        gets_before, puts_before = agent.gets, agent.puts
-        status = await dma_transfer(dut, agent, src, dst, N)
-
-        assert status & STATUS_ERROR, "expected error"
-        assert status & STATUS_ALIGN_ERR, "expected align_error bit"
-        assert not (status & STATUS_DONE), "done set on a rejected transfer"
-        assert agent.gets == gets_before and agent.puts == puts_before, (
-            "rejected transfer still issued bus traffic"
-        )
-        dut._log.info(f"align error src=0x{src:x} dst=0x{dst:x} PASSED")
-
-
-@cocotb.test()
-async def test_dma_cfg_error(dut):
-    """Unsupported descriptor configurations set cfg_error."""
-    agent = await setup(dut)
-
-    cases = [
-        ("ROW_BYTES == 0", copy_descriptor(SRC_BASE, DST_BASE, 0)),
-        (
-            "XFER_WIDTH > gMax", [
-                SRC_BASE, DST_BASE, 0, 0, 48, 1, 48,
-                make_cfg(MODE_DEINT, GMAX + 1, 3)
-            ]
-        ),
-        (
-            "N_CHANNELS > N", [
-                SRC_BASE, DST_BASE, 0, 0, 48, 1, 48,
-                make_cfg(MODE_DEINT, 0, N + 1)
-            ]
-        ),
-    ]
-
-    for name, words in cases:
-        gets_before, puts_before = agent.gets, agent.puts
-        await submit(dut, words)
-        status = await wait_done(dut, 500)
-
-        assert status & STATUS_ERROR, f"{name}: expected error"
-        assert status & STATUS_CFG_ERR, f"{name}: expected cfg_error bit"
-        assert agent.gets == gets_before and agent.puts == puts_before, (
-            f"{name}: rejected transfer still issued bus traffic"
-        )
-        dut._log.info(f"cfg error [{name}] PASSED")
-
-
-@cocotb.test()
-async def test_dma_cfg_error_area_size_zero(dut):
-    """A de-interleave with ROW_BYTES == 0 sets cfg_error and issues no traffic."""
-    agent = await setup(dut)
-    gets_before, puts_before = agent.gets, agent.puts
-
-    await submit(dut, deint_descriptor(SRC_BASE, DST_BASE, 0, 3, 1))
-    status = await wait_done(dut, 500)
-
-    assert status & STATUS_ERROR, f"expected error, got 0x{status:02x}"
-    assert status & STATUS_CFG_ERR, f"expected cfg_error, got 0x{status:02x}"
-    assert agent.gets == gets_before and agent.puts == puts_before, (
-        "rejected transfer still issued bus traffic"
-    )
-    dut._log.info("cfg error [area_size == 0] PASSED")
 
 
 @cocotb.test()
@@ -712,14 +637,6 @@ async def test_dma_randomized(dut):
         await run_and_check(dut, agent, length=length, src=src, dst=dst)
 
     dut._log.info("randomized PASSED")
-
-
-@cocotb.test()
-async def test_dma_strided_smoke(dut):
-    """RGB de-interleave, one pass, no ragged tail."""
-    agent = await setup(dut)
-    await run_and_check(dut, agent, length=48, n_areas=3, elem_size=1)
-    dut._log.info("strided smoke PASSED")
 
 
 @cocotb.test()
@@ -845,26 +762,6 @@ async def test_dma_bypass_bus_error(dut):
     dut._log.info("bypass bus error PASSED")
 
 
-@cocotb.test()
-async def test_dma_mode_switch(dut):
-    """Memcopy, strided, memcopy back to back: the switch between buffers is clean."""
-    agent = await setup(dut, min_latency=4, max_latency=40, reorder=True)
-    await run_and_check(dut, agent, length=1000, src=SRC_BASE, dst=DST_BASE)
-    await run_and_check(
-        dut,
-        agent,
-        length=120,
-        src=SRC_BASE + 0x4000,
-        dst=DST_BASE + 0x10000,
-        n_areas=3,
-        elem_size=1
-    )
-    await run_and_check(
-        dut, agent, length=777, src=SRC_BASE + 0x8000, dst=DST_BASE + 0x20000
-    )
-    dut._log.info("mode switch PASSED")
-
-
 def preload_rows(agent, src, rows, row_bytes, src_stride):
     """Random source covering every row, including each row's last-beat over-read."""
     return agent.preload_random(
@@ -880,27 +777,22 @@ async def copy_2d(dut, agent, words, push=push_vector):
     return await wait_done(dut, beats * (agent.max_latency + 16) + 1000)
 
 
-def check_rows(dut, agent, src_bytes, words):
-    """dst row r == src row r, and the bytes after each dst row are untouched."""
-    _, dst, src_stride, dst_stride, row_bytes, rows, _, _ = words
-    for r in range(rows):
-        expected = src_bytes[r * src_stride:r * src_stride + row_bytes]
-        actual = agent.read(dst + r * dst_stride, row_bytes)
-        if not np.array_equal(actual, expected):
-            bad = int(np.flatnonzero(actual != expected)[0])
-            dut._log.error(
-                f"row {r} byte {bad}: expected {list(expected[bad:bad + 8])}"
-            )
-            dut._log.error(
-                f"row {r} byte {bad}: actual   {list(actual[bad:bad + 8])}"
-            )
-            assert False, f"row {r} mismatch, descriptor {words}"
-        last = r == rows - 1
-        gap = (round_up(row_bytes) if last else dst_stride) - row_bytes
-        if gap:
-            assert not agent.touched(dst + r * dst_stride + row_bytes, gap), (
-                f"row {r}: drain wrote into the {gap}-byte gap after the row"
-            )
+def copy_extent(words):
+    """Destination bytes a COPY may touch, including each row's last-beat padding."""
+    dst_stride, row_bytes, rows = words[3], words[4], words[5]
+    return (rows - 1) * dst_stride + round_up(row_bytes)
+
+
+def check_rows(dut, agent, src_bytes, words, before):
+    """The COPY destination extent equals before with the source rows written in."""
+    src_stride, row_bytes, rows = words[2], words[4], words[5]
+    src_rows = as_strided(
+        np.asarray(src_bytes, dtype=np.uint8),
+        shape=(rows, row_bytes),
+        strides=(src_stride, 1)
+    )
+    expected = expected_dst_image(before, src_rows, words)
+    assert_dst_image(dut, agent, words, expected, 1)
 
 
 async def run_2d_copy(
@@ -908,12 +800,15 @@ async def run_2d_copy(
 ):
     src_bytes = preload_rows(agent, src, rows, row_bytes, src_stride)
     words = copy_descriptor(src, dst, row_bytes, rows, src_stride, dst_stride)
+    before = agent.fill_pattern(dst, copy_extent(words))
+    agent.read_region = (src, src + len(src_bytes))
     status = await copy_2d(dut, agent, words)
+    agent.read_region = None
     assert status & STATUS_DONE, f"expected done, got 0x{status:02x}, {words}"
     assert not (
         status & STATUS_ERROR
     ), f"unexpected error 0x{status:02x}, {words}"
-    check_rows(dut, agent, src_bytes, words)
+    check_rows(dut, agent, src_bytes, words, before)
     agent.assert_quiescent()
     assert dut.io_busy.value == 0, "busy still asserted after done"
 
@@ -977,11 +872,12 @@ async def test_dma_push_scalar_vs_vector(dut):
         words = copy_descriptor(
             SRC_BASE, dst, row_bytes, rows, src_stride, dst_stride
         )
+        before = agent.fill_pattern(dst, copy_extent(words))
         status = await copy_2d(dut, agent, words, push)
         assert status & STATUS_DONE and not (status & STATUS_ERROR), (
             f"{push.__name__}: status 0x{status:02x}"
         )
-        check_rows(dut, agent, src_bytes, words)
+        check_rows(dut, agent, src_bytes, words, before)
         results.append([
             agent.read(dst + r * dst_stride, row_bytes) for r in range(rows)
         ])
@@ -1088,8 +984,12 @@ async def test_dma_submit_rejects(dut):
             "MODE=3", [SRC_BASE, DST_BASE, 0, 0, 64, 1, 0,
                        make_cfg(3)], STATUS_CFG_ERR
         ),
-        ("DE-INTERLEAVE ROWS=2", deint(2, 3), STATUS_CFG_ERR),
         ("DE-INTERLEAVE N_CHANNELS=1", deint(1, 1), STATUS_CFG_ERR),
+        (
+            "ROW_BYTES not a multiple of element size",
+            [SRC_BASE, DST_BASE, 0, 0, 47, 1, 48,
+             make_cfg(MODE_DEINT, 1, 3)], STATUS_CFG_ERR
+        ),
         (
             "ROWS=0", copy_descriptor(SRC_BASE, DST_BASE, 64,
                                       rows=0), STATUS_CFG_ERR
@@ -1104,6 +1004,32 @@ async def test_dma_submit_rejects(dut):
                 SRC_BASE, DST_BASE, 64, rows=2, src_stride=72, dst_stride=64
             ),
             STATUS_ALIGN_ERR,
+        ),
+        (
+            "unaligned DST",
+            copy_descriptor(SRC_BASE, DST_BASE + 4, 64),
+            STATUS_ALIGN_ERR,
+        ),
+        (
+            "XFER_WIDTH > gMax",
+            [
+                SRC_BASE, DST_BASE, 0, 0, 48, 1, 48,
+                make_cfg(MODE_DEINT, GMAX + 1, 3)
+            ],
+            STATUS_CFG_ERR,
+        ),
+        (
+            "N_CHANNELS > N",
+            [
+                SRC_BASE, DST_BASE, 0, 0, 48, 1, 48,
+                make_cfg(MODE_DEINT, 0, N + 1)
+            ],
+            STATUS_CFG_ERR,
+        ),
+        (
+            "DE-INTERLEAVE ROW_BYTES=0",
+            deint_descriptor(SRC_BASE, DST_BASE, 0, 3, 1),
+            STATUS_CFG_ERR,
         ),
     ]
     # submit() writes CTRL = ENABLE | CLEAR_ERROR first, so each case starts error-free.
@@ -1174,7 +1100,7 @@ async def test_dma_csr_readback(dut):
         got = await csr_read(dut, DESC_BASE + 4 * i)
         assert got == value, f"W{i}: read 0x{got:08x}, expected 0x{value:08x}"
 
-    for addr in (SRC_ADDR_HI, DST_ADDR_HI, RSVD_18, RSVD_1C):
+    for addr in (SRC_ADDR_HI, DST_ADDR_HI, ROW_REM, RSVD_1C):
         await csr_write(dut, addr, 0xFFFFFFFF)
         got = await csr_read(dut, addr)
         assert got == 0, f"reserved 0x{addr:02x} read 0x{got:08x}"
@@ -1186,3 +1112,375 @@ async def test_dma_csr_readback(dut):
 
     assert agent.gets == 0 and agent.puts == 0, "register accesses issued bus traffic"
     dut._log.info("csr readback PASSED")
+
+
+def deint2d_descriptor(
+    src, dst, rows, row_bytes, n_channels, elem_size, src_stride, dst_stride,
+    plane_stride
+):
+    """W0..W7 for a 2-D de-interleave: rows of n_channels x row_bytes source bytes."""
+    return [
+        src, dst, src_stride, dst_stride, row_bytes, rows, plane_stride,
+        make_cfg(MODE_DEINT,
+                 elem_size.bit_length() - 1, n_channels)
+    ]
+
+
+def deint2d_src_span(rows, row_bytes, n_channels, src_stride):
+    """Source bytes the fill reads: whole passes of n_channels beats on every row."""
+    return (rows - 1) * src_stride + round_up(row_bytes) * n_channels
+
+
+def golden_tile_planes(src_bytes, words):
+    """Cut the tile, reshape to (rows, pixels, channels), transpose to (channels, rows, pixels)."""
+    _, _, src_stride, _, row_bytes, rows, _, cfg = words
+    n_channels = (cfg >> 5) & 0x1F
+    elem_size = 1 << ((cfg >> 2) & 0x7)
+    dtype = {1: np.uint8, 2: np.uint16, 4: np.uint32, 8: np.uint64}[elem_size]
+    tile = as_strided(
+        np.asarray(src_bytes, dtype=np.uint8),
+        shape=(rows, n_channels * row_bytes),
+        strides=(src_stride, 1)
+    )
+    pixels = row_bytes // elem_size
+    elems = np.ascontiguousarray(tile).view(dtype).reshape(
+        rows, pixels, n_channels
+    )
+    planes = np.ascontiguousarray(elems.transpose(2, 0, 1))
+    return planes.view(np.uint8).reshape(n_channels, rows, row_bytes)
+
+
+def deint2d_extent(words):
+    """Destination bytes a 2-D de-interleave may touch, including beat padding."""
+    dst_stride, row_bytes, rows, plane_stride, cfg = words[3:8]
+    n_channels = (cfg >> 5) & 0x1F
+    return ((n_channels - 1) * plane_stride + (rows - 1) * dst_stride +
+            round_up(row_bytes))
+
+
+def check_tile_planes(dut, agent, src_bytes, words, before):
+    """The destination extent equals before with plane j row r at j*PLANE_STRIDE + r*DST_STRIDE."""
+    planes = golden_tile_planes(src_bytes, words)
+    expected = expected_dst_image(before, planes, words)
+    assert_dst_image(dut, agent, words, expected, planes.shape[0])
+
+
+def deint2d_timeout(words, agent):
+    rows, row_bytes, cfg = words[5], words[4], words[7]
+    n_channels = (cfg >> 5) & 0x1F
+    beats = rows * (round_up(row_bytes) // N) * n_channels
+    return 2 * beats * (agent.max_latency + 16) + 1000
+
+
+async def deint2d(dut, agent, words, push=push_vector):
+    """Submit a DE-INTERLEAVE descriptor and wait for it; returns the STATUS word."""
+    await submit(dut, words, push)
+    return await wait_done(dut, deint2d_timeout(words, agent))
+
+
+async def run_deint2d(
+    dut, agent, src, dst, rows, row_bytes, n_channels, elem_size, src_stride,
+    dst_stride, plane_stride
+):
+    src_bytes = agent.preload_random(
+        src, deint2d_src_span(rows, row_bytes, n_channels, src_stride)
+    )
+    words = deint2d_descriptor(
+        src, dst, rows, row_bytes, n_channels, elem_size, src_stride,
+        dst_stride, plane_stride
+    )
+    before = agent.fill_pattern(dst, deint2d_extent(words))
+    agent.read_region = (
+        src, src + deint2d_src_span(rows, row_bytes, n_channels, src_stride)
+    )
+    status = await deint2d(dut, agent, words)
+    agent.read_region = None
+    assert status & STATUS_DONE, f"expected done, got 0x{status:02x}, {words}"
+    assert not (
+        status & STATUS_ERROR
+    ), f"unexpected error 0x{status:02x}, {words}"
+    check_tile_planes(dut, agent, src_bytes, words, before)
+    agent.assert_quiescent()
+    assert dut.io_busy.value == 0, "busy still asserted after done"
+    return words, src_bytes
+
+
+def puts_of(agent):
+    return [(op, a, m) for op, a, m in agent.accesses if op != OP_A_GET]
+
+
+@cocotb.test()
+async def test_dma_deint2d_worked_example(dut):
+    """RGB tile, 4 rows x 16 px from column 32 of a 100 px image with 304-byte rows."""
+    agent = await setup(dut)
+    await run_deint2d(
+        dut, agent, SRC_BASE + 96, DST_BASE, 4, 16, 3, 1, 304, 16, 64
+    )
+    dut._log.info("2-D de-interleave worked example PASSED")
+
+
+@cocotb.test()
+async def test_dma_deint2d_ragged(dut):
+    """Ragged and exact plane rows: the last pass of every row masks all of its beats."""
+    agent = await setup(dut)
+    for k, (row_bytes, rows) in enumerate(
+        ((10, 4), (16, 3), (40, 3), (48, 2))):
+        passes = round_up(row_bytes) // N
+        dst_stride = round_up(row_bytes)
+        agent.accesses.clear()
+        await run_deint2d(
+            dut, agent, SRC_BASE, DST_BASE + k * 0x10000, rows, row_bytes, 3,
+            1, 304, dst_stride, rows * dst_stride
+        )
+        dut._log.info(
+            f"ragged ROW_BYTES={row_bytes}: {passes} pass(es)/row PASSED"
+        )
+
+
+@cocotb.test()
+async def test_dma_deint2d_rgba_16bit(dut):
+    """RGBA (4 channels) and 16-bit channels (XFER_WIDTH=1)."""
+    agent = await setup(dut)
+    cases = [(4, 1, 32, 6), (3, 2, 32, 4), (4, 2, 24, 3)]
+    for k, (n_channels, elem_size, row_bytes, rows) in enumerate(cases):
+        src_stride = round_up(n_channels * row_bytes) + 32
+        dst_stride = round_up(row_bytes)
+        await run_deint2d(
+            dut, agent, SRC_BASE, DST_BASE + k * 0x10000, rows, row_bytes,
+            n_channels, elem_size, src_stride, dst_stride, rows * dst_stride
+        )
+        dut._log.info(
+            f"N_CHANNELS={n_channels} elem={elem_size} ROW_BYTES={row_bytes} "
+            f"ROWS={rows} PASSED"
+        )
+
+
+@cocotb.test()
+async def test_dma_deint2d_row_interleaved(dut):
+    """PLANE_STRIDE=16, DST_STRIDE=48: R0 G0 B0 R1 G1 B1 ... in the destination."""
+    agent = await setup(dut)
+    rows = 4
+    await run_deint2d(
+        dut, agent, SRC_BASE, DST_BASE, rows, 16, 3, 1, 304, 48, 16
+    )
+
+    await run_deint2d(
+        dut, agent, SRC_BASE, DST_BASE + 0x10000, rows, 10, 3, 1, 304, 48, 16
+    )
+    dut._log.info("row-interleaved planes PASSED")
+
+
+@cocotb.test()
+async def test_dma_deint2d_rows1_matches_1d(dut):
+    """ROWS=1 through the 2-D descriptor writes the same bytes as the 1-D path."""
+    agent = await setup(dut)
+    for k, (length, n_channels, elem_size) in enumerate(
+        ((120, 3, 1), (96, 4, 2), (200, 5, 8))):
+        area = length // n_channels
+        pitch = round_up(area)
+        span = n_channels * pitch
+        dst_1d = DST_BASE + k * 0x20000
+        dst_2d = dst_1d + 0x10000
+        # Same random pattern in both destinations, padding included.
+        pattern = agent.fill_pattern(dst_1d, span)
+        agent.fill_pattern(dst_2d, span, pattern)
+        src_bytes = agent.preload_random(SRC_BASE, length)
+
+        status = await dma_transfer(
+            dut, agent, SRC_BASE, dst_1d, length, n_channels, elem_size
+        )
+        assert status & STATUS_DONE and not (status & STATUS_ERROR), (
+            f"1-D status 0x{status:02x}"
+        )
+        # Strides are ignored with one row, so unaligned values must not matter.
+        words = deint2d_descriptor(
+            SRC_BASE, dst_2d, 1, area, n_channels, elem_size, 7, 9, pitch
+        )
+        status = await deint2d(dut, agent, words)
+        assert status & STATUS_DONE and not (status & STATUS_ERROR), (
+            f"2-D status 0x{status:02x}"
+        )
+
+        got_1d = agent.read(dst_1d, span)
+        got_2d = agent.read(dst_2d, span)
+        assert np.array_equal(
+            got_1d, got_2d
+        ), (f"len={length} n={n_channels}: 2-D ROWS=1 differs from 1-D")
+        expected = expected_dst_image(
+            pattern, golden_tile_planes(src_bytes, words), words
+        )
+        assert np.array_equal(
+            got_2d, expected
+        ), (f"len={length} n={n_channels}: span != golden planes + pattern")
+        agent.assert_quiescent()
+        dut._log.info(
+            f"ROWS=1 len={length} n={n_channels} elem={elem_size} PASSED"
+        )
+
+
+@cocotb.test()
+async def test_dma_deint2d_randomized(dut):
+    """Random 2-D de-interleave descriptors with reordering, latency and backpressure."""
+    agent = await setup(
+        dut, min_latency=4, max_latency=40, reorder=True, p_a_ready=0.7
+    )
+    for i in range(30):
+        n_channels = random.randint(2, N)
+        elem_size = random.choice([1, 2, 4, 8])
+        row_bytes = elem_size * random.randint(1, 96 // elem_size)
+        rows = random.randint(1, 8)
+        # Source rows may overlap; only the destination must not.
+        src_stride = N * random.randint(
+            0,
+            round_up(n_channels * row_bytes) // N + 4
+        )
+        packed = random.random() < 0.5
+        if packed:
+            dst_stride = round_up(row_bytes) + N * random.randint(0, 2)
+            plane_stride = rows * dst_stride + N * random.randint(0, 2)
+        else:
+            plane_stride = round_up(row_bytes) + N * random.randint(0, 2)
+            dst_stride = n_channels * plane_stride + N * random.randint(0, 2)
+        src = SRC_BASE + random.randint(0, 64) * N
+        dst = DST_BASE + (i + 1) * 0x40000
+        dut._log.info(
+            f"[{i + 1:02d}/30] n={n_channels} elem={elem_size} "
+            f"row_bytes={row_bytes} rows={rows} src_stride={src_stride} "
+            f"dst_stride={dst_stride} plane_stride={plane_stride} "
+            f"{'packed' if packed else 'row-interleaved'}"
+        )
+        await run_deint2d(
+            dut, agent, src, dst, rows, row_bytes, n_channels, elem_size,
+            src_stride, dst_stride, plane_stride
+        )
+    dut._log.info("2-D de-interleave randomized PASSED")
+
+
+async def wait_idle(dut):
+    for _ in range(200):
+        if int(dut.io_busy.value) == 0:
+            return
+        await RisingEdge(dut.clock)
+    assert False, "busy still high 200 cycles after the job ended"
+
+
+@cocotb.test()
+async def test_dma_deint2d_bus_error(dut):
+    """A Get error mid-tile aborts cleanly; after CLEAR_ERROR a clean job succeeds."""
+    agent = await setup(dut, min_latency=5, max_latency=15)
+    rows, row_bytes, n_channels, src_stride = 6, 48, 3, 160
+    agent.preload_random(
+        SRC_BASE, deint2d_src_span(rows, row_bytes, n_channels, src_stride)
+    )
+    # Row 3, pass 1, beat 1.
+    agent.error_addrs.add(SRC_BASE + 3 * src_stride + n_channels * N + N)
+    words = deint2d_descriptor(
+        SRC_BASE, DST_BASE, rows, row_bytes, n_channels, 1, src_stride, 48,
+        rows * 48
+    )
+    status = await deint2d(dut, agent, words)
+    assert status & STATUS_XFER_ERR, f"expected xfer_error, got 0x{status:02x}"
+    assert not (
+        status & STATUS_DONE
+    ), f"done set on a failed transfer, 0x{status:02x}"
+
+    await wait_idle(dut)
+    await ClockCycles(dut.clock, 2)
+    agent.assert_quiescent()
+    assert await csr_read(dut, PASS_REM) == 0, "PASS_REM not 0 after abort"
+    assert await csr_read(dut, ROW_REM) == 0, "ROW_REM not 0 after abort"
+
+    agent.error_addrs.clear()
+    await run_deint2d(
+        dut, agent, SRC_BASE, DST_BASE + 0x10000, rows, row_bytes, n_channels,
+        1, src_stride, 48, rows * 48
+    )
+    dut._log.info("2-D de-interleave bus error PASSED")
+
+
+@cocotb.test()
+async def test_dma_mode_switch_2d(dut):
+    """COPY -> 2-D DE-INTERLEAVE -> COPY back to back."""
+    agent = await setup(dut, min_latency=4, max_latency=40, reorder=True)
+    await run_2d_copy(dut, agent, SRC_BASE, DST_BASE, 5, 40, 64, 48)
+    await run_deint2d(
+        dut, agent, SRC_BASE + 0x4000, DST_BASE + 0x10000, 4, 40, 3, 1, 304,
+        48, 4 * 48
+    )
+    await run_2d_copy(
+        dut, agent, SRC_BASE + 0x8000, DST_BASE + 0x20000, 7, 100, 112, 112
+    )
+    dut._log.info("2-D mode switch PASSED")
+
+
+async def sample_remaining(dut):
+    """Poll STATUS until done or error, sampling (PASS_REM, ROW_REM) each round."""
+    samples = []
+    while True:
+        status = await csr_read(dut, STATUS)
+        if status & (STATUS_DONE | STATUS_ERROR):
+            return status, samples
+        pass_rem = await csr_read(dut, PASS_REM)
+        row_rem = await csr_read(dut, ROW_REM)
+        samples.append((pass_rem, row_rem))
+        assert len(samples) < 5000, "job did not finish"
+
+
+async def assert_rem_idle(dut):
+    await wait_idle(dut)
+    assert await csr_read(dut, PASS_REM) == 0, "PASS_REM not 0 when idle"
+    assert await csr_read(dut, ROW_REM) == 0, "ROW_REM not 0 when idle"
+
+
+@cocotb.test()
+async def test_dma_pass_row_rem(dut):
+    """PASS_REM and ROW_REM count down during a slow job and read 0 when idle."""
+    agent = await setup(dut, min_latency=40, max_latency=40)
+    await assert_rem_idle(dut)
+
+    rows, row_bytes, n_channels = 4, 48, 3
+    passes = round_up(row_bytes) // N
+    agent.preload_random(
+        SRC_BASE, deint2d_src_span(rows, row_bytes, n_channels, 160)
+    )
+    await submit(
+        dut,
+        deint2d_descriptor(
+            SRC_BASE, DST_BASE, rows, row_bytes, n_channels, 1, 160, 48,
+            rows * 48
+        )
+    )
+    status, samples = await sample_remaining(dut)
+    assert status & STATUS_DONE and not (status & STATUS_ERROR)
+    pass_rem = [p for p, _ in samples]
+    row_rem = [r for _, r in samples]
+    dut._log.info(f"DE-INTERLEAVE samples (PASS_REM, ROW_REM): {samples}")
+    assert all(a >= b for a, b in zip(row_rem, row_rem[1:])
+               ), (f"ROW_REM went up: {row_rem}")
+    assert len(set(row_rem) - {0}
+               ) >= 2, (f"ROW_REM did not count down: {sorted(set(row_rem))}")
+    assert len(set(pass_rem) - {0}) >= 2, (
+        f"PASS_REM did not count down: {sorted(set(pass_rem))}"
+    )
+    assert max(pass_rem) <= passes and max(row_rem) <= rows
+    await assert_rem_idle(dut)
+
+    # COPY: ROW_REM counts down too, PASS_REM stays 0.
+    copy_rows = 8
+    preload_rows(agent, SRC_BASE, copy_rows, 64, 64)
+    await submit(
+        dut,
+        copy_descriptor(SRC_BASE, DST_BASE + 0x10000, 64, copy_rows, 64, 64)
+    )
+    status, samples = await sample_remaining(dut)
+    assert status & STATUS_DONE and not (status & STATUS_ERROR)
+    row_rem = [r for _, r in samples]
+    dut._log.info(f"COPY samples (PASS_REM, ROW_REM): {samples}")
+    assert all(p == 0 for p, _ in samples), "PASS_REM non-zero in COPY"
+    assert all(a >= b for a, b in zip(row_rem, row_rem[1:])
+               ), (f"ROW_REM went up: {row_rem}")
+    assert max(row_rem) <= copy_rows and len(
+        set(row_rem)
+    ) >= 2, (f"ROW_REM did not count down in COPY: {row_rem}")
+    await assert_rem_idle(dut)
+    dut._log.info("PASS_REM / ROW_REM PASSED")

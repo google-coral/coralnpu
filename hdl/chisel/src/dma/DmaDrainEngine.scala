@@ -65,11 +65,12 @@ class DmaDrainEngine(p: TLULParameters) extends Module {
   val cleared = MakeValid(false.B, active.bits)
 
   // Four ways a job ends:
-  // 1. Normal completion : passEnd && lastPass : jobEnd
+  // 1. Normal completion : last pass of the last row : jobEnd
   // 2. Abort arrived mid pass, drain finishes the pass it is on and then stops: passEnd && io.abort
   // 3. Aborted while drain was between passes with an empty buffer: abortIdle
   // 4. Bypass: no Put outstanding, and all beats issued or a bus error: bpJobEnd
-  val jobEnd    = passEnd && lastPass
+  val lastRow   = status.row === active.bits.rows - 1.U
+  val jobEnd    = passEnd && lastPass && lastRow
   val abortIdle =
     io.abort && active.valid && !active.bits.bypass && (status.issued === 0.U) && io.bufIdle
   val clearNow = jobEnd || (passEnd && io.abort) || abortIdle || bpJobEnd
@@ -89,19 +90,26 @@ class DmaDrainEngine(p: TLULParameters) extends Module {
   jobStart.passRemaining := io.descriptor.bits.passes
   jobStart.passBase      := io.descriptor.bits.dstAddr
   jobStart.addr          := io.descriptor.bits.dstAddr
+  jobStart.rowBase       := io.descriptor.bits.dstAddr
   jobStart.row           := 0.U
   jobStart.beat          := 0.U
   jobStart.putTag        := 0.U
   jobStart.outstanding   := 0.U
 
+  // Inside a row each pass moves passBase by passAdvance; the last pass of a row moves
+  // to the next row: rowBase += dstStride, passes reload.
+  val nextRowBase  = status.rowBase + active.bits.dstStride
+  val nextPassBase = Mux(lastPass, nextRowBase, status.passBase + active.bits.passAdvance)
+
   val nextPass = Wire(new DrainStatus(p))
   nextPass.issued        := 0.U
   nextPass.received      := 0.U
   nextPass.errSticky     := status.errSticky
-  nextPass.passRemaining := status.passRemaining - 1.U
-  nextPass.passBase      := status.passBase + active.bits.passAdvance
-  nextPass.addr          := status.passBase + active.bits.passAdvance
-  nextPass.row           := 0.U
+  nextPass.passRemaining := Mux(lastPass, active.bits.passes, status.passRemaining - 1.U)
+  nextPass.passBase      := nextPassBase
+  nextPass.addr          := nextPassBase
+  nextPass.rowBase       := Mux(lastPass, nextRowBase, status.rowBase)
+  nextPass.row           := status.row + lastPass.asUInt
   nextPass.beat          := 0.U
   nextPass.putTag        := 0.U
   nextPass.outstanding   := 0.U
@@ -123,9 +131,10 @@ class DmaDrainEngine(p: TLULParameters) extends Module {
       io.tl.a.fire -> (status.addr + active.bits.rowPitch)
     )
   )
-  advanced.row    := Mux(bpRowEnd, status.row + 1.U, status.row)
-  advanced.beat   := MuxCase(status.beat, Seq(bpRowEnd -> 0.U, bpPutFire -> (status.beat + 1.U)))
-  advanced.putTag := Mux(bpPutFire, status.putTag + 1.U, status.putTag)
+  advanced.rowBase := status.rowBase
+  advanced.row     := Mux(bpRowEnd, status.row + 1.U, status.row)
+  advanced.beat    := MuxCase(status.beat, Seq(bpRowEnd -> 0.U, bpPutFire -> (status.beat + 1.U)))
+  advanced.putTag  := Mux(bpPutFire, status.putTag + 1.U, status.putTag)
   advanced.outstanding := status.outstanding + bpPutFire.asUInt - bpAckFire.asUInt
 
   status := MuxUpTo1H(
@@ -148,10 +157,10 @@ class DmaDrainEngine(p: TLULParameters) extends Module {
   assert(!bpAckFire || (status.outstanding =/= 0.U), "Bypass ack with no Put outstanding")
   assert(!io.beat.fire || active.valid, "Beat consumed outside a drain")
   assert(
-    !io.descriptor.fire || !d.bypass || ((d.rows =/= 0.U) && (d.beatsPerRow =/= 0.U)),
-    "Bypass job with zero rows or beats"
+    !io.descriptor.fire || ((d.rows =/= 0.U) && (!d.bypass || (d.beatsPerRow =/= 0.U))),
+    "Job with zero rows, or bypass job with zero beats"
   )
-  DmaChecks.aligned(p, io.descriptor.fire && d.bypass && (d.rows > 1.U), d.dstStride, "dstStride")
+  DmaChecks.aligned(p, io.descriptor.fire && (d.rows > 1.U), d.dstStride, "dstStride")
 
   // A zero rowPitch makes every beat of a pass overwrite the same address.
   assert(
@@ -172,8 +181,9 @@ class DmaDrainEngine(p: TLULParameters) extends Module {
   // ==========================================
   val canIssue = active.valid && moreToIssue && !active.bits.bypass
   val lastBeat = status.issued === beatsThisPass - 1.U
-  val useMask  = lastPass && (active.bits.maskAll || lastBeat)
-  val putMask  = MuxCase(
+  // passRemaining reloads per row, so lastPass is the last pass of every row.
+  val useMask = lastPass && (active.bits.maskAll || lastBeat)
+  val putMask = MuxCase(
     Fill(N, 1.U),
     Seq(
       (active.bits.bypass && bpLastBeatOfRow) -> active.bits.lastMask,

@@ -72,24 +72,16 @@ cocotb_test_suite(
 
 # BEGIN_TESTCASES_FOR_dma_core_cocotb_test
 DMA_CORE_TESTCASES = [
-    "test_dma_smoke",
     "test_dma_single_chunk",
     "test_dma_partial_tail",
-    "test_dma_multi_chunk",
     "test_dma_multi_chunk_partial",
-    "test_dma_back_to_back",
-    "test_dma_align_error",
-    "test_dma_cfg_error",
-    "test_dma_cfg_error_area_size_zero",
     "test_dma_source_integrity",
     "test_dma_randomized",
-    "test_dma_strided_smoke",
     "test_dma_strided_tail",
     "test_dma_error_gate",
     "test_dma_strided_randomized",
     "test_dma_bypass_used",
     "test_dma_bypass_bus_error",
-    "test_dma_mode_switch",
     "test_dma_2d_copy",
     "test_dma_2d_copy_randomized",
     "test_dma_push_scalar_vs_vector",
@@ -97,6 +89,15 @@ DMA_CORE_TESTCASES = [
     "test_dma_submit_disabled",
     "test_dma_submit_rejects",
     "test_dma_csr_readback",
+    "test_dma_deint2d_worked_example",
+    "test_dma_deint2d_ragged",
+    "test_dma_deint2d_rgba_16bit",
+    "test_dma_deint2d_row_interleaved",
+    "test_dma_deint2d_rows1_matches_1d",
+    "test_dma_deint2d_randomized",
+    "test_dma_deint2d_bus_error",
+    "test_dma_mode_switch_2d",
+    "test_dma_pass_row_rem",
 ]
 # END_TESTCASES_FOR_dma_core_cocotb_test
 

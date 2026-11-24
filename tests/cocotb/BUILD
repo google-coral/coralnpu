@@ -44,6 +44,7 @@ COCOTB_TEST_BINARY_TARGETS = glob(["**/*.elf"]) + glob(["**/*.o"]) + [
     ":dma_memcpy_test.elf",
     ":dma_strided_test.elf",
     ":dma_tile_test.elf",
+    ":dma_deint2d_test.elf",
     ":stress_test.elf",
     ":retire_buffer_full_illegal_inst.elf",
     ":cf_fault_retire_test.elf",
@@ -272,6 +273,7 @@ CORE_MINI_DMA_AXI_SIM_TESTCASES = [
     "core_mini_axi_dma_memcpy_test",
     "core_mini_axi_dma_strided_test",
     "core_mini_axi_dma_tile_test",
+    "core_mini_axi_dma_deint2d_test",
 ]
 # END_TESTCASES_FOR_core_mini_dma_axi_sim_cocotb
 
@@ -359,6 +361,7 @@ coralflow_test(
             "dma_memcpy_test",
             "dma_strided_test",
             "dma_tile_test",
+            "dma_deint2d_test",
             "fencei_test",
             "mem_sweep",
             "retire_buffer_full_illegal_inst",
@@ -739,6 +742,13 @@ coralnpu_v2_binary(
     name = "dma_tile_test",
     srcs = [
         "dma_tile_test.cc",
+    ],
+)
+
+coralnpu_v2_binary(
+    name = "dma_deint2d_test",
+    srcs = [
+        "dma_deint2d_test.cc",
     ],
 )
 

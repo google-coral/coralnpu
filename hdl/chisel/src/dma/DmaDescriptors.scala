@@ -60,7 +60,7 @@ class FillDescriptor(val p: TLULParameters) extends Bundle {
   // Beats the buffer takes per pass: N in memcopy, nAreas in strided.
   val stride        = UInt(DmaGeometry.sWidth(p).W)
   val lastPassBeats = UInt(DmaGeometry.sWidth(p).W) // Number of beats in the last pass
-  val passes        = UInt(DmaGeometry.pWidth(p).W)
+  val passes        = UInt(DmaGeometry.pWidth(p).W) // per row in DE-INTERLEAVE
   val logElemSize   = UInt(DmaGeometry.eWidth(p).W)
   // Memcopy streams through the bypass buffer; pass fields are then unused.
   val bypass      = Bool()
@@ -73,11 +73,11 @@ class DrainDescriptor(val p: TLULParameters) extends Bundle {
   val dstAddr       = UInt(p.a.W)
   val stride        = UInt(DmaGeometry.sWidth(p).W)
   val lastPassBeats = UInt(DmaGeometry.sWidth(p).W)
-  val passes        = UInt(DmaGeometry.pWidth(p).W)
+  val passes        = UInt(DmaGeometry.pWidth(p).W) // per row in DE-INTERLEAVE
   val rowPitch      = UInt(p.a.W)
   val passAdvance   = UInt(p.a.W)
-  // Byte enables for the last beat of each row in COPY, and of the final pass in strided;
-  // all-ones when ROW_BYTES is a whole multiple of p.w.
+  // Byte enables for the last beat of each row in COPY, and of the last pass of each row in
+  // DE-INTERLEAVE; all-ones when ROW_BYTES is a whole multiple of p.w.
   val lastMask    = UInt(p.w.W)
   val maskAll     = Bool()
   val bypass      = Bool()
@@ -93,8 +93,9 @@ class DrainStatus(val p: TLULParameters) extends Bundle {
   val passRemaining = UInt(DmaGeometry.pWidth(p).W)
   val passBase      = UInt(p.a.W) // row base in COPY
   val addr          = UInt(p.a.W)
-  // Bypass only: row and beat being issued, Put tag, and Puts not yet acked.
-  val row         = UInt(DmaGeometry.rowsBits.W)
+  val rowBase       = UInt(p.a.W) // DE-INTERLEAVE only
+  val row           = UInt(DmaGeometry.rowsBits.W)
+  // Bypass only: beat being issued, Put tag, and Puts not yet acked.
   val beat        = UInt(DmaGeometry.beatWidth(p).W)
   val putTag      = UInt(DmaGeometry.bypassTagWidth.W)
   val outstanding = UInt(DmaGeometry.outstandingWidth.W)
@@ -107,8 +108,9 @@ class FillStatus(val p: TLULParameters) extends Bundle {
   val errSticky     = Bool()
   val passRemaining = UInt(DmaGeometry.pWidth(p).W)
   val srcBase       = UInt(p.a.W) // row base in COPY
-  // Bypass only: row and beat being issued, and Gets not yet answered.
-  val row         = UInt(DmaGeometry.rowsBits.W)
+  val rowBase       = UInt(p.a.W) // DE-INTERLEAVE only
+  val row           = UInt(DmaGeometry.rowsBits.W)
+  // Bypass only: beat being issued, and Gets not yet answered.
   val beat        = UInt(DmaGeometry.beatWidth(p).W)
   val outstanding = UInt(DmaGeometry.outstandingWidth.W)
 }

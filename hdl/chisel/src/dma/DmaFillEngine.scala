@@ -41,7 +41,8 @@ class DmaFillEngine(p: TLULParameters) extends Module {
     }) // -> io.in
     val bypassAlloc   = Flipped(Decoupled(UInt(tagW.W)))
     val bypassWrite   = Valid(new BypassWrite(Vec(N, UInt(8.W)), tagW))
-    val passRemaining = Output(UInt(pWidth.W))
+    val passRemaining = Output(UInt(pWidth.W)) // in the current row
+    val rowRemaining  = Output(UInt(DmaGeometry.rowsBits.W))
     val abort         = Input(Bool())
     val busy          = Output(Bool())
     val error         = Output(Bool())
@@ -79,11 +80,12 @@ class DmaFillEngine(p: TLULParameters) extends Module {
   val cleared = MakeValid(false.B, active.bits)
 
   // Four ways a job ends:
-  // 1. Normal completion : passEnd && lastPass : jobEnd
+  // 1. Normal completion : last pass of the last row : jobEnd
   // 2. Abort arrived mid pass, fill finishes the pass it is fetching and then stops: passEnd && io.abort
   // 3. Aborted while fill was in config state: abortConfig
   // 4. Bypass: no Get outstanding, and all beats issued or a bus error: bpJobEnd
-  val jobEnd      = passEnd && lastPass
+  val lastRow     = status.row === active.bits.rows - 1.U
+  val jobEnd      = passEnd && lastPass && lastRow
   val abortConfig = config && io.abort
   val clearNow    = jobEnd || (passEnd && io.abort) || abortConfig || bpJobEnd
 
@@ -102,18 +104,23 @@ class DmaFillEngine(p: TLULParameters) extends Module {
   jobStart.errSticky := false.B
   jobStart.passRemaining := Mux(io.descriptor.bits.bypass, 0.U, io.descriptor.bits.passes)
   jobStart.srcBase       := io.descriptor.bits.srcAddr
+  jobStart.rowBase       := io.descriptor.bits.srcAddr
   jobStart.row           := 0.U
   jobStart.beat          := 0.U
   jobStart.outstanding   := 0.U
+
+  // The last pass of a row moves to the next row: rowBase += srcStride, passes reload.
+  val nextRowBase = status.rowBase + active.bits.srcStride
 
   val nextPass = Wire(new FillStatus(p))
   nextPass.cfgDone       := false.B
   nextPass.issued        := 0.U
   nextPass.received      := 0.U
   nextPass.errSticky     := status.errSticky
-  nextPass.passRemaining := status.passRemaining - 1.U
-  nextPass.srcBase       := status.srcBase + (active.bits.stride << p.z)
-  nextPass.row           := 0.U
+  nextPass.passRemaining := Mux(lastPass, active.bits.passes, status.passRemaining - 1.U)
+  nextPass.srcBase       := Mux(lastPass, nextRowBase, status.srcBase + (active.bits.stride << p.z))
+  nextPass.rowBase       := Mux(lastPass, nextRowBase, status.rowBase)
+  nextPass.row           := status.row + lastPass.asUInt
   nextPass.beat          := 0.U
   nextPass.outstanding   := 0.U
 
@@ -128,6 +135,7 @@ class DmaFillEngine(p: TLULParameters) extends Module {
   advanced.errSticky     := status.errSticky || (io.tl.d.fire && io.tl.d.bits.error)
   advanced.passRemaining := status.passRemaining
   advanced.srcBase       := Mux(bpRowEnd, status.srcBase + active.bits.srcStride, status.srcBase)
+  advanced.rowBase       := status.rowBase
   advanced.row           := Mux(bpRowEnd, status.row + 1.U, status.row)
   advanced.beat := MuxCase(status.beat, Seq(bpRowEnd -> 0.U, bpGetFire -> (status.beat + 1.U)))
   advanced.outstanding := status.outstanding + bpGetFire.asUInt - bpRespFire.asUInt
@@ -148,10 +156,10 @@ class DmaFillEngine(p: TLULParameters) extends Module {
     s"logElemSize must be less than or equal to $eMax"
   )
   assert(
-    !io.descriptor.fire || !d.bypass || ((d.rows =/= 0.U) && (d.beatsPerRow =/= 0.U)),
-    "Bypass job with zero rows or beats"
+    !io.descriptor.fire || ((d.rows =/= 0.U) && (!d.bypass || (d.beatsPerRow =/= 0.U))),
+    "Job with zero rows, or bypass job with zero beats"
   )
-  DmaChecks.aligned(p, io.descriptor.fire && d.bypass && (d.rows > 1.U), d.srcStride, "srcStride")
+  DmaChecks.aligned(p, io.descriptor.fire && (d.rows > 1.U), d.srcStride, "srcStride")
   assert(!io.tl.d.fire || issuing, "Response outside a fill")
   assert(!bpRespFire || (status.outstanding =/= 0.U), "Bypass response with no Get outstanding")
 
@@ -161,7 +169,8 @@ class DmaFillEngine(p: TLULParameters) extends Module {
   io.cfg.valid            := config
   io.cfg.bits.stride      := beatsThisPass
   io.cfg.bits.logElemSize := active.bits.logElemSize
-  io.passRemaining        := status.passRemaining
+  io.passRemaining        := Mux(active.valid, status.passRemaining, 0.U)
+  io.rowRemaining         := Mux(active.valid, active.bits.rows - status.row, 0.U)
 
 // ==========================================
 // A-CHANNEL — GET ISSUE
@@ -176,10 +185,9 @@ class DmaFillEngine(p: TLULParameters) extends Module {
   io.tl.a.bits.size   := p.z.U
   // Bypass tags each Get with its buffer slot, so the response lands in that slot.
   io.tl.a.bits.source := Mux(active.bits.bypass, io.bypassAlloc.bits, status.issued)
-  // The last pass always fetches a full stride × N bytes even when less is real.
-  // Software must allocate the source rounded up to the next multiple of
-  // n_areas × N; the padding need only be readable, not initialised, since the
-  // drain masks it off.
+  // The last pass of each row always fetches a full stride × N bytes even when less is
+  // real. Software must make each source row readable up to N_CHANNELS × N rounded up;
+  // the padding need only be readable, not initialised, since the drain masks it off.
   io.tl.a.bits.address := Mux(
     active.bits.bypass,
     status.srcBase + (status.beat << p.z),

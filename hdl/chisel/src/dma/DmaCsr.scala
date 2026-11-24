@@ -31,7 +31,7 @@ object DmaCsrAddrs {
   val PASS_REM     = 0x0c
   val SRC_ADDR_HI  = 0x10
   val DST_ADDR_HI  = 0x14
-  val RSVD_18      = 0x18
+  val ROW_REM      = 0x18
   val RSVD_1C      = 0x1c
   val SRC_ADDR     = 0x20
   val DST_ADDR     = 0x24
@@ -58,13 +58,15 @@ class DmaCsr(p: TLULParameters) extends Module {
   val lanesPerBeat = (8 * p.w) / regWidth
 
   val io = IO(new Bundle {
-    val tl            = Flipped(new TLULHost2Device[NoUser, NoUser](p))
-    val fillDesc      = Decoupled(new FillDescriptor(p))
-    val drainDesc     = Decoupled(new DrainDescriptor(p))
-    val fillBusy      = Input(Bool())
-    val drainBusy     = Input(Bool())
-    val engineError   = Input(Bool())
-    val passRemaining = Input(UInt(DmaGeometry.pWidth(p).W)) // from fill, for PASS_REM; 0 in bypass
+    val tl          = Flipped(new TLULHost2Device[NoUser, NoUser](p))
+    val fillDesc    = Decoupled(new FillDescriptor(p))
+    val drainDesc   = Decoupled(new DrainDescriptor(p))
+    val fillBusy    = Input(Bool())
+    val drainBusy   = Input(Bool())
+    val engineError = Input(Bool())
+    // PASS_REM and ROW_REM both come from the fill engine; each reads 0 when fill is idle.
+    val passRemaining = Input(UInt(DmaGeometry.pWidth(p).W)) // in the current row; 0 in bypass
+    val rowRemaining  = Input(UInt(DmaGeometry.rowsBits.W))
     val abort         = Output(Bool())                       // to both engines
     val busy          = Output(Bool())
     val error         = Output(Bool())
@@ -166,11 +168,13 @@ class DmaCsr(p: TLULParameters) extends Module {
     (mergedDeint && misaligned(merged.planeStride))
   val badShape = (merged.rows === 0.U) || (merged.rowBytes === 0.U)
   val badMode  = merged.cfg.mode >= DmaMode.Transpose.U
-  // De-interleave is 1-D only in this version, needs 2..N channels (one channel is a COPY),
-  // and its planes must fit their pitch.
+  // De-interleave needs 2..N channels (one channel is a COPY), whole elements in each
+  // plane row, and planes that fit their pitch.
+  val elemMask = (1.U(DmaGeometry.lenBits.W) << merged.cfg.xferWidth).asUInt - 1.U
   val badDeint = mergedDeint && (
-    (merged.rows =/= 1.U) || (merged.cfg.nChannels < 2.U) || (merged.cfg.nChannels > N.U) ||
-      (merged.cfg.xferWidth > gMax.U) || (merged.planeStride < (beatsOf(merged.rowBytes) << gMax))
+    (merged.cfg.nChannels < 2.U) || (merged.cfg.nChannels > N.U) ||
+      (merged.cfg.xferWidth > gMax.U) || (merged.rowBytes & elemMask).orR ||
+      (merged.planeStride < (beatsOf(merged.rowBytes) << gMax))
   )
   val cfgError = badShape || badMode || badDeint
 
@@ -214,6 +218,7 @@ class DmaCsr(p: TLULParameters) extends Module {
   fillMc.beatsPerRow := beatsPerRow
   fillMc.srcStride   := job.srcStride
 
+  // DE-INTERLEAVE walks rows of passes; passes and the tail mask are per plane row.
   val fillSt = Wire(new FillDescriptor(p))
   fillSt.srcAddr       := job.srcAddr
   fillSt.stride        := stStride
@@ -221,9 +226,9 @@ class DmaCsr(p: TLULParameters) extends Module {
   fillSt.lastPassBeats := stStride
   fillSt.logElemSize   := job.cfg.xferWidth
   fillSt.bypass        := false.B
-  fillSt.rows          := 0.U
+  fillSt.rows          := job.rows
   fillSt.beatsPerRow   := 0.U
-  fillSt.srcStride     := 0.U
+  fillSt.srcStride     := job.srcStride
 
   val drainMc = Wire(new DrainDescriptor(p))
   drainMc.dstAddr       := job.dstAddr
@@ -251,9 +256,9 @@ class DmaCsr(p: TLULParameters) extends Module {
   drainSt.lastMask    := lastMask
   drainSt.maskAll     := true.B
   drainSt.bypass      := false.B
-  drainSt.rows        := 0.U
+  drainSt.rows        := job.rows
   drainSt.beatsPerRow := 0.U
-  drainSt.dstStride   := 0.U
+  drainSt.dstStride   := job.dstStride
 
   val fillDesc  = Mux(strided, fillSt, fillMc)
   val drainDesc = Mux(strided, drainSt, drainMc)
@@ -353,7 +358,7 @@ class DmaCsr(p: TLULParameters) extends Module {
     PASS_REM     -> io.passRemaining.pad(regWidth),
     SRC_ADDR_HI  -> 0.U(regWidth.W),
     DST_ADDR_HI  -> 0.U(regWidth.W),
-    RSVD_18      -> 0.U(regWidth.W),
+    ROW_REM      -> io.rowRemaining.pad(regWidth),
     RSVD_1C      -> 0.U(regWidth.W),
     SRC_ADDR     -> staged.srcAddr.pad(regWidth),
     DST_ADDR     -> staged.dstAddr.pad(regWidth),

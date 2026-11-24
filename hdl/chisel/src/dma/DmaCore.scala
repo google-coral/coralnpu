@@ -89,6 +89,7 @@ class DmaCore(deviceP: TLULParameters, hostP: TLULParameters) extends Module {
   csr.io.drainBusy     := drain.io.busy
   csr.io.engineError   := fill.io.error || drain.io.error
   csr.io.passRemaining := fill.io.passRemaining
+  csr.io.rowRemaining  := fill.io.rowRemaining
 
   fill.io.abort    := csr.io.abort
   drain.io.abort   := csr.io.abort
