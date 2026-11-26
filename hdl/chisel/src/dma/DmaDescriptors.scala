@@ -121,9 +121,9 @@ object DmaMode {
   val Transpose    = 2 // reserved
 }
 
-// W7 (CFG / SUBMIT). First field is the MSB, so mode lands at [1:0].
+// W7 (CFG / SUBMIT), defined bits [9:0] only; [31:10] are reserved and not stored.
+// First field is the MSB, so mode lands at [1:0].
 class DmaCfgWord extends Bundle {
-  val reserved  = UInt(22.W)
   val nChannels = UInt(5.W)
   val xferWidth = UInt(3.W)
   val mode      = UInt(2.W)

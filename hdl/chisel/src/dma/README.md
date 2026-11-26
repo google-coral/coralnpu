@@ -40,15 +40,16 @@ for r in range(rows):
         src[r * src_stride : r * src_stride + row_bytes]
 ```
 
-**DE-INTERLEAVE** (`MODE = 1`, `ROWS = 1`, `N_CHANNELS` = 2 … 16)
+**DE-INTERLEAVE** (`MODE = 1`, `N_CHANNELS` = 2 … 16)
 
 ```python
-dtype  = {0: np.uint8, 1: np.uint16, 2: np.uint32, 3: np.uint64}[xfer_width]
-elems  = src[:n_channels * row_bytes].view(dtype)
-planes = elems.reshape(-1, n_channels).T
-for j in range(n_channels):
-    base = j * plane_stride
-    dst[base : base + row_bytes] = planes[j].view(np.uint8)
+dtype = {0: np.uint8, 1: np.uint16, 2: np.uint32, 3: np.uint64}[xfer_width]
+for r in range(rows):
+    tile_row = src[r * src_stride : r * src_stride + n_channels * row_bytes]
+    planes   = tile_row.view(dtype).reshape(-1, n_channels).T
+    for j in range(n_channels):
+        base = j * plane_stride + r * dst_stride
+        dst[base : base + row_bytes] = planes[j].view(np.uint8)
 ```
 
 ### 2.2 Terminology
@@ -56,7 +57,7 @@ for j in range(n_channels):
 | term | meaning |
 |---|---|
 | **beat** | one `DLENB`-byte bus transaction; the smallest unit the DMA reads or writes |
-| **row** | in COPY, one contiguous run of `ROW_BYTES` bytes; rows are `SRC_STRIDE` apart in the source and `DST_STRIDE` apart in the destination |
+| **row** | in COPY, one contiguous run of `ROW_BYTES` bytes; rows are `SRC_STRIDE` apart in the source and `DST_STRIDE` apart in the destination. In DE-INTERLEAVE, a source tile row is `N_CHANNELS × ROW_BYTES` bytes and splits into one `ROW_BYTES` row per plane |
 | **area / plane** | one of the `N_CHANNELS` output streams the source is split into in DE-INTERLEAVE |
 | **element** | the smallest interleaved unit in the source — one byte for `uint8` RGB, four bytes for interleaved `float32` |
 | **`area_size`** | bytes of real data in one plane: `ROW_BYTES` in DE-INTERLEAVE |
@@ -71,24 +72,30 @@ All registers are 32 bits and are accessed at `CORALNPU_DMA_BASE + offset`.
 | register | offset | access | purpose |
 |---|---|---|---|
 | `CTRL` | `0x00` | RW | `[0]` ENABLE, `[3]` CLEAR_ERROR. `[1]` and `[2]` reserved. Reads return ENABLE. |
-| `STATUS` | `0x04` | R | `[0]` busy, `[1]` done, `[2]` error (OR of `[5:3]`), `[3]` align_error, `[4]` cfg_error, `[5]` xfer_error, `[6]` queue_full and `[7]` queue_empty (reserved, read 0). |
-| `DONE_COUNT` | `0x08` | R | `[7:0]` transfers completed without error. Wraps. Reset 0. |
-| `PASS_REM` | `0x0c` | R | Passes remaining in the running transfer. Reads 0 in COPY. Debug only. |
+| `STATUS` | `0x04` | R | `[0]` busy (a job running or waiting), `[1]` done (nothing running or waiting, no error, and a job completed since the last start), `[2]` error (OR of `[5:3]`), `[3]` align_error, `[4]` cfg_error, `[5]` xfer_error, `[6]` queue_full (no free slot), `[7]` queue_empty (no descriptor waiting to start). |
+| `DONE_COUNT` | `0x08` | R | `[7:0]` transfers completed without a bus error. Wraps. Reset 0. Use it to track individual jobs. |
+| `PASS_REM` | `0x0c` | R | Passes remaining in the current row of the job in the engines. Reads 0 in COPY. Debug only. |
 | `SRC_ADDR_HI` | `0x10` | — | Reserved: reads 0, writes ignored. |
 | `DST_ADDR_HI` | `0x14` | — | Reserved: reads 0, writes ignored. |
-| — | `0x18`, `0x1c` | — | Reserved: read 0, writes ignored. |
-| `SRC_ADDR` (W0) | `0x20` | RW | Source base address. |
-| `DST_ADDR` (W1) | `0x24` | RW | Destination base address (plane 0 in DE-INTERLEAVE). |
-| `SRC_STRIDE` (W2) | `0x28` | RW | Bytes between source rows. Unsigned. |
-| `DST_STRIDE` (W3) | `0x2c` | RW | Bytes between destination rows. Unsigned. |
-| `ROW_BYTES` (W4) | `0x30` | RW | `[23:0]` bytes per row in COPY; bytes per plane in DE-INTERLEAVE. |
-| `ROWS` (W5) | `0x34` | RW | `[15:0]` number of rows. |
-| `PLANE_STRIDE` (W6) | `0x38` | RW | Bytes between planes in DE-INTERLEAVE. Ignored in COPY. |
-| `CFG` (W7) | `0x3c` | RW | Mode and element layout; layout below. Writing it submits the descriptor. |
+| `ROW_REM` | `0x18` | R | `[15:0]` rows remaining in the job in the engines, both modes. Debug only. |
+| — | `0x1c` | — | Reserved: reads 0, writes ignored. |
+| `SRC_ADDR` (W0) | `0x20` | W | Source base address. |
+| `DST_ADDR` (W1) | `0x24` | W | Destination base address (plane 0 in DE-INTERLEAVE). |
+| `SRC_STRIDE` (W2) | `0x28` | W | Bytes between source rows (tile rows in DE-INTERLEAVE). Unsigned. |
+| `DST_STRIDE` (W3) | `0x2c` | W | Bytes between destination rows (rows of the same plane in DE-INTERLEAVE). Unsigned. |
+| `ROW_BYTES` (W4) | `0x30` | W | `[23:0]` bytes per row in COPY; bytes per plane in DE-INTERLEAVE. |
+| `ROWS` (W5) | `0x34` | W | `[15:0]` number of rows. |
+| `PLANE_STRIDE` (W6) | `0x38` | W | Bytes between planes in DE-INTERLEAVE. Ignored in COPY. |
+| `CFG` (W7) | `0x3c` | W | Mode and element layout; layout below. Writing it submits the descriptor. |
 
-`0x20`–`0x3f` is the **descriptor window**. Reads return the values last
-written. Reserved bits read 0 and ignore writes. Addresses `0x40` and above
-return a bus error.
+`0x20`–`0x3f` is the **descriptor window**. It is write-only: reads return 0.
+`W0`–`W6` may be written in any order and keep their last written values; `CFG`
+(`W7`) must be written last. Only the write of `CFG` can stall. Reserved bits
+are not stored. Addresses `0x40` and above return a bus error.
+
+`PASS_REM` and `ROW_REM` never count waiting descriptors. They follow the fill
+engine, so both read 0 when idle and can read 0 while the last row is still
+being written.
 
 #### `CFG` bit layout
 
@@ -154,6 +161,7 @@ uint32_t dma_copy(uint32_t src, uint32_t dst, uint32_t src_stride,
   dma_wr(DMA_DST_STRIDE, dst_stride);
   dma_wr(DMA_ROW_BYTES, row_bytes);
   dma_wr(DMA_ROWS, rows);
+  dma_wr(DMA_PLANE_STRIDE, 0);     // unused in COPY, but every word is written
   dma_wr(DMA_CFG, CFG_MODE_COPY);  // submits
   return dma_wait();
 }
@@ -165,6 +173,8 @@ uint32_t dma_deinterleave(uint32_t src, uint32_t dst, uint32_t len,
   dma_prepare();
   dma_wr(DMA_SRC_ADDR, src);
   dma_wr(DMA_DST_ADDR, dst);
+  dma_wr(DMA_SRC_STRIDE, 0);
+  dma_wr(DMA_DST_STRIDE, 0);
   dma_wr(DMA_ROW_BYTES, row_bytes);
   dma_wr(DMA_ROWS, 1);
   dma_wr(DMA_PLANE_STRIDE, (row_bytes + 15) & ~15u);
@@ -174,27 +184,27 @@ uint32_t dma_deinterleave(uint32_t src, uint32_t dst, uint32_t len,
 }
 ```
 
-Writes to `W0`–`W6` only stage values. The write to `CFG` (`W7`) submits the
-descriptor. `DONE_COUNT` increments each time a transfer completes without
-error.
-
 The descriptor window is two aligned 16-byte beats, so a vector store can push
 it in two stores: `W0`–`W3` at `0x20`, then `W4`–`W7` at `0x30`, which submits.
-A store writes every register whose four bytes are all enabled; partially
-written registers are ignored.
+A store writes every register whose four bytes are all enabled. A store that
+enables only some bytes of a register returns a bus error and writes nothing.
 
 #### Submit behaviour
+
+The DMA holds up to 3 descriptors: 1 running in the engines and 2 waiting. A
+submit to an idle DMA starts immediately, with no added latency; later ones
+start in order.
 
 | state when `CFG` is written | result |
 |---|---|
 | `CTRL.ENABLE` = 0 | dropped; `cfg_error` set |
 | an error bit is set | dropped; `STATUS` unchanged |
-| a transfer is running | the write stalls until the transfer ends, then is evaluated again |
-| descriptor invalid | not started; `align_error` or `cfg_error` set |
-| otherwise | transfer starts; `done` clears |
+| descriptor invalid | not queued; `align_error` or `cfg_error` set; a running transfer still completes |
+| otherwise | queued; starts when the engines are free |
 
-Only the store that writes `CFG` can stall; a store of `W0`–`W3` completes
-immediately.
+A `CFG` write stalls while no slot is free, and is accepted once a slot frees.
+Stores while `CTRL.ENABLE` = 0 or an error bit is set never stall; they are
+dropped. Any newly set error also drops every waiting descriptor.
 
 ### 2.5 Examples
 
@@ -232,6 +242,26 @@ uint32_t status = dma_copy(0x10420, 0x14000, 64, 16, 16, 16);
 With `ROW_BYTES = 40`, each row takes 3 beats and the last beat of every row is
 a `PutPartialData` with mask `0x00ff`.
 
+#### 2-D RGB tile de-interleave
+
+An RGB image 100 pixels wide, rows padded to 304 bytes; de-interleave the tile
+of 4 rows × 16 pixels starting at column 32 into three packed 4×16 planes.
+
+```c
+dma_prepare();
+dma_wr(DMA_SRC_ADDR, img + 32 * 3);   // column 32, 3 bytes per pixel
+dma_wr(DMA_DST_ADDR, dst);
+dma_wr(DMA_SRC_STRIDE, 304);          // image row pitch
+dma_wr(DMA_DST_STRIDE, 16);           // next row of the same plane
+dma_wr(DMA_ROW_BYTES, 16);            // 16 one-byte pixels per plane row
+dma_wr(DMA_ROWS, 4);
+dma_wr(DMA_PLANE_STRIDE, 64);         // R at dst, G at dst + 64, B at dst + 128
+dma_wr(DMA_CFG, CFG_MODE_DEINT | CFG_XFER_WIDTH(0) | CFG_N_CHANNELS(3));
+uint32_t status = dma_wait();
+```
+
+Each row is one pass: 3 `Get`s of the tile row, then one `Put` per plane.
+
 ### 2.6 Requirements on software
 
 #### Configuration
@@ -241,15 +271,15 @@ a `PutPartialData` with mask `0x00ff`.
 | *Requirement 1* | Align `SRC_ADDR` and `DST_ADDR` to 16 bytes. When `ROWS` > 1, also align `SRC_STRIDE` and `DST_STRIDE`; with `ROWS` = 1 they are ignored. In DE-INTERLEAVE, also align `PLANE_STRIDE`. | The DMA only reads and writes whole, aligned 16-byte beats. | `align_error` |
 | *Requirement 2* | Set `ROWS` > 0 and `ROW_BYTES` > 0. In DE-INTERLEAVE, set `ROW_BYTES` = source bytes / `N_CHANNELS`. | Hardware has no divider (software already knows the value), so it can't compute or check `ROW_BYTES`. | `cfg_error` if `ROWS` or `ROW_BYTES` is 0. A wrong non-zero `ROW_BYTES` is **not detected**. |
 | *Requirement 3* | Keep `ROW_BYTES` ≤ 16,777,215 (24 bits) and `ROWS` ≤ 65,535 (16 bits); split larger copies. | These are 24-bit and 16-bit fields. | **Not detected**: upper bits are dropped. |
-| *Requirement 4* | Set `MODE` to 0 or 1. In DE-INTERLEAVE, set `ROWS` = 1, `XFER_WIDTH` 0–4 and `N_CHANNELS` 2–16; use COPY for a single channel. | Transpose and 2-D de-interleave are not implemented; an element must fit in one beat, and the buffer holds at most 16 planes. | `cfg_error` |
+| *Requirement 4* | Set `MODE` to 0 or 1. In DE-INTERLEAVE, set `XFER_WIDTH` 0–4, `N_CHANNELS` 2–16 and `ROW_BYTES` to a multiple of the element size; use COPY for a single channel. | Transpose is not implemented; an element must fit in one beat and must not be split across plane rows, and the buffer holds at most 16 planes. | `cfg_error` |
 | *Requirement 5* | In DE-INTERLEAVE, set `PLANE_STRIDE` ≥ `ROW_BYTES` rounded up to 16. | Every write is a whole beat, so a smaller stride would overlap the planes. | `cfg_error` |
 
 #### Memory allocation
 
 |   | software must | why | if not |
 |---|---|---|---|
-| *Requirement 6* | COPY: make each source row readable up to `ROW_BYTES` rounded up to 16 (fewer than 16 extra bytes per row). DE-INTERLEAVE: make the source readable up to `N_CHANNELS × ROW_BYTES` rounded up to a multiple of `N_CHANNELS × 16` (at most 240 extra bytes). Contents of the extra bytes don't matter. | Reads are always whole beats, even past the end of the data. | `xfer_error` if the extra range is unmapped, even though the data moved correctly. |
-| *Requirement 7* | COPY: keep destination rows from overlapping (`DST_STRIDE` ≥ `ROW_BYTES` when `ROWS` > 1). DE-INTERLEAVE: size the destination `N_CHANNELS × PLANE_STRIDE` and find plane `j` at `dst + j × PLANE_STRIDE`. In both modes, bytes after the last byte of a row or plane are left untouched. | Rows are written as independent beats in flight together; each plane must start on a 16-byte boundary. | **Not detected**: overlapping rows give undefined results; writes past the buffer, or planes read from the wrong offset. |
+| *Requirement 6* | COPY: make each source row readable up to `ROW_BYTES` rounded up to 16 (fewer than 16 extra bytes per row). DE-INTERLEAVE: make each source tile row readable up to `N_CHANNELS × ROW_BYTES` rounded up to a multiple of `N_CHANNELS × 16` (at most `15 × N_CHANNELS` extra bytes per row). Contents of the extra bytes don't matter. | Reads are always whole beats, even past the end of the data. | `xfer_error` if the extra range is unmapped, even though the data moved correctly. |
+| *Requirement 7* | Keep destination writes from overlapping. COPY: `DST_STRIDE` ≥ `ROW_BYTES` when `ROWS` > 1. DE-INTERLEAVE: plane `j` row `r` is at `dst + j × PLANE_STRIDE + r × DST_STRIDE`; any combination of the two strides is allowed (for example row-interleaved planes, `PLANE_STRIDE` = 16 and `DST_STRIDE` = 48 for RGB). In both modes, bytes after the last byte of a row are left untouched. | Rows are written as independent beats in flight together; each plane row must start on a 16-byte boundary. | **Not detected**: overlapping writes give undefined results. |
 
 #### Operation
 
@@ -270,8 +300,8 @@ a `PutPartialData` with mask `0x00ff`.
 
 - Interrupt on completion
 - Abort (`CTRL[2]`)
-- Descriptor chaining or queueing of multiple transfers (`STATUS` queue bits read 0)
-- Transpose (`MODE = 2`) and 2-D de-interleave (`ROWS` > 1)
+- Descriptor chaining
+- Transpose (`MODE = 2`)
 - 64-bit addresses (`SRC_ADDR_HI`, `DST_ADDR_HI`)
 - 3-D transfers (`ROWS[31:16]`)
 
@@ -298,7 +328,8 @@ core's DTCM.
 
 | module | role |
 |---|---|
-| `DmaCsr` | terminates `tl_device`; holds the control registers and the descriptor window; validates a descriptor and computes transfer geometry once at submit |
+| `DmaCsr` | terminates `tl_device`; holds the control registers; validates a descriptor at submit and computes its transfer geometry when the job starts |
+| `Queue` | 2-entry Chisel `Queue` of whole descriptors, filled from 7 staging registers |
 | `DmaFillEngine` | issues source `Get`s and writes responses into the transpose buffer, or the bypass buffer in COPY |
 | `TransposeBuffer` | performs the de-interleave gather for DE-INTERLEAVE transfers |
 | `DmaBypassBuffer` | 16-beat buffer that COPY streams through instead of the transpose buffer |
@@ -377,17 +408,17 @@ but applies to the last beat of every row.
 
 ### 3.4 Geometry derivation
 
-`DmaCsr` computes the whole transfer geometry once, at submit, and hands each
+`DmaCsr` computes the whole transfer geometry once, when the job starts, and hands each
 engine a single job descriptor. Neither engine recomputes anything.
 
 | parameter | COPY | DE-INTERLEAVE |
 |---|---|---|
 | `area_size` | — | `ROW_BYTES` |
 | beats per row / pass | `ceil(ROW_BYTES / DLENB)` per row | `N_CHANNELS` per pass |
-| rows / `passes` | `ROWS` rows, no passes | `ceil(ROW_BYTES / DLENB)` passes |
-| destination step | `DLENB` per beat, `DST_STRIDE` per row | `PLANE_STRIDE` between planes |
+| rows / `passes` | `ROWS` rows, no passes | `ROWS` rows of `ceil(ROW_BYTES / DLENB)` passes |
+| destination step | `DLENB` per beat, `DST_STRIDE` per row | `PLANE_STRIDE` between planes, `DLENB` per pass, `DST_STRIDE` per row |
 | tail mask | from `ROW_BYTES mod DLENB` | from `ROW_BYTES mod DLENB` |
-| masked beats | last beat of every row | every beat of the last pass |
+| masked beats | last beat of every row | every beat of the last pass of every row |
 
 There is no runtime division or multiplication: `ROW_BYTES` and `PLANE_STRIDE`
 come from software, and row addresses accumulate the strides. Everything else
@@ -407,6 +438,6 @@ count in section 2:
 | alignment requirement | `DLENB` bytes |
 | maximum `N_CHANNELS` | `DLENB` |
 | maximum `XFER_WIDTH` | `gMax` |
-| source over-allocation granularity | `N_CHANNELS × DLENB` (DE-INTERLEAVE), `DLENB` per row (COPY) |
+| source over-allocation granularity | `N_CHANNELS × DLENB` per tile row (DE-INTERLEAVE), `DLENB` per row (COPY) |
 | `PLANE_STRIDE` minimum | `ceil(ROW_BYTES / DLENB) × DLENB` |
-| worst-case over-read | `DLENB × (DLENB − 1)` bytes (DE-INTERLEAVE), `DLENB − 1` bytes per row (COPY) |
+| worst-case over-read | `(DLENB − 1) × N_CHANNELS` bytes per tile row (DE-INTERLEAVE), `DLENB − 1` bytes per row (COPY) |

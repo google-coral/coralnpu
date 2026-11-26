@@ -18,15 +18,16 @@
 #define CORALNPU_DMA_BASE 0x00032000u
 
 // Register offsets
-#define DMA_CTRL       0x00
-#define DMA_STATUS     0x04
-#define DMA_SRC_ADDR   0x20
-#define DMA_DST_ADDR   0x24
-#define DMA_SRC_STRIDE 0x28
-#define DMA_DST_STRIDE 0x2c
-#define DMA_ROW_BYTES  0x30
-#define DMA_ROWS       0x34
-#define DMA_CFG        0x3c
+#define DMA_CTRL         0x00
+#define DMA_STATUS       0x04
+#define DMA_SRC_ADDR     0x20
+#define DMA_DST_ADDR     0x24
+#define DMA_SRC_STRIDE   0x28
+#define DMA_DST_STRIDE   0x2c
+#define DMA_ROW_BYTES    0x30
+#define DMA_ROWS         0x34
+#define DMA_PLANE_STRIDE 0x38
+#define DMA_CFG          0x3c
 
 #define CTRL_ENABLE      (1u << 0)
 #define CTRL_CLEAR_ERROR (1u << 3)
@@ -113,6 +114,7 @@ int main() {
   dma_wr(DMA_DST_STRIDE, 0);
   dma_wr(DMA_ROW_BYTES, kBufBytes);
   dma_wr(DMA_ROWS, 1);
+  dma_wr(DMA_PLANE_STRIDE, 0);  // every submit writes all 8 words
   dma_wr(DMA_CFG, CFG_MODE_COPY);
 
   // 4. Poll until done or error.

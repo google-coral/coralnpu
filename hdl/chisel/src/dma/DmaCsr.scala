@@ -112,8 +112,10 @@ class DmaCsr(p: TLULParameters) extends Module {
   // SOFTWARE-VISIBLE REGISTERS
   // ==========================================
   val enableReg = RegInit(false.B)
-  val staged    = RegInit(0.U.asTypeOf(new DmaDescriptorRegs(p)))
-  val job       = RegInit(0.U.asTypeOf(new DmaDescriptorRegs(p)))
+  // Descriptor queue: whole descriptors, one enqueued per valid submit. The head is dequeued
+  // once both engines hold it, so 1 job runs while descSlots wait.
+  val descSlots = 2
+  val descQ     = Module(new Queue(new DmaDescriptorRegs(p), descSlots, hasFlush = true))
   val doneCount = RegInit(0.U(8.W))
 
   val doneReg     = RegInit(false.B)
@@ -139,60 +141,90 @@ class DmaCsr(p: TLULParameters) extends Module {
   val clearErr      = hits(CTRL) && ctrlData(3)
 
   // ==========================================
-  // DESCRIPTOR WINDOW — staging and submit
+  // DESCRIPTOR WINDOW — W0..W6 staged, CFG submits
   // ==========================================
-  // The submitted descriptor is the staging merged with every lane of this same beat.
-  val merged = Wire(new DmaDescriptorRegs(p))
-  merged.srcAddr   := Mux(hits(SRC_ADDR), wdata(SRC_ADDR), staged.srcAddr)
-  merged.dstAddr   := Mux(hits(DST_ADDR), wdata(DST_ADDR), staged.dstAddr)
-  merged.srcStride := Mux(hits(SRC_STRIDE), wdata(SRC_STRIDE), staged.srcStride)
-  merged.dstStride := Mux(hits(DST_STRIDE), wdata(DST_STRIDE), staged.dstStride)
-  merged.rowBytes  := Mux(
-    hits(ROW_BYTES),
-    wdata(ROW_BYTES)(DmaGeometry.lenBits - 1, 0),
-    staged.rowBytes
+  val flushPending = RegInit(false.B)
+
+  // W0..W6 hold their last written values, written in any order. Writes while disabled or
+  // with a sticky error are dropped. The submitting beat's lanes are staged too.
+  val stagedOffsets = Seq(SRC_ADDR, DST_ADDR, SRC_STRIDE, DST_STRIDE, ROW_BYTES, ROWS, PLANE_STRIDE)
+  val staged        = RegInit(VecInit(Seq.fill(stagedOffsets.length)(0.U(regWidth.W))))
+  val stageWrite    = enableEff && !errorEff
+  staged := VecInit(stagedOffsets.zip(staged).map { case (offset, word) =>
+    Mux(stageWrite && hits(offset), wdata(offset), word)
+  })
+
+  def toDesc(w: Seq[UInt]): DmaDescriptorRegs = {
+    val d = Wire(new DmaDescriptorRegs(p))
+    d.srcAddr     := w(0)
+    d.dstAddr     := w(1)
+    d.srcStride   := w(2)
+    d.dstStride   := w(3)
+    d.rowBytes    := w(4)(DmaGeometry.lenBits - 1, 0)
+    d.rows        := w(5)(DmaGeometry.rowsBits - 1, 0)
+    d.planeStride := w(6)
+    // Only [9:0] are defined; [31:10] are dropped.
+    d.cfg := w(7)(9, 0).asTypeOf(new DmaCfgWord)
+    d
+  }
+
+  // The staged words, overridden by any of them in the CFG beat, then CFG itself.
+  val submitDesc = toDesc(
+    stagedOffsets.zip(staged).map { case (offset, word) =>
+      Mux(offered(offset), wdata(offset), word)
+    } :+ wdata(CFG)
   )
-  merged.rows        := Mux(hits(ROWS), wdata(ROWS)(DmaGeometry.rowsBits - 1, 0), staged.rows)
-  merged.planeStride := Mux(hits(PLANE_STRIDE), wdata(PLANE_STRIDE), staged.planeStride)
-  // Only [9:0] are defined; asTypeOf zero-fills the reserved field above them.
-  merged.cfg := Mux(hits(CFG), wdata(CFG)(9, 0).asTypeOf(new DmaCfgWord), staged.cfg)
+
+  // Only a CFG write stalls: while the queue is full, or a flush is pending so the flush
+  // cannot drop the new descriptor. Built from offered, not fire, so a_ready does not loop.
+  val windowStall =
+    offered(CFG) && enableOffered && !errorOffered && (!descQ.io.enq.ready || flushPending)
 
   def beatsOf(bytes: UInt): UInt   = ((bytes +& (N - 1).U) >> gMax).asUInt
   def misaligned(addr: UInt): Bool = addr(gMax - 1, 0) =/= 0.U
 
-  val mergedDeint = merged.cfg.mode === DmaMode.DeInterleave.U
+  val submitDeint = submitDesc.cfg.mode === DmaMode.DeInterleave.U
   // Row strides are used, and so checked, only with more than one row.
-  val alignError = misaligned(merged.srcAddr) || misaligned(merged.dstAddr) ||
-    ((merged.rows > 1.U) && (misaligned(merged.srcStride) || misaligned(merged.dstStride))) ||
-    (mergedDeint && misaligned(merged.planeStride))
-  val badShape = (merged.rows === 0.U) || (merged.rowBytes === 0.U)
-  val badMode  = merged.cfg.mode >= DmaMode.Transpose.U
+  val alignError = misaligned(submitDesc.srcAddr) || misaligned(submitDesc.dstAddr) ||
+    ((submitDesc.rows > 1.U) &&
+      (misaligned(submitDesc.srcStride) || misaligned(submitDesc.dstStride))) ||
+    (submitDeint && misaligned(submitDesc.planeStride))
+  val badShape = (submitDesc.rows === 0.U) || (submitDesc.rowBytes === 0.U)
+  val badMode  = submitDesc.cfg.mode >= DmaMode.Transpose.U
   // De-interleave needs 2..N channels (one channel is a COPY), whole elements in each
   // plane row, and planes that fit their pitch.
-  val elemMask = (1.U(DmaGeometry.lenBits.W) << merged.cfg.xferWidth).asUInt - 1.U
-  val badDeint = mergedDeint && (
-    (merged.cfg.nChannels < 2.U) || (merged.cfg.nChannels > N.U) ||
-      (merged.cfg.xferWidth > gMax.U) || (merged.rowBytes & elemMask).orR ||
-      (merged.planeStride < (beatsOf(merged.rowBytes) << gMax))
+  val elemMask = (1.U(DmaGeometry.lenBits.W) << submitDesc.cfg.xferWidth).asUInt - 1.U
+  val badDeint = submitDeint && (
+    (submitDesc.cfg.nChannels < 2.U) || (submitDesc.cfg.nChannels > N.U) ||
+      (submitDesc.cfg.xferWidth > gMax.U) || (submitDesc.rowBytes & elemMask).orR ||
+      (submitDesc.planeStride < (beatsOf(submitDesc.rowBytes) << gMax))
   )
   val cfgError = badShape || badMode || badDeint
 
   // Submit outcomes, in priority order: disabled -> drop with cfg_err; sticky error ->
-  // drop; running -> stall the beat; otherwise check and start.
-  val submitStall    = offered(CFG) && enableOffered && !errorOffered && running
+  // drop; invalid -> align/cfg error; otherwise enqueue the whole descriptor.
   val submitDisabled = hits(CFG) && !enableEff
   val submitChecked  = hits(CFG) && enableEff && !errorEff
-  val startOk        = submitChecked && !alignError && !cfgError
+  val submitOk       = submitChecked && !alignError && !cfgError
+  descQ.io.enq.valid := submitOk
+  descQ.io.enq.bits  := submitDesc
+
+  // A job starts when the engines are idle and a descriptor is queued; the engines see it
+  // in that cycle, one after the CFG write. Nothing starts while an error is set or a flush
+  // is pending.
+  val flush   = Wire(Bool())
+  val startOk = idle && descQ.io.deq.valid && !errorAny && !flushPending
 
   // ==========================================
-  // DERIVED GEOMETRY — from the latched job
+  // DERIVED GEOMETRY — from the head job
   // ==========================================
-  val strided  = job.cfg.mode === DmaMode.DeInterleave.U
+  val head     = descQ.io.deq.bits
+  val strided  = head.cfg.mode === DmaMode.DeInterleave.U
   val fullMask = Fill(N, 1.U)
 
   // Everything below derives from ROW_BYTES with shifts and compares.
-  val tailBytes   = job.rowBytes(gMax - 1, 0)
-  val beatsPerRow = beatsOf(job.rowBytes)
+  val tailBytes   = head.rowBytes(gMax - 1, 0)
+  val beatsPerRow = beatsOf(head.rowBytes)
   val lastMask    = Mux(
     tailBytes === 0.U,
     fullMask,
@@ -202,35 +234,35 @@ class DmaCsr(p: TLULParameters) extends Module {
   // ==========================================
   // MODE TABLE — one whole descriptor per mode
   // ==========================================
-  val stStride = job.cfg.nChannels(sWidth - 1, 0)
+  val stStride = head.cfg.nChannels(sWidth - 1, 0)
 
   // COPY streams through the bypass buffer; its pass fields are unused.
   val fillMc = Wire(new FillDescriptor(p))
-  fillMc.srcAddr       := job.srcAddr
+  fillMc.srcAddr       := head.srcAddr
   fillMc.stride        := N.U
   fillMc.passes        := 0.U
   fillMc.lastPassBeats := 0.U
   // Forced, not taken from software: a smaller xfer_width would transpose and scramble the copy.
   fillMc.logElemSize := gMax.U
   fillMc.bypass      := true.B
-  fillMc.rows        := job.rows
+  fillMc.rows        := head.rows
   fillMc.beatsPerRow := beatsPerRow
-  fillMc.srcStride   := job.srcStride
+  fillMc.srcStride   := head.srcStride
 
   // DE-INTERLEAVE walks rows of passes; passes and the tail mask are per plane row.
   val fillSt = Wire(new FillDescriptor(p))
-  fillSt.srcAddr       := job.srcAddr
+  fillSt.srcAddr       := head.srcAddr
   fillSt.stride        := stStride
   fillSt.passes        := beatsPerRow
   fillSt.lastPassBeats := stStride
-  fillSt.logElemSize   := job.cfg.xferWidth
+  fillSt.logElemSize   := head.cfg.xferWidth
   fillSt.bypass        := false.B
-  fillSt.rows          := job.rows
+  fillSt.rows          := head.rows
   fillSt.beatsPerRow   := 0.U
-  fillSt.srcStride     := job.srcStride
+  fillSt.srcStride     := head.srcStride
 
   val drainMc = Wire(new DrainDescriptor(p))
-  drainMc.dstAddr       := job.dstAddr
+  drainMc.dstAddr       := head.dstAddr
   drainMc.stride        := N.U
   drainMc.passes        := 0.U
   drainMc.lastPassBeats := 0.U
@@ -239,25 +271,25 @@ class DmaCsr(p: TLULParameters) extends Module {
   drainMc.lastMask      := lastMask
   drainMc.maskAll       := false.B
   drainMc.bypass        := true.B
-  drainMc.rows          := job.rows
+  drainMc.rows          := head.rows
   drainMc.beatsPerRow   := beatsPerRow
-  drainMc.dstStride     := job.dstStride
+  drainMc.dstStride     := head.dstStride
 
   val drainSt = Wire(new DrainDescriptor(p))
-  drainSt.dstAddr       := job.dstAddr
+  drainSt.dstAddr       := head.dstAddr
   drainSt.stride        := stStride
   drainSt.passes        := beatsPerRow
   drainSt.lastPassBeats := stStride
   // Software supplies the plane pitch; every plane starts N-aligned, and
   // maskAll keeps the tail from writing into the gap before the next plane.
-  drainSt.rowPitch    := job.planeStride
+  drainSt.rowPitch    := head.planeStride
   drainSt.passAdvance := N.U
   drainSt.lastMask    := lastMask
   drainSt.maskAll     := true.B
   drainSt.bypass      := false.B
-  drainSt.rows        := job.rows
+  drainSt.rows        := head.rows
   drainSt.beatsPerRow := 0.U
-  drainSt.dstStride   := job.dstStride
+  drainSt.dstStride   := head.dstStride
 
   val fillDesc  = Mux(strided, fillSt, fillMc)
   val drainDesc = Mux(strided, drainSt, drainMc)
@@ -266,17 +298,24 @@ class DmaCsr(p: TLULParameters) extends Module {
   // DESCRIPTOR ISSUE — one whole-job descriptor per engine
   // ==========================================
   // Each engine takes its descriptor once per job, whenever it is ready; the two
-  // need not fire on the same cycle.
+  // need not fire on the same cycle. Both see it from the start cycle on.
   val fillDescIssued  = RegInit(false.B)
   val drainDescIssued = RegInit(false.B)
 
-  fillDescIssued  := Mux(startOk, false.B, Mux(io.fillDesc.fire, true.B, fillDescIssued))
-  drainDescIssued := Mux(startOk, false.B, Mux(io.drainDesc.fire, true.B, drainDescIssued))
+  fillDescIssued  := Mux(startOk, io.fillDesc.fire, fillDescIssued || io.fillDesc.fire)
+  drainDescIssued := Mux(startOk, io.drainDesc.fire, drainDescIssued || io.drainDesc.fire)
 
-  io.fillDesc.valid  := running && !fillDescIssued
-  io.drainDesc.valid := running && !drainDescIssued
+  io.fillDesc.valid  := startOk || (running && !fillDescIssued)
+  io.drainDesc.valid := startOk || (running && !drainDescIssued)
   io.fillDesc.bits   := fillDesc
   io.drainDesc.bits  := drainDesc
+
+  // Nothing reads the descriptor once both engines hold it, so it is dequeued then.
+  val released     = RegInit(false.B)
+  val release      = running && fillDescIssued && drainDescIssued && !released
+  val headInFlight = running && !released
+  released           := Mux(startOk, false.B, released || release)
+  descQ.io.deq.ready := release
 
   // ==========================================
   // SEQUENCER
@@ -296,14 +335,13 @@ class DmaCsr(p: TLULParameters) extends Module {
 
   enableReg := Mux(hits(CTRL), ctrlData(0), enableReg)
 
-  // Software may stage the next descriptor while a job runs; the job keeps its own copy.
-  staged := merged
-  job    := Mux(startOk, merged, job)
-
   // Errors are sticky: only an explicit CTRL.clear_error write clears them.
-  // Done sets only on a clean finish, so an abort reads busy=0, done=0, error=1.
-  val cleanFinish = allDone && !errorAny
-  doneReg     := MuxCase(doneReg, Seq(submitChecked -> false.B, cleanFinish -> true.B))
+  // A job finishes cleanly when it ends without a bus error; a bad submit meanwhile does
+  // not abort it. doneReg means "a job finished cleanly since the last start".
+  val cleanFinish = allDone && !xferErrReg
+  val badSubmit   = submitDisabled || (submitChecked && (alignError || cfgError))
+  val newXferErr  = io.engineError && !xferErrReg
+  doneReg     := MuxCase(doneReg, Seq(startOk -> false.B, cleanFinish -> true.B))
   alignErrReg := MuxCase(
     alignErrReg,
     Seq((submitChecked && alignError) -> true.B, clearErr -> false.B)
@@ -315,17 +353,25 @@ class DmaCsr(p: TLULParameters) extends Module {
   xferErrReg := Mux(clearErr, false.B, Mux(io.engineError, true.B, xferErrReg))
   doneCount  := Mux(cleanFinish, doneCount + 1.U, doneCount)
 
-  io.busy  := running
+  // A newly set error drops every waiting descriptor once the running job's head has been
+  // dequeued; they never run.
+  flush              := flushPending && !headInFlight
+  flushPending       := Mux(badSubmit || newXferErr, true.B, Mux(flush, false.B, flushPending))
+  descQ.io.flush.get := flush
+
+  // Descriptors queued; while a flush is pending only the in-flight head stays.
+  val descsQueued = Mux(flushPending, headInFlight.asUInt, descQ.io.count)
+  val anyQueued   = descsQueued =/= 0.U
+  io.busy  := running || anyQueued
   io.error := errorAny
-  // Only bus errors abort; align/config errors stop the start, so nothing is running.
+  // Only bus errors abort the running job; align/config errors only reject the submit.
   io.abort := xferErrReg
 
-  assert(!submitChecked || idle, "Submit evaluated while a job is running")
-  assert(!io.fillDesc.fire || running, "Fill descriptor issued outside a transfer")
-  assert(!io.drainDesc.fire || running, "Drain descriptor issued outside a transfer")
+  assert(!io.fillDesc.fire || startOk || running, "Fill descriptor issued outside a transfer")
+  assert(!io.drainDesc.fire || startOk || running, "Drain descriptor issued outside a transfer")
 
   // Geometry checks guard on fire: that is when the engine actually takes the
-  // descriptor, and the job copy is fixed from start until then.
+  // descriptor, and the head slot is fixed from start until then.
   // Pass fields are unused in bypass, so only strided descriptors are checked.
   DmaChecks.passGeometry(
     p,
@@ -338,36 +384,33 @@ class DmaCsr(p: TLULParameters) extends Module {
   // ==========================================
   // READ PATH
   // ==========================================
-  val ctrlVal   = Cat(0.U((regWidth - 1).W), enableReg)
-  val statusVal = Cat(
+  val ctrlVal = Cat(0.U((regWidth - 1).W), enableReg)
+  // done: nothing running or waiting, no error, and a job finished cleanly since the last start.
+  val doneVal = idle && !anyQueued && !errorAny && doneReg
+  // The head of the running job stays queued until released; it is not waiting.
+  val noneWaiting = descsQueued === headInFlight.asUInt
+  val statusVal   = Cat(
     0.U((regWidth - 8).W),
-    false.B, // queue_empty, reserved
-    false.B, // queue_full, reserved
+    noneWaiting,                 // queue_empty
+    descsQueued === descSlots.U, // queue_full: no free slot
     xferErrReg,
     cfgErrReg,
     alignErrReg,
     errorAny,
-    doneReg,
-    running
+    doneVal,
+    running || anyQueued // busy
   )
 
+  // The descriptor window W0..W7 is write-only: its reads fall through to 0.
   val readMap = Map(
-    CTRL         -> ctrlVal,
-    STATUS       -> statusVal,
-    DONE_COUNT   -> doneCount.pad(regWidth),
-    PASS_REM     -> io.passRemaining.pad(regWidth),
-    SRC_ADDR_HI  -> 0.U(regWidth.W),
-    DST_ADDR_HI  -> 0.U(regWidth.W),
-    ROW_REM      -> io.rowRemaining.pad(regWidth),
-    RSVD_1C      -> 0.U(regWidth.W),
-    SRC_ADDR     -> staged.srcAddr.pad(regWidth),
-    DST_ADDR     -> staged.dstAddr.pad(regWidth),
-    SRC_STRIDE   -> staged.srcStride.pad(regWidth),
-    DST_STRIDE   -> staged.dstStride.pad(regWidth),
-    ROW_BYTES    -> staged.rowBytes.pad(regWidth),
-    ROWS         -> staged.rows.pad(regWidth),
-    PLANE_STRIDE -> staged.planeStride.pad(regWidth),
-    CFG          -> staged.cfg.asUInt
+    CTRL        -> ctrlVal,
+    STATUS      -> statusVal,
+    DONE_COUNT  -> doneCount.pad(regWidth),
+    PASS_REM    -> io.passRemaining.pad(regWidth),
+    SRC_ADDR_HI -> 0.U(regWidth.W),
+    DST_ADDR_HI -> 0.U(regWidth.W),
+    ROW_REM     -> io.rowRemaining.pad(regWidth),
+    RSVD_1C     -> 0.U(regWidth.W)
   )
 
   // A read returns every register sharing that aligned beat, each in its lane.
@@ -412,8 +455,8 @@ class DmaCsr(p: TLULParameters) extends Module {
   tl_d.bits.sink   := 0.U
   tl_d.bits.user   := DontCare
 
-  // A submit that must wait for the running job holds its beat on the A channel.
-  tl_a.ready := (!d_valid_reg || tl_d.ready) && !submitStall
+  // A CFG write waits for a free queue entry, or for a pending flush.
+  tl_a.ready := (!d_valid_reg || tl_d.ready) && !windowStall
 }
 
 import common.ChiselEmitter

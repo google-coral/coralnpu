@@ -61,6 +61,11 @@ STATUS_ERROR = 1 << 2
 STATUS_ALIGN_ERR = 1 << 3
 STATUS_CFG_ERR = 1 << 4
 STATUS_XFER_ERR = 1 << 5
+STATUS_QUEUE_FULL = 1 << 6
+STATUS_QUEUE_EMPTY = 1 << 7
+
+# Descriptors that can wait while one job runs in the engines.
+QUEUE_CAPACITY = 2
 
 # If DmaCsr places read data at the LSBs of the beat (as CoreTlulCSR does)
 # rather than in the lane implied by the address, set this False.
@@ -282,7 +287,8 @@ class TlulMemoryAgent:
         self.puts = 0
         self.puts_with_gets_pending = 0  # Puts accepted while a Get response was still owed
         self.error_addrs = set()
-        self.accesses = []  # (opcode, addr, mask) of every accepted A beat
+        self.accesses = [
+        ]  # (opcode, addr, mask, cycle) of every accepted A beat
         self.read_region = None  # (lo, hi): when set, every Get must lie inside
 
     # ------------------------------------------------------------- signals
@@ -346,7 +352,7 @@ class TlulMemoryAgent:
 
         error = addr in self.error_addrs
         latency = random.randint(self.min_latency, self.max_latency)
-        self.accesses.append((opcode, addr, mask))
+        self.accesses.append((opcode, addr, mask, self.cycle))
 
         if opcode == OP_A_GET:
             if self.read_region is not None:
@@ -795,12 +801,19 @@ def check_rows(dut, agent, src_bytes, words, before):
     assert_dst_image(dut, agent, words, expected, 1)
 
 
+def prep_copy(agent, src, dst, rows, row_bytes, src_stride, dst_stride):
+    """Preload a COPY's source and fill its destination; returns (words, src_bytes, before)."""
+    src_bytes = preload_rows(agent, src, rows, row_bytes, src_stride)
+    words = copy_descriptor(src, dst, row_bytes, rows, src_stride, dst_stride)
+    return words, src_bytes, agent.fill_pattern(dst, copy_extent(words))
+
+
 async def run_2d_copy(
     dut, agent, src, dst, rows, row_bytes, src_stride, dst_stride
 ):
-    src_bytes = preload_rows(agent, src, rows, row_bytes, src_stride)
-    words = copy_descriptor(src, dst, row_bytes, rows, src_stride, dst_stride)
-    before = agent.fill_pattern(dst, copy_extent(words))
+    words, src_bytes, before = prep_copy(
+        agent, src, dst, rows, row_bytes, src_stride, dst_stride
+    )
     agent.read_region = (src, src + len(src_bytes))
     status = await copy_2d(dut, agent, words)
     agent.read_region = None
@@ -887,57 +900,370 @@ async def test_dma_push_scalar_vs_vector(dut):
     dut._log.info("push scalar vs vector PASSED")
 
 
+def copy_beats(words):
+    return words[5] * (round_up(words[4]) // N)
+
+
+def bus_accesses(agent, puts, lo, hi):
+    """(addr, cycle) of every accepted Put (or Get) whose address lies in [lo, hi)."""
+    return [(a, c)
+            for op, a, _, c in agent.accesses
+            if (op != OP_A_GET) == puts and lo <= a < hi]
+
+
+def status_bits(status):
+    return {
+        "busy": bool(status & STATUS_BUSY),
+        "done": bool(status & STATUS_DONE),
+        "queue_full": bool(status & STATUS_QUEUE_FULL),
+        "queue_empty": bool(status & STATUS_QUEUE_EMPTY),
+    }
+
+
+async def expect_status(dut, step, **want):
+    got = status_bits(await csr_read(dut, STATUS))
+    assert got == want, f"{step}: STATUS {got}, expected {want}"
+
+
+async def done_delta(dut, done_before):
+    return (await csr_read(dut, DONE_COUNT) - done_before) & 0xFF
+
+
+async def wait_done_count(dut, done_before, n, max_reads=20000):
+    for _ in range(max_reads):
+        if await done_delta(dut, done_before) >= n:
+            return
+    assert False, f"DONE_COUNT did not advance by {n}"
+
+
+async def wait_not_busy(dut, timeout_cycles):
+    for _ in range(timeout_cycles):
+        if int(dut.io_busy.value) == 0:
+            return
+        await RisingEdge(dut.clock)
+    assert False, f"busy still high after {timeout_cycles} cycles"
+
+
 @cocotb.test()
 async def test_dma_submit_backpressure(dut):
-    """A submit while busy stalls beat B until the job ends; beat A is never stalled."""
+    """While job 1 runs, QUEUE_CAPACITY more descriptors queue; the next one's CFG beat stalls.
+
+    STATUS is checked at every step as the queue fills and drains.
+    """
     agent = await setup(dut, min_latency=20, max_latency=20)
-    len1, len2 = 4096, 512
-    src1, src2 = SRC_BASE, SRC_BASE + 0x10000
-    dst1, dst2 = DST_BASE, DST_BASE + 0x10000
-    data1 = agent.preload_random(src1, len1)
-    data2 = agent.preload_random(src2, len2)
+    n_jobs = QUEUE_CAPACITY + 2  # one running, QUEUE_CAPACITY waiting, one stalled
+    jobs = [
+        prep_copy(
+            agent, SRC_BASE + k * 0x10000, DST_BASE + k * 0x10000, 16, 256,
+            256, 256
+        ) for k in range(n_jobs)
+    ]
+    first, queued, last = jobs[0], jobs[1:-1], jobs[-1]
     done_before = await csr_read(dut, DONE_COUNT)
+    await expect_status(
+        dut,
+        "idle",
+        busy=False,
+        done=False,
+        queue_full=False,
+        queue_empty=True
+    )
     await csr_write(dut, CTRL, CTRL_ENABLE | CTRL_CLEAR_ERR)
+    agent.accesses.clear()
 
-    busy_fall = []
-
-    async def first_busy_fall():
-        while int(dut.io_busy.value) == 0:
-            await RisingEdge(dut.clock)
-        while int(dut.io_busy.value) == 1:
-            await RisingEdge(dut.clock)
-        busy_fall.append(agent.cycle)
-
-    watcher = cocotb.start_soon(first_busy_fall())
-    stalls1 = await push_vector(dut, copy_descriptor(src1, dst1, len1))
-    assert stalls1 == (0, 0), f"first submit stalled while idle: {stalls1}"
-
-    stall_a, stall_b = await push_vector(
-        dut, copy_descriptor(src2, dst2, len2)
+    first_stalls = await push_vector(dut, first[0])
+    await expect_status(
+        dut,
+        "job 1 running",
+        busy=True,
+        done=False,
+        queue_full=False,
+        queue_empty=True
     )
-    accepted_b = agent.cycle
-    await watcher
-    assert stall_a == 0, f"beat A (W0..W3) stalled {stall_a} cycles"
-    assert stall_b > 0, "beat B (W4..W7) was accepted while job 1 was running"
-    assert accepted_b > busy_fall[0], (
-        f"beat B accepted at cycle {accepted_b}, before job 1 ended at {busy_fall[0]}"
+    queued_stalls, queued_at = [], []
+    for k, (words, _, _) in enumerate(queued, start=1):
+        queued_stalls.append(await push_vector(dut, words))
+        queued_at.append(agent.cycle)
+        await expect_status(
+            dut,
+            f"{k} waiting",
+            busy=True,
+            done=False,
+            queue_full=(k == QUEUE_CAPACITY),
+            queue_empty=False
+        )
+
+    # The stalled push holds the device port, so STATUS is read just before it starts.
+    await expect_status(
+        dut,
+        "before the stalled push",
+        busy=True,
+        done=False,
+        queue_full=True,
+        queue_empty=False
+    )
+    last_stall_a, last_stall_b = await push_vector(dut, last[0])
+    last_at = agent.cycle
+    await expect_status(
+        dut,
+        "job 1 done, stalled push accepted",
+        busy=True,
+        done=False,
+        queue_full=True,
+        queue_empty=False
     )
 
-    status = await wait_done(dut, timeout_for(len2, agent))
+    for n_done in range(2, n_jobs):
+        await wait_done_count(dut, done_before, n_done)
+        waiting = n_jobs - 1 - n_done
+        await expect_status(
+            dut,
+            f"{n_done} done, {waiting} waiting",
+            busy=True,
+            done=False,
+            queue_full=False,
+            queue_empty=(waiting == 0)
+        )
+
+    timeout = sum(copy_beats(w) for w, _, _ in jobs) * 40 + 2000
+    status = await wait_done(dut, timeout)
     assert status & STATUS_DONE and not (
         status & STATUS_ERROR
     ), f"status 0x{status:02x}"
-    assert np.array_equal(agent.read(dst1, len1), data1), "job 1 data mismatch"
-    assert np.array_equal(agent.read(dst2, len2), data2), "job 2 data mismatch"
+    await wait_not_busy(dut, 200)
+    await expect_status(
+        dut,
+        "all done",
+        busy=False,
+        done=True,
+        queue_full=False,
+        queue_empty=True
+    )
+    for words, src_bytes, before in jobs:
+        check_rows(dut, agent, src_bytes, words, before)
     agent.assert_quiescent()
 
-    done_after = await csr_read(dut, DONE_COUNT)
-    assert (done_after - done_before) & 0xFF == 2, (
-        f"DONE_COUNT went from {done_before} to {done_after}, expected +2"
+    job1_end = max(
+        c for _, c in
+        bus_accesses(agent, True, DST_BASE, DST_BASE + copy_extent(first[0]))
     )
+    assert first_stalls == (
+        0, 0
+    ), f"first submit stalled while idle: {first_stalls}"
+    assert all(s == (0, 0) for s in queued_stalls
+               ), (f"queued submits stalled with free slots: {queued_stalls}")
+    assert all(t < job1_end for t in queued_at), (
+        f"queued submits accepted at {queued_at}, not while job 1 ran (ended {job1_end})"
+    )
+    assert last_stall_a == 0, f"W0..W3 beat stalled {last_stall_a} cycles"
+    assert last_stall_b > 0, "CFG beat was accepted with no free slot"
+    assert last_at > job1_end, (
+        f"last descriptor accepted at cycle {last_at}, before job 1 ended at {job1_end}"
+    )
+    assert await done_delta(
+        dut, done_before
+    ) == len(jobs), (f"DONE_COUNT did not rise by {len(jobs)}")
     dut._log.info(
-        f"submit backpressure PASSED (beat B stalled {stall_b} cycles)"
+        f"submit backpressure PASSED (next descriptor stalled "
+        f"{last_stall_a} + {last_stall_b} cycles)"
     )
+
+
+@cocotb.test()
+async def test_dma_queue_back_to_back(dut):
+    """Two descriptors pushed back to back both complete; done only after the second."""
+    agent = await setup(dut, min_latency=10, max_latency=30, reorder=True)
+    a = prep_copy(agent, SRC_BASE, DST_BASE, 8, 200, 208, 208)
+    b = prep_deint2d(
+        agent, SRC_BASE + 0x10000, DST_BASE + 0x10000, 4, 40, 3, 1, 128, 48,
+        4 * 48
+    )
+    done_before = await csr_read(dut, DONE_COUNT)
+    await csr_write(dut, CTRL, CTRL_ENABLE | CTRL_CLEAR_ERR)
+    for words in (a[0], b[0]):
+        assert await push_vector(dut, words) == (0, 0), "submit stalled"
+
+    polls = 0
+    while True:
+        status = await csr_read(dut, STATUS)
+        delta = await done_delta(dut, done_before)
+        assert not (status & STATUS_ERROR), f"unexpected error 0x{status:02x}"
+        if status & STATUS_DONE:
+            break
+        polls += 1
+        assert polls < 5000, "jobs did not finish"
+    assert delta == 2, f"done set after {delta} of 2 jobs"
+
+    check_rows(dut, agent, a[1], a[0], a[2])
+    check_tile_planes(dut, agent, b[1], b[0], b[2])
+    agent.assert_quiescent()
+    dut._log.info("queue back to back PASSED")
+
+
+@cocotb.test()
+async def test_dma_queue_error_flush(dut):
+    """A bus error in the running job flushes the waiting descriptors; they never run."""
+    agent = await setup(dut, min_latency=20, max_latency=20)
+    running = prep_copy(agent, SRC_BASE, DST_BASE, 16, 256, 256, 256)
+    agent.error_addrs.add(SRC_BASE + 10 * 256)  # first beat of row 10
+    waiting = [
+        prep_copy(
+            agent, SRC_BASE + (k + 1) * 0x10000, DST_BASE + (k + 1) * 0x10000,
+            4, 128, 128, 128
+        ) for k in range(QUEUE_CAPACITY)
+    ]
+    done_before = await csr_read(dut, DONE_COUNT)
+    await csr_write(dut, CTRL, CTRL_ENABLE | CTRL_CLEAR_ERR)
+    agent.accesses.clear()
+
+    await push_vector(dut, running[0])
+    for words, _, _ in waiting:
+        assert await push_vector(dut, words) == (0, 0), "submit stalled"
+    status = await csr_read(dut, STATUS)
+    assert not (status & STATUS_QUEUE_EMPTY), "descriptors were not queued"
+
+    status = await wait_done(dut, copy_beats(running[0]) * 40 + 2000)
+    assert status & STATUS_XFER_ERR, f"expected xfer_error, got 0x{status:02x}"
+    assert not (
+        status & STATUS_DONE
+    ), f"done set after an error: 0x{status:02x}"
+    await wait_not_busy(dut, 2000)
+    await ClockCycles(dut.clock, 2)
+    agent.assert_quiescent()
+    status = await csr_read(dut, STATUS)
+    assert status & STATUS_QUEUE_EMPTY and not (status & STATUS_BUSY), (
+        f"waiting descriptors not flushed: 0x{status:02x}"
+    )
+
+    for words, src_bytes, before in waiting:
+        src, dst = words[0], words[1]
+        assert not bus_accesses(agent, False, src, src + len(src_bytes)), (
+            f"flushed descriptor read its source at 0x{src:08x}"
+        )
+        assert not bus_accesses(agent, True, dst, dst + len(before)), (
+            f"flushed descriptor wrote its destination at 0x{dst:08x}"
+        )
+        assert np.array_equal(
+            agent.read(dst, len(before)), before
+        ), (f"flushed descriptor's destination at 0x{dst:08x} changed")
+    assert await done_delta(dut, done_before) == 0, "DONE_COUNT changed"
+
+    # submit() writes CTRL = ENABLE | CLEAR_ERROR first, so the next job runs.
+    agent.error_addrs.clear()
+    await run_2d_copy(
+        dut, agent, SRC_BASE + 0x80000, DST_BASE + 0x80000, 4, 64, 64, 64
+    )
+    dut._log.info("queue error flush PASSED")
+
+
+@cocotb.test()
+async def test_dma_queue_bad_submit_while_running(dut):
+    """An invalid submit while a job runs sets an error; the job still completes correctly."""
+    agent = await setup(dut, min_latency=20, max_latency=20)
+    running = prep_copy(agent, SRC_BASE, DST_BASE, 16, 256, 256, 256)
+    bad_src, bad_dst = SRC_BASE + 0x10000 + 4, DST_BASE + 0x10000
+    bad_before = agent.fill_pattern(bad_dst, 64)
+    done_before = await csr_read(dut, DONE_COUNT)
+    await csr_write(dut, CTRL, CTRL_ENABLE | CTRL_CLEAR_ERR)
+    agent.accesses.clear()
+
+    await push_vector(dut, running[0])
+    stalls = await push_vector(dut, copy_descriptor(bad_src, bad_dst, 64))
+    assert stalls == (
+        0, 0
+    ), f"invalid submit stalled with a free slot: {stalls}"
+    status = await csr_read(dut, STATUS)
+    assert status & STATUS_ALIGN_ERR, f"expected align_err, got 0x{status:02x}"
+    assert status & STATUS_BUSY, "the running job was aborted by a bad submit"
+
+    await wait_not_busy(dut, copy_beats(running[0]) * 40 + 2000)
+    check_rows(dut, agent, running[1], running[0], running[2])
+    agent.assert_quiescent()
+    assert not bus_accesses(agent, False, bad_src & ~(N - 1), bad_src +
+                            64), ("the bad descriptor read its source")
+    assert not bus_accesses(agent, True, bad_dst, bad_dst +
+                            64), ("the bad descriptor wrote its destination")
+    assert np.array_equal(agent.read(bad_dst, 64), bad_before)
+    assert await done_delta(
+        dut, done_before
+    ) == 1, ("the running job did not count as completed")
+
+    status = await csr_read(dut, STATUS)
+    assert status & STATUS_ERROR and not (status & STATUS_DONE), (
+        f"done set while an error is pending: 0x{status:02x}"
+    )
+    await csr_write(dut, CTRL, CTRL_ENABLE | CTRL_CLEAR_ERR)
+    status = await csr_read(dut, STATUS)
+    assert status & STATUS_DONE and not (status & STATUS_ERROR), (
+        f"done not set after CLEAR_ERROR: 0x{status:02x}"
+    )
+    dut._log.info("queue bad submit while running PASSED")
+
+
+@cocotb.test()
+async def test_dma_window_any_order(dut):
+    """W0..W6 written as scalar stores in reverse order, then CFG, submit normally."""
+    agent = await setup(dut)
+    words, src_bytes, before = prep_copy(
+        agent, SRC_BASE, DST_BASE, 4, 64, 64, 64
+    )
+    await csr_write(dut, CTRL, CTRL_ENABLE | CTRL_CLEAR_ERR)
+    for i in reversed(range(7)):
+        await csr_write(dut, DESC_BASE + 4 * i, words[i])
+    await csr_write(dut, CFG, words[7])
+    status = await wait_done(
+        dut,
+        copy_beats(words) * (agent.max_latency + 16) + 1000
+    )
+    assert status & STATUS_DONE and not (status & STATUS_ERROR), (
+        f"reverse-order submit: got 0x{status:02x}"
+    )
+    check_rows(dut, agent, src_bytes, words, before)
+    agent.assert_quiescent()
+    dut._log.info("window any order PASSED")
+
+
+@cocotb.test()
+async def test_dma_error_while_running(dut):
+    """A bad submit while job A runs: A completes, the waiting job is flushed, cfg_error is set."""
+    agent = await setup(dut, min_latency=20, max_latency=20)
+    running = prep_copy(agent, SRC_BASE, DST_BASE, 16, 256, 256, 256)
+    waiting = prep_copy(
+        agent, SRC_BASE + 0x10000, DST_BASE + 0x10000, 4, 128, 128, 128
+    )
+    bad = copy_descriptor(SRC_BASE + 0x20000, DST_BASE + 0x20000, 64, rows=0)
+    done_before = await csr_read(dut, DONE_COUNT)
+    await csr_write(dut, CTRL, CTRL_ENABLE | CTRL_CLEAR_ERR)
+    agent.accesses.clear()
+
+    await push_vector(dut, running[0])
+    await push_vector(dut, waiting[0])
+    await push_vector(dut, bad)
+    status = await csr_read(dut, STATUS)
+    assert status & STATUS_CFG_ERR, f"expected cfg_err, got 0x{status:02x}"
+    assert status & STATUS_BUSY, "the running job was aborted by a bad submit"
+
+    await wait_not_busy(dut, copy_beats(running[0]) * 40 + 2000)
+    check_rows(dut, agent, running[1], running[0], running[2])
+    agent.assert_quiescent()
+
+    words, src_bytes, before = waiting
+    src, dst = words[0], words[1]
+    assert not bus_accesses(agent, False, src, src + len(src_bytes)), (
+        "flushed descriptor read its source"
+    )
+    assert not bus_accesses(agent, True, dst, dst + len(before)), (
+        "flushed descriptor wrote its destination"
+    )
+    assert np.array_equal(agent.read(dst, len(before)), before)
+    assert await done_delta(
+        dut, done_before
+    ) == 1, "only job A should complete"
+    status = await csr_read(dut, STATUS)
+    assert status & STATUS_CFG_ERR and status & STATUS_QUEUE_EMPTY, (
+        f"expected cfg_err with an empty queue, got 0x{status:02x}"
+    )
+    dut._log.info("error while running PASSED")
 
 
 @cocotb.test()
@@ -1077,6 +1403,18 @@ async def test_dma_submit_rejects(dut):
     )
     dut._log.info("reject [partial-lane Put] PASSED")
 
+    # W0..W6 are still staged, so a full-lane W7 completes that submit.
+    src_bytes = agent.preload_random(SRC_BASE, 64)
+    await csr_write(dut, CFG, words[7])
+    status = await wait_done(dut, 500)
+    assert status & STATUS_DONE and not (status & STATUS_ERROR), (
+        f"W7 after a partial-mask Put: got 0x{status:02x}"
+    )
+    assert np.array_equal(
+        agent.read(DST_BASE + 0x20000, 64), src_bytes
+    ), "W7 after a partial-mask Put: data mismatch"
+    dut._log.info("full-lane W7 after partial-lane Put PASSED")
+
     # With one row the strides are ignored, so unaligned ones must not be rejected.
     await run_2d_copy(dut, agent, SRC_BASE, DST_BASE + 0x10000, 1, 40, 7, 9)
     dut._log.info("ROWS == 1 with unaligned strides PASSED")
@@ -1084,21 +1422,20 @@ async def test_dma_submit_rejects(dut):
 
 @cocotb.test()
 async def test_dma_csr_readback(dut):
-    """W0..W7 read back staged values; reserved words read 0; beyond 0x3F errors."""
+    """The W0..W7 window is write-only (reads 0); reserved words read 0; beyond 0x3F errors."""
     agent = await setup(dut)
     await csr_write(
         dut, CTRL, CTRL_CLEAR_ERR
-    )  # ENABLE=0: the W7 write only stages
+    )  # ENABLE=0: the window writes are dropped, nothing is submitted
 
     written = [
         0x11223340, 0x55667780, 0x00000120, 0x00000450, 0xFFFFFFFF, 0xFFFFFFFF,
         0x89ABCDE0, 0xFFFFFFFF
     ]
-    expected = written[:4] + [0x00FFFFFF, 0x0000FFFF, written[6], 0x000003FF]
     await push_scalar(dut, written)
-    for i, value in enumerate(expected):
+    for i in range(len(written)):
         got = await csr_read(dut, DESC_BASE + 4 * i)
-        assert got == value, f"W{i}: read 0x{got:08x}, expected 0x{value:08x}"
+        assert got == 0, f"W{i}: read 0x{got:08x}, window must read 0"
 
     for addr in (SRC_ADDR_HI, DST_ADDR_HI, ROW_REM, RSVD_1C):
         await csr_write(dut, addr, 0xFFFFFFFF)
@@ -1178,10 +1515,11 @@ async def deint2d(dut, agent, words, push=push_vector):
     return await wait_done(dut, deint2d_timeout(words, agent))
 
 
-async def run_deint2d(
-    dut, agent, src, dst, rows, row_bytes, n_channels, elem_size, src_stride,
+def prep_deint2d(
+    agent, src, dst, rows, row_bytes, n_channels, elem_size, src_stride,
     dst_stride, plane_stride
 ):
+    """Preload a DE-INTERLEAVE's source and fill its destination; returns (words, src_bytes, before)."""
     src_bytes = agent.preload_random(
         src, deint2d_src_span(rows, row_bytes, n_channels, src_stride)
     )
@@ -1189,7 +1527,17 @@ async def run_deint2d(
         src, dst, rows, row_bytes, n_channels, elem_size, src_stride,
         dst_stride, plane_stride
     )
-    before = agent.fill_pattern(dst, deint2d_extent(words))
+    return words, src_bytes, agent.fill_pattern(dst, deint2d_extent(words))
+
+
+async def run_deint2d(
+    dut, agent, src, dst, rows, row_bytes, n_channels, elem_size, src_stride,
+    dst_stride, plane_stride
+):
+    words, src_bytes, before = prep_deint2d(
+        agent, src, dst, rows, row_bytes, n_channels, elem_size, src_stride,
+        dst_stride, plane_stride
+    )
     agent.read_region = (
         src, src + deint2d_src_span(rows, row_bytes, n_channels, src_stride)
     )
@@ -1206,7 +1554,7 @@ async def run_deint2d(
 
 
 def puts_of(agent):
-    return [(op, a, m) for op, a, m in agent.accesses if op != OP_A_GET]
+    return [(op, a, m) for op, a, m, _ in agent.accesses if op != OP_A_GET]
 
 
 @cocotb.test()
