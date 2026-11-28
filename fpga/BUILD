@@ -916,6 +916,7 @@ _CL_HDK_VERIF_SCRIPTS = [
         srcs = [
             ":build_cl_coralnpu_elab_only" + c["suffix"],
             "f2/build/constraints/cl_coralnpu_timing.xdc",
+            "f2/build/scripts/encrypt.tcl",
             "f2/build/scripts/synth_cl_coralnpu.tcl",
         ] + _CL_HDK_DESIGN + _CL_HDK_TESTS + _CL_HDK_VERIF_SCRIPTS,
         outs = ["cl_coralnpu" + c["suffix"] + ".tar.gz"],
@@ -925,7 +926,7 @@ _CL_HDK_VERIF_SCRIPTS = [
             "/synth-vivado/com.google.coralnpu_fpga_cl_coralnpu_0.1.tcl",
             "--out $@",
             "--design " + " ".join(["$(location %s)" % f for f in _CL_HDK_DESIGN]),
-            "--scripts $(location f2/build/scripts/synth_cl_coralnpu.tcl)",
+            "--scripts $(location f2/build/scripts/synth_cl_coralnpu.tcl) $(location f2/build/scripts/encrypt.tcl)",
             "--timing_xdc $(location f2/build/constraints/cl_coralnpu_timing.xdc)",
             "--tests " + " ".join(["$(location %s)" % f for f in _CL_HDK_TESTS]),
             "--verif_scripts " + " ".join(["$(location %s)" % f for f in _CL_HDK_VERIF_SCRIPTS]),

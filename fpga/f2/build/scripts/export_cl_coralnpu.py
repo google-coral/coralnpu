@@ -21,6 +21,8 @@ $HDK_DIR/cl/developer_designs/:
   design/cl_coralnpu.sv, design/cl_id_defines.vh   CL top (read by the HDK flow)
   design/coralnpu_src/...                          SoC sources, as FuseSoC staged them
   build/scripts/synth_cl_coralnpu.tcl              HDK synthesis script
+  build/scripts/encrypt.tcl                        copies the CL top for synthesis
+  build/scripts/aws_build_dcp_from_cl.py, ...      links to the HDK's build scripts
   build/scripts/cl_coralnpu_sources.tcl            ordered sources, include dirs, defines,
                                                    parameters (generated here)
   build/constraints/*.xdc                          user constraints
@@ -130,6 +132,24 @@ def add_bytes(tar, name, data, mode=0o644):
     tar.addfile(info, io.BytesIO(data))
 
 
+# HDK build scripts that every CL links from the shell, as the HDK's example CLs do. The links are
+# relative, so they resolve once the CL is unpacked into $HDK_DIR/cl/developer_designs/.
+HDK_SCRIPT_LINKS = (
+    "aws_build_dcp_from_cl.py",
+    "build_all.tcl",
+    "build_level_1_cl.tcl",
+)
+HDK_SCRIPTS_FROM_CL = "../../../../../common/shell_stable/build/scripts"
+
+
+def add_symlink(tar, name, target):
+    info = tarfile.TarInfo(name)
+    info.type = tarfile.SYMTYPE
+    info.linkname = target
+    info.mode = 0o777
+    tar.addfile(info)
+
+
 def main():
     parser = argparse.ArgumentParser(
         description=__doc__,
@@ -169,6 +189,11 @@ def main():
         for path in args.scripts:
             tar.add(
                 path, arcname=f"{top}/build/scripts/{os.path.basename(path)}"
+            )
+        for name in HDK_SCRIPT_LINKS:
+            add_symlink(
+                tar, f"{top}/build/scripts/{name}",
+                f"{HDK_SCRIPTS_FROM_CL}/{name}"
             )
         add_bytes(
             tar, f"{top}/build/scripts/cl_coralnpu_sources.tcl",
