@@ -2,6 +2,8 @@
 
 This directory holds the custom logic (CL) that puts the CoralNPU SoC on an AWS F2 card (VU47P). It wraps `chip_f2` (`fpga/rtl/chip_f2.sv`, #13) with what the AWS shell needs: the host interface, external memory, clocks and reset (#14). The host software that loads programs and reads results is `f2_loader` (`sw/utils/f2_loader`, #15).
 
+To deploy on F2 (which machine runs which step, the DCP, the AFI, loading and running), see [`F2_DEPLOYMENT.md`](F2_DEPLOYMENT.md).
+
 ## Structure
 
 | Block | File | Role |
@@ -111,6 +113,8 @@ bazel test //sw/utils/f2_loader:all                   # f2_loader unit tests
 The test is tagged manual. Building the simulator takes several minutes.
 
 ## Connecting to the AWS instance
+
+This section is about the build instance. [`F2_DEPLOYMENT.md`](F2_DEPLOYMENT.md#2-connecting-to-the-instances) covers the F2 instance as well.
 
 The team's EC2 instance is reached over SSH with the team's key pair (`mlxlo-team-5.pem`). Each person keeps the key in their own location. Never commit it.
 
