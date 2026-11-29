@@ -66,7 +66,11 @@ main() {
   local tmp hash
   tmp=$(mktemp -d)
   tar -xzf "${pkg}" -C "${tmp}"
-  hash=$(cd "${tmp}" && find . \( -type f -o -type l \) -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -c1-16)
+  # Links (to the HDK's build scripts) only resolve on the instance: hash their targets instead.
+  hash=$(cd "${tmp}" && {
+    find . -type f -print0 | sort -z | xargs -0 sha256sum
+    find . -type l -printf '%p -> %l\n' | sort
+  } | sha256sum | cut -c1-16)
   rm -rf "${tmp:?}"
 
   {
