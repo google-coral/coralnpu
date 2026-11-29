@@ -172,7 +172,7 @@ task automatic f2_spi_write_word(input logic [31:0] addr, input logic [31:0] val
   f2_spi_write({addr[31:4], 4'h0}, words, 0, 1);
 endtask
 
-// Load an image written by fpga/f2/tb/elf_to_f2_image.py. Returns the entry point and the
+// Load an image written by fpga/f2/python/elf_to_f2_image.py. Returns the entry point and the
 // address of symbol f2_result (0 if absent).
 task automatic f2_load_image(input string path, output logic [31:0] entry,
                              output logic [31:0] result_addr);

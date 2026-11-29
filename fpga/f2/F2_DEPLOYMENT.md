@@ -8,7 +8,7 @@ How a design gets from this repo onto an AWS F2 FPGA: where each step runs, how 
 ## Contents
 
 1. [Where each step runs](#1-where-each-step-runs)
-2. [Connecting to the instances](#2-connecting-to-the-instances)
+2. [Connecting to the instance](#2-connecting-to-the-instance)
 3. [Build on LRC](#3-build-on-lrc)
 4. [DCP on the build instance](#4-dcp-on-the-build-instance)
 5. [AFI and S3](#5-afi-and-s3)
@@ -18,77 +18,77 @@ How a design gets from this repo onto an AWS F2 FPGA: where each step runs, how 
 
 ## 1. Where each step runs
 
-Usage is monitored and the course budget is $150 per team, so each step runs on the cheapest machine that can do it.
+Usage is monitored and the course budget is $150 per team, so each step runs on the cheapest machine that can do it. Every step has a script in [`scripts/`](scripts/); run any of them without arguments for its usage.
 
-| Step | Machine | Why |
-| ---- | ------- | --- |
-| Bazel: HDK package, programs, `f2_loader` | UT ECE LRC servers | Free. Their Vivado 2023.2 is enough for the package's elaboration |
-| HDK simulation, DCP build, AFI creation | Team build instance (m7a.2xlarge, FPGA Developer AMI) | The HDK needs Vivado 2024.1 or newer; no FPGA needed |
-| Load the AFI and run | F2 instance (f2.6xlarge) | The only machine with an FPGA. **Use it only for testing** |
+| Step | Machine | Script |
+| ---- | ------- | ------ |
+| 3. HDK package, programs, run bundle | UT ECE LRC servers (free; their Vivado 2023.2 is enough for the package's elaboration) | `build_f2_artifacts.sh` |
+| HDK setup and simulation | Team instance as **m7a.2xlarge** (FPGA Developer AMI; the HDK needs Vivado 2024.1 or newer) | `aws_setup_hdk.sh`, `aws_hdk_sim.sh` |
+| 4. DCP | Team instance as m7a.2xlarge | `aws_build_dcp.sh` |
+| 5. AFI | Any machine with the team's AWS credentials | `aws_create_afi.sh` |
+| 6. Load and run | Team instance as **f2.6xlarge**, the only type with an FPGA. **Use it only for testing** | `f2_run.sh` |
+| Start, stop, change type | Any machine with the team's AWS credentials | `aws_instance.sh` |
 
-- **Stop every instance** as soon as its job finishes (EC2 console, select the instance, Instance state, Stop). A stopped instance keeps its disks.
-- Tell the team before starting a long build or leaving an instance running. The build instance is shared, and so is the budget.
+- The team has **one instance** (Name tag `mlxlo-team-5`). It is the build machine as m7a.2xlarge and the FPGA machine as f2.6xlarge: stop it and change its type, and its ID, disks and setup stay. Only the public DNS changes on each start.
+- **Stop the instance** as soon as its job finishes. A stopped instance keeps its disks.
+- Tell the team before starting a long build or leaving the instance running. The budget is shared.
+- The AWS account is shared by every team in the course, so `describe-instances` lists them all. Act only on our instance.
 
-## 2. Connecting to the instances
+## 2. Connecting to the instance
 
-Both instances use the team's key pair (`mlxlo-team-5.pem`) and the login user `ubuntu`. Each person keeps the key in their own location. Never commit it.
+The instance uses the team's key pair (`mlxlo-team-5.pem`) and the login user `ubuntu`. Each person keeps the key in their own location. Never commit it.
 
 1. Restrict the key's permissions once: `chmod 400 /path/to/mlxlo-team-5.pem`.
-2. Before every session, copy the instance's **Public IPv4 DNS** from the EC2 console (Instances). It changes every time the instance is stopped and started.
+2. Before every session, get the instance's public DNS: `aws_instance.sh status`, or **Public IPv4 DNS** in the EC2 console (Instances). It changes every time the instance is started. The private DNS name does not change, but it only works from inside AWS.
 3. Connect: `ssh -i /path/to/mlxlo-team-5.pem ubuntu@<public-dns>`.
 
-Both instances can also be started, stopped and looked up with the AWS API, from any machine with the team's credentials (the build instance has them). Find an instance by its Name tag, for example one containing `F2` or `mlxlo`:
+`aws_instance.sh` controls the instance through the AWS API:
 
 ```bash
-aws ec2 describe-instances --region us-east-1 \
-    --query 'Reservations[].Instances[].[Tags[?Key==`Name`]|[0].Value,InstanceId,InstanceType,State.Name,PublicDnsName]' \
-    --output table
-aws ec2 start-instances --region us-east-1 --instance-ids <id>
-aws ec2 wait instance-running --region us-east-1 --instance-ids <id>
-aws ec2 describe-instances --region us-east-1 --instance-ids <id> \
-    --query 'Reservations[0].Instances[0].PublicDnsName' --output text
-aws ec2 stop-instances --region us-east-1 --instance-ids <id>
+fpga/f2/scripts/aws_instance.sh status             # type, state, public DNS
+fpga/f2/scripts/aws_instance.sh type f2.6xlarge    # only while stopped
+fpga/f2/scripts/aws_instance.sh start              # waits until running, prints the DNS
+fpga/f2/scripts/aws_instance.sh stop
 ```
 
-The F2 instance type is enabled for the team's AWS account by the TAs after the HW-EMU check-off. The account's AWS user (`mlxlo-team-5`) may create AFIs in `us-east-1`. Both instances have its credentials in `~/.aws`.
+- It needs the AWS CLI v2. Installing it needs no root: `./aws/install -i <dir> -b <bin dir>` from the [installer zip](https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip).
+- It also needs the team's credentials. The instance has them in `~/.aws`. To use them elsewhere, copy `~/.aws/credentials` and `~/.aws/config` into a directory only you can read (`chmod 700`, files `chmod 600`) and set `AWS_SHARED_CREDENTIALS_FILE` and `AWS_CONFIG_FILE`. Never commit them.
+- The team's AWS user (`mlxlo-team-5`) may start, stop and change the type of the instance and create AFIs in `us-east-1`.
+- Switching back to F2 can fail with `InsufficientInstanceCapacity` if AWS has no spare F2 in the zone at that moment. Retry later.
+- The TAs enable the F2 type for the account after the HW-EMU check-off.
 
 ## 3. Build on LRC
 
 ```bash
-bazel build //fpga:cl_coralnpu_hdk_vector //fpga:run_f2_mobilenet //fpga:f2_smoke_test.elf //sw/utils/f2_loader
+fpga/f2/scripts/build_f2_artifacts.sh <out dir>
 ```
 
-- The package runs a Vivado elaboration, so Vivado 2023.2.2 must be on `--repo_env=PATH` in `.bazelrc.user` (on LRC, add `/usr/local/packages/xilinx_2023.2/Vivado/2023.2/bin`), and `XILINX_VIVADO` must be set when the `nonhermetic` repository is fetched. It records where Vivado is at that time. Without it the build fails with `vivado: command not found` (exit 127). After changing either one, refetch it:
+It builds `//fpga:cl_coralnpu_hdk_vector`, the smoke test, `run_f2_mobilenet` and `f2_loader`, and writes the files the instance needs into `<out dir>`:
 
-  ```bash
-  export XILINX_VIVADO=/usr/local/packages/xilinx_2023.2/Vivado/2023.2
-  bazel fetch --force --repo=@@+coralnpu_deps_ext+nonhermetic
-  ```
+- `cl_coralnpu_vector_<commit>.tar.gz` is the CL for the HDK (see [`README.md`](README.md#building-and-simulating-on-aws)). It holds the files themselves, so it can be copied anywhere. Its only links point to the HDK's build scripts and resolve once it is unpacked into `$HDK_DIR/cl/developer_designs/`.
+- `f2_run_<commit>.tar.gz` is the run bundle for F2, which has no Bazel. It holds `run_f2_mobilenet` with its runfiles, links dereferenced: the Python interpreter, `pyelftools`, `f2_loader` and `f2_mobilenet.elf`. It also holds `f2_smoke_test.elf`. `f2_loader` needs only libc.
+- `manifest.txt` records the commit, a hash of each file, and a hash of the package's contents.
 
-- `cl_coralnpu_vector.tar.gz` is the CL for the HDK (see [`README.md`](README.md#building-and-simulating-on-aws)). It holds the files themselves, not links, so it can be copied anywhere.
-- The F2 instance has no Bazel. Copy the runner with its runfiles, links dereferenced. The runfiles include the Python interpreter and `pyelftools`, `f2_loader` and `f2_mobilenet.elf`:
+The package runs a Vivado elaboration, so Vivado 2023.2.2 must be on `--repo_env=PATH` in `.bazelrc.user` (on LRC, add `/usr/local/packages/xilinx_2023.2/Vivado/2023.2/bin`), and `XILINX_VIVADO` must be set when the `nonhermetic` repository is fetched. It records where Vivado is at that time. Without it the build fails with `vivado: command not found` (exit 127). After changing either one, refetch it:
 
-  ```bash
-  B=$(bazel info bazel-bin)
-  SMOKE=$(bazel info execution_root)/$(bazel cquery //fpga:f2_smoke_test.elf --output=files)
-  tar -chzf f2_run.tar.gz -C $B/fpga run_f2_mobilenet run_f2_mobilenet.runfiles \
-      -C $(dirname $SMOKE) f2_smoke_test.elf
-  ```
+```bash
+export XILINX_VIVADO=/usr/local/packages/xilinx_2023.2/Vivado/2023.2
+bazel fetch --force --repo=@@+coralnpu_deps_ext+nonhermetic
+```
 
 ## 4. DCP on the build instance
 
 The Shell is the fixed logic AWS places on every F2 FPGA (PCIe, BAR0 and BAR4, DDR). The CL sits next to it. `cl_coralnpu` runs from the Shell's 250 MHz `clk_main_a0` (clock recipe A0); the MMCM in `chip_f2` makes the 50 MHz core clock.
 
-1. Set up the HDK and unpack the package as in [`README.md`](README.md#building-and-simulating-on-aws), steps 2 and 3 (simulate first).
-2. Build. It takes hours, so run it in `tmux` with a log:
+Copy `fpga/f2/scripts/` and the package to the instance, set up the HDK once, simulate, then build. Keep everything on the persistent project volume (`~/src/project_data`); the root disk is nearly full.
 
-   ```bash
-   cd $CL_DIR/build/scripts
-   ./aws_build_dcp_from_cl.py -c cl_coralnpu
-   ```
+```bash
+scripts/aws_setup_hdk.sh                                    # once: aws-fpga (f2 branch) in ~/coralnpu-f2
+scripts/aws_hdk_sim.sh <package> <f2_smoke_test.f2img>      # about 20 minutes
+tmux new -s dcp 'scripts/aws_build_dcp.sh <package> <commit>_vector'
+```
 
-3. Check timing (below) before going further.
-4. The checkpoint is `$CL_DIR/build/checkpoints/<timestamp>.Developer_CL.tar`.
+The DCP build takes hours. Its log is `~/coralnpu-f2/logs/dcp_<tag>.log`, and Vivado's is `dcp_<tag>_vivado.log`. When it ends, the script prints the checkpoint (`$CL_DIR/build/checkpoints/<tag>.Developer_CL.tar`), the timing summary and the warning counts. To synthesize only, with readable messages, set `F2_DCP_ARGS="--flow SynthCL --no-encrypt"`: errors in encrypted sources are reported only as "Error generated from encrypted envelope".
 
 The HDK flow does not lower the clock when timing fails, unlike Vitis. **Never turn a build that fails timing into an AFI.**
 
@@ -99,42 +99,30 @@ The HDK flow does not lower the clock when timing fails, unlike Vitis. **Never t
 
 ## 5. AFI and S3
 
-Put the DCP tarball and the AFI logs in the team folder of the course bucket, under a folder for the commit. The bucket name is in the course handout; keep it out of this public repo. Never overwrite a lab submission. Create the AFI in **`us-east-1`**.
-
 ```bash
-DEST=s3://<course bucket>/work/mlxlo-team-5/afi/<commit>-vector
-aws s3 cp $CL_DIR/build/checkpoints/<timestamp>.Developer_CL.tar $DEST/
-aws ec2 create-fpga-image --region us-east-1 \
-    --name cl_coralnpu-<commit>-vector \
-    --input-storage-location Bucket=<course bucket>,Key=work/mlxlo-team-5/afi/<commit>-vector/<timestamp>.Developer_CL.tar \
-    --logs-storage-location Bucket=<course bucket>,Key=work/mlxlo-team-5/afi/<commit>-vector/logs/
+scripts/aws_create_afi.sh <tag>.Developer_CL.tar cl_coralnpu-<commit>-vector
 ```
 
-- The command prints an `FpgaImageId` (`afi-...`) and a `FpgaImageGlobalId` (`agfi-...`). Post both on the issue, with the commit and the timing numbers.
-- Wait until the state is `available`, usually under an hour:
-
-  ```bash
-  aws ec2 describe-fpga-images --region us-east-1 --fpga-image-ids afi-...
-  ```
-
-- Each `create-fpga-image` makes a new AFI. Earlier AFIs, including lab ones, are not affected.
+- It uploads the DCP to the team folder of the course bucket, under `afi/<name>/`. The bucket name is in the course handout; keep it out of this public repo. Set `F2_S3_BUCKET` and `F2_S3_PREFIX` (`work/mlxlo-team-5`) in `~/.f2_flow.env`.
+- It creates the AFI in **`us-east-1`**, with its logs next to the DCP.
+- It waits until the AFI is `available`, usually under an hour.
+- It writes the `afi-...` and `agfi-...` IDs to `<name>_afi_ids.txt`. Post both on the issue, with the commit and the timing numbers.
+- Never overwrite a lab submission. Each `create-fpga-image` makes a new AFI, and earlier AFIs, including lab ones, are not affected.
 
 ## 6. Load and run on F2
 
-Copy the run bundle from LRC to the F2 instance (`scp -i <pem> f2_run.tar.gz ubuntu@<f2-dns>:`) and unpack it into a directory (`mkdir f2_run && tar -xzf f2_run.tar.gz -C f2_run`). `f2_loader` needs only libc, and the runner brings its own Python.
+Stop the instance, change its type to f2.6xlarge and start it (`aws_instance.sh`). Copy the run bundle and `scripts/f2_run.sh` to it, then:
 
 ```bash
-sudo fpga-describe-local-image -S 0 -H         # what is loaded now
-sudo fpga-load-local-image -S 0 -I agfi-...     # replaces whatever is on slot 0
-sudo fpga-describe-local-image -S 0 -H         # loaded, with the expected AGFI
+scripts/f2_run.sh agfi-... f2_run_<commit>.tar.gz results/<commit>-vector
 ```
 
-```bash
-cd f2_run && sudo ./run_f2_mobilenet --slot=0 --out_dir=results/<commit>-vector
-```
+- It loads the AFI on slot 0 and checks that it is loaded. Loading replaces whatever was on the slot.
+- It runs the smoke test with `f2_loader`. `f2_loader` maps BAR0 through sysfs, so it needs no AWS SDK (see [`README.md`](README.md#host-software-f2_loader)).
+- It then runs MobileNet with `run_f2_mobilenet`, which saves `run.log`, `f2_mnet.bin` and `report.txt`.
+- It stops at the first failure.
 
-- `f2_loader` maps BAR0 through sysfs, so it needs no AWS SDK (see [`README.md`](README.md#host-software-f2_loader)). Run the smoke test first: `sudo run_f2_mobilenet.runfiles/_main/sw/utils/f2_loader/f2_loader --slot=0 --load_elf=f2_smoke_test.elf --verify --start_core --poll_halt=10 --console`.
-- Copy the results back (`scp -r`) and **stop the F2 instance**.
+Copy the results back (`scp -r`), then **stop the instance**. Switch it back to m7a.2xlarge before the next build.
 
 ## Vitis HLS kernels
 

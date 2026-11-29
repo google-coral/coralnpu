@@ -25,6 +25,8 @@
 # It unpacks a fresh CL into the HDK, runs aws_build_dcp_from_cl.py (hours: run it in tmux), and
 # then prints the checkpoint, the post-route timing summary and the warning counts. Logs go to
 # $F2_LOG_DIR (default ~/coralnpu-f2/logs): dcp_<tag>.log, dcp_<tag>_vivado.log.
+# F2_DCP_ARGS adds options for aws_build_dcp_from_cl.py, e.g. "--flow SynthCL --no-encrypt" to
+# synthesize only, with readable messages (encrypted sources report errors only as encrypted).
 #
 # The body is in main() so that editing this file while it runs does not change the run.
 
@@ -71,7 +73,9 @@ main() {
 
   echo "=== aws_build_dcp_from_cl.py $(date -u +%FT%TZ), log ${vlog}"
   cd "${CL_DIR}/build/scripts" || exit 1
-  python3 ./aws_build_dcp_from_cl.py --cl cl_coralnpu --tag "${tag}" > "${vlog}" 2>&1
+  local -a extra
+  read -ra extra <<< "${F2_DCP_ARGS:-}"
+  python3 ./aws_build_dcp_from_cl.py --cl cl_coralnpu --tag "${tag}" "${extra[@]}" > "${vlog}" 2>&1
   echo "=== build exit $? $(date -u +%FT%TZ)"
 
   ls -l "${CL_DIR}"/build/checkpoints/*Developer_CL.tar 2> /dev/null || echo "FAILED: no Developer_CL.tar"
