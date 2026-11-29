@@ -1,0 +1,26 @@
+\subsection{FPGA cost and timing}
+\label{sec:results-hw}
+% Owner: @Capheuss. Only the owner edits this file; send changes to them on #66.
+% Out-of-context flow on the VU47P at 50 MHz: fpga/ooc/README.md. Baseline numbers: #6.
+
+\begin{table}[t]
+  \caption{Resources added over the baseline and timing at 50~MHz (VU47P,
+  out of context).}
+  \label{tab:area}
+  \small
+  \begin{tabular}{@{}lrrrrrr@{}}
+    \toprule
+    Config & LUT & FF & DSP & BRAM & URAM & WNS (ns) \\
+    \midrule
+    B   & \tbd & \tbd & \tbd & \tbd & \tbd & \tbd \\
+    1   & \tbd & \tbd & \tbd & \tbd & \tbd & \tbd \\
+    2   & \tbd & \tbd & \tbd & \tbd & \tbd & \tbd \\
+    1+2 & \tbd & \tbd & \tbd & \tbd & \tbd & \tbd \\
+    3   & \tbd & \tbd & \tbd & \tbd & \tbd & \tbd \\
+    5   & \tbd & \tbd & \tbd & \tbd & \tbd & \tbd \\
+    All & \tbd & \tbd & \tbd & \tbd & \tbd & \tbd \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\TODO{Power, and which paths limit timing.}

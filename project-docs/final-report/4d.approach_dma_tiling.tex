@@ -1,0 +1,10 @@
+\subsection{DMA tiling and double buffering}
+\label{sec:dma}
+% Owner: @Capheuss. Only the owner edits this file; send changes to them on #66.
+% Issue #11 (closed; PR #45). Switch: --//sw/opt/litert-micro:conv_tiling. Software only.
+
+Layers whose working set exceeds the 32~KB DTCM run from slower memory.
+\TODO{The tiling scheme: row tiling and output-channel chunking within a
+24~KB budget, double buffering with the DMA engine, cross-layer filter
+prefetch, and the limits of the DMA engine (no 2D mode, one outstanding
+transaction).}

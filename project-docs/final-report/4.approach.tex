@@ -1,0 +1,18 @@
+\section{Our Approach}
+\label{sec:approach}
+% Owner: @ounuvar. Only the owner edits this file; send changes to them on #66.
+
+% Shared framing only; each idea is in its own file (4a-4e). Each idea follows the same recipe:
+% spec, golden tests against TFLite, ISS support (Spike and MPACT), kernel, RTL, RTL tests,
+% measurement (CLAUDE.md, "Recipe for a new vector instruction").
+
+We made five changes, each behind its own switch.
+% Source: the profile (#5).
+\TODO{Why these five, from the profile: where the cycles go in conv,
+depthwise and requantization, and how much is memory stalls.}
+
+\input{4a.approach_dot_product}
+\input{4b.approach_requant}
+\input{4c.approach_depthwise}
+\input{4d.approach_dma_tiling}
+\input{4e.approach_engine_select}

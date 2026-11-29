@@ -98,7 +98,7 @@ Changes to the RVV backend must build and pass tests both with and without `ZVT_
 | x86 Linux | `Capheuss` | Upstream Linux setup as-is (prebuilt toolchain, or `utils/coralnpu.dockerfile`). Numbers for the report; long RTL runs. Under WSL2: clone in `~/` not `/mnt/c`, 16 GB+ memory in `.wslconfig`, `git config core.autocrlf false`. |
 | UT ECE LRC servers | Everyone | Vivado 2023.2.2 for out-of-context VU47P area and timing (`fpga/ooc/README.md`). Not new enough for the F2 HDK. |
 | AWS instance | Everyone | F2 builds (the HDK needs Vivado 2024.1 or newer) and F2 runs. |
-| GitHub Actions | Everyone | On every pull request and push to `main`: lint and macro signatures (`ci.yml`) and the RTL Verilog build (`main.yml`) on Ubuntu x86, a few minutes. The full `bazel test //...` never runs here; it runs by hand on a team Linux machine. |
+| GitHub Actions | Everyone | On every pull request and push to `main`: lint and macro signatures (`ci.yml`) and the RTL Verilog build (`main.yml`) on Ubuntu x86, a few minutes. The full `bazel test //...` never runs here; it runs by hand on a team Linux machine. When `project-docs/final-report/` changes, `build-reports.yml` builds the report PDF (a pull-request artifact; on `main`, the `reports` release). |
 
 ## Repo map (project-relevant parts)
 

@@ -1,0 +1,17 @@
+% Owner: @ounuvar. Only the owner edits this file; send changes to them on #66.
+\begin{abstract}
+% One paragraph: the problem, what we changed, how we measured it, and the headline numbers.
+% Write it last, from the numbers in Section~\ref{sec:results}.
+Google's Coral NPU is an open-source RISC-V machine-learning accelerator: a
+scalar RV32 core with a 128-bit vector unit and an optional matrix engine.
+We speed up quantized (INT8) MobileNet v1 inference on it with five
+hardware and software changes: an INT8 dot-product instruction, a fused
+requantization instruction, a depthwise-convolution path, DMA tiling into the
+32~KB data memory, and a per-layer choice between the vector unit and the
+matrix engine. Each change sits behind a switch, so every configuration can
+be compared with the unmodified design. We report each configuration on
+three axes: cycles and instructions from RTL simulation, area and timing on
+the VU47P FPGA at 50~MHz, and a correct MobileNet run on an AWS F2 FPGA.
+\TODO{headline results: full-model speedup of the best configuration, its
+area cost, and whether it ran on F2.}
+\end{abstract}
