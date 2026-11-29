@@ -26,7 +26,7 @@ Usage is monitored and the course budget is $150 per team, so each step runs on 
 | HDK setup and simulation | Team instance as **m7a.2xlarge** (FPGA Developer AMI; the HDK needs Vivado 2024.1 or newer) | `aws_setup_hdk.sh`, `aws_hdk_sim.sh` |
 | 4. DCP | Team instance as m7a.2xlarge | `aws_build_dcp.sh` |
 | 5. AFI | Any machine with the team's AWS credentials | `aws_create_afi.sh` |
-| 6. Load and run | Team instance as **f2.6xlarge**, the only type with an FPGA. **Use it only for testing** | `f2_run.sh` |
+| 6. Load and run | Team instance as **f2.6xlarge**, the only type with an FPGA. **Use it only for testing** | `f2_run.sh`, `f2_run_all.sh` |
 | Start, stop, change type | Any machine with the team's AWS credentials | `aws_instance.sh` |
 
 - The team has **one instance** (Name tag `mlxlo-team-5`). It is the build machine as m7a.2xlarge and the FPGA machine as f2.6xlarge: stop it and change its type, and its ID, disks and setup stay. Only the public DNS changes on each start.
@@ -121,6 +121,26 @@ scripts/f2_run.sh agfi-... f2_run_<commit>.tar.gz results/<commit>-vector
 - It runs the smoke test with `f2_loader`. `f2_loader` maps BAR0 through sysfs, so it needs no AWS SDK (see [`README.md`](README.md#host-software-f2_loader)).
 - It then runs MobileNet with `run_f2_mobilenet`, which saves `run.log`, `f2_mnet.bin` and `report.txt`.
 - It stops at the first failure.
+
+### Several configurations in one session
+
+A new AFI is needed only when the hardware changes. Each hardware configuration gets its own AFI: B, ideas 1, 2 and 3, 1+2, All, and idea 5, which uses the matrix build `cl_coralnpu_hdk_matrix`. Software-only configurations, such as DMA tiling (idea 4) or kernel flags, reuse the AFI of the hardware they run on with their own run bundle. If the package content hash in `manifest.txt` matches an existing AFI's, reuse that AFI.
+
+Build the DCPs one at a time on the m7a: synthesis alone uses about 15 GB of its 30 GB of memory. Then run every configuration in one F2 session. The f2.6xlarge has one FPGA, so they run one after another on slot 0:
+
+```bash
+cat > runs.txt <<'LIST'
+# name      agfi            run bundle
+B           agfi-...        f2_run_<commit>.tar.gz
+B-tiling    agfi-...        f2_run_<commit>-tiling.tar.gz
+1           agfi-...        f2_run_<commit>.tar.gz
+LIST
+F2_REPEAT_FIRST=1 scripts/f2_run_all.sh runs.txt results/
+```
+
+- `f2_run_all.sh` runs `f2_run.sh` for each line into `results/<name>/`. A failed configuration does not stop the others.
+- It prints a summary of pass or fail, run time and the MobileNet cycles and instructions, and writes it to `results/summary.txt`.
+- With `F2_REPEAT_FIRST=1` it runs the first configuration again at the end, to check that nothing drifted during the session.
 
 Copy the results back (`scp -r`), then **stop the instance**. Switch it back to m7a.2xlarge before the next build.
 
