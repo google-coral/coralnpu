@@ -1,0 +1,21 @@
+\section{FPGA Prototype on AWS F2}
+\label{sec:fpga}
+% Owner: @Capheuss. Only the owner edits this file; send changes to them on #66.
+% Issues #13-#17. Details: fpga/f2/README.md and fpga/f2/F2_DEPLOYMENT.md.
+
+\paragraph{Port.} Upstream Coral NPU targets a different FPGA board. We
+added \texttt{chip\_f2}, a top level without pins for the F2 Shell, clocked
+from the Shell's 250~MHz \texttt{clk\_main\_a0} with an MMCM that makes the
+50~MHz core clock. The custom logic \texttt{cl\_coralnpu} adds host
+registers on the Shell's OCL interface, an SPI controller that drives the
+SoC's existing loader port, a console capture for the UART, and a
+256-to-512-bit bridge to the Shell's DDR. The host program
+\texttt{f2\_loader} loads programs and reads results through those
+registers.
+
+\paragraph{Flow.} Bazel builds the HDK package and the programs on the
+university servers; the DCP and the AFI are built on an m7a instance; the
+same instance, switched to the f2.6xlarge type, loads each AFI and runs
+the smoke test and MobileNet. \TODO{Build times, and the problems found on the
+way (undriven TileLink source bits that only xsim exposed, the IP that the
+Shell's DDR block needs).}

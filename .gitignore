@@ -33,3 +33,6 @@ dispatch.log
 results_*/
 synthesis/flow_runs.db
 synthesis/telemetry/
+
+# Final report: the PDF is built by CI (.github/workflows/build-reports.yml) and published as a release.
+project-docs/*-report/paper.pdf

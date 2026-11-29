@@ -1,0 +1,12 @@
+\section{Verification}
+\label{sec:verification}
+% Owner: @AayushMerchant. Only the owner edits this file; send changes to them on #66.
+
+% Correctness before speed: every kernel is checked against the TFLite Micro reference kernels
+% before it is timed (CLAUDE.md).
+
+\TODO{For each change: golden tests against TFLite Micro, ISS support in Spike
+and MPACT with co-simulation, cocotb RTL tests, and the regressions run with
+the switch off and on (and with and without ZVT\_ON). The full-model check:
+every conv and depthwise layer compared byte by byte with TFLite's reference
+kernel, allowing only the rounding-tie difference described in Section~\ref{sec:requant}.}

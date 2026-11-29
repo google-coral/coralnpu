@@ -1,0 +1,33 @@
+\section{Introduction}
+\label{sec:intro}
+% Owner: @ounuvar. Only the owner edits this file; send changes to them on #66.
+
+% Motivation, the gap, our contributions, and the outline. About one column.
+
+Small, efficient accelerators bring neural-network inference to
+battery-powered devices. Google's Coral NPU~\cite{CoralNPU:2025} is one
+of the few whose full design is open: RISC-V cores, a vector unit and a
+matrix engine, with a TensorFlow Lite Micro~\cite{David:TFLM:2021}
+software stack. Because both the hardware and the kernels are open, a
+change can be made on either side and measured end to end.
+
+% Sources: the profile (#5) and the memory stall counters (#59).
+\TODO{The gap: where MobileNet time goes on the unmodified design (the
+conv and depthwise share, the memory stalls), and why that motivates the
+five changes.}
+
+\paragraph{Contributions.}
+\begin{itemize}
+  \item \TODO{One line per idea that helped, with its measured gain.}
+  \item A port of the Coral NPU SoC to the AWS F2 FPGA (VU47P), with a host
+    loader and a scripted build, AFI and run flow (Section~\ref{sec:fpga}).
+  \item An evaluation of every configuration on cycles, FPGA cost and
+    timing, and an F2 run, all against a frozen baseline
+    (Section~\ref{sec:results}).
+\end{itemize}
+
+Section~\ref{sec:background} describes Coral NPU and the workload.
+Section~\ref{sec:method} gives the evaluation method, Section~\ref{sec:approach}
+the five changes, Section~\ref{sec:fpga} the F2 port, and
+Section~\ref{sec:verification} how we checked correctness.
+Section~\ref{sec:results} presents the results.

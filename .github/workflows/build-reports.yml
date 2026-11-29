@@ -1,0 +1,94 @@
+# Builds the LaTeX report in project-docs/final-report and publishes the PDF.
+#
+# The PDF is git-ignored. Instead:
+#   - Pull requests that touch the report: build only, as a check, with the PDF attached to the
+#     run as an artifact for reviewers.
+#   - Pushes (merges) to main that touch the report: build, then replace the asset of the rolling
+#     "reports" release. Stable download link:
+#       https://github.com/ounuvar/coralnpu/releases/download/reports/final-report.pdf
+#
+# Runs only when the report changes, in a few minutes (CLAUDE.md, "GitHub Actions").
+name: Build reports
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "project-docs/final-report/**"
+      - ".github/tex-packages.txt"
+      - ".github/workflows/build-reports.yml"
+  pull_request:
+    paths:
+      - "project-docs/final-report/**"
+      - ".github/tex-packages.txt"
+      - ".github/workflows/build-reports.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-reports-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build report PDF
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - uses: TeX-Live/setup-texlive-action@v4.1.1
+        with:
+          package-file: .github/tex-packages.txt
+
+      - name: Build
+        run: |
+          mkdir -p out
+          make -C project-docs/final-report paper.pdf
+          cp project-docs/final-report/paper.pdf out/final-report.pdf
+          if grep -q -E "There were undefined (references|citations)|Citation .* undefined" project-docs/final-report/paper.log; then
+            echo "::warning file=project-docs/final-report/paper.tex::the report has undefined references or citations"
+          fi
+          ls -l out
+
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: reports
+          path: out/*.pdf
+          if-no-files-found: error
+
+  publish:
+    name: Publish to the "reports" release
+    needs: build
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: publish-reports
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: reports
+          path: out
+
+      - name: Replace release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          BRANCH: ${{ github.ref_name }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          # Recreate the release so its tag points at the commit the PDF was built from.
+          gh release delete reports --repo "$REPO" --cleanup-tag --yes || true
+          gh release create reports out/*.pdf \
+            --repo "$REPO" \
+            --target "$SHA" \
+            --title "Report (latest)" \
+            --latest=false \
+            --notes "Report PDF built from \`${SHA::7}\` on \`$BRANCH\` by [this run]($RUN_URL). Rebuilt automatically whenever the report changes; do not edit by hand."

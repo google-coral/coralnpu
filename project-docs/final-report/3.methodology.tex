@@ -1,0 +1,54 @@
+\section{Evaluation Method}
+\label{sec:method}
+% Owner: @Capheuss. Only the owner edits this file; send changes to them on #66.
+
+% Every number in this report is posted on its GitHub issue with the configuration and the commit
+% it was measured on (CLAUDE.md, "Ground rules").
+
+\paragraph{Baseline.} All numbers are relative to the unmodified upstream
+commit, tagged \texttt{baseline-v0}. Every change is a switch: a
+\texttt{Parameters.scala} flag and a SystemVerilog define for hardware, a
+compile flag for kernels. With every switch off, the design behaves exactly
+like the baseline.
+
+\paragraph{Three axes.} A result counts only if it is reported on all three:
+\begin{itemize}
+  \item \textbf{Software:} cycles per kernel and per MobileNet layer,
+    full-model cycles, instruction count and memory stall cycles. Cycles
+    come from \texttt{mcycle} and \texttt{minstret} on RTL simulation or on
+    F2; the \texttt{npusim} instruction-set simulator gives instruction
+    counts and correctness only.
+  \item \textbf{Hardware:} added LUTs, FFs, DSPs, BRAM and URAM, power, and
+    worst negative slack (WNS) at the 50~MHz target clock, from
+    out-of-context synthesis and implementation on the VU47P.
+  \item \textbf{Deployment:} the configuration builds, meets timing, and
+    runs MobileNet correctly on F2.
+\end{itemize}
+
+\paragraph{Configurations.} Table~\ref{tab:configs} lists them. Each is
+measured from a recorded commit with the same model, input and clock.
+
+\begin{table}[t]
+  \caption{Evaluated configurations.}
+  \label{tab:configs}
+  \small
+  % Issues: B #2-#6, 1 #8, 2 #9, 3 #10, 4 #11, 5 #12, All #17.
+  \begin{tabular}{@{}ll@{}}
+    \toprule
+    Name & Changes \\
+    \midrule
+    B    & none (baseline-v0) \\
+    1    & INT8 dot-product instruction \\
+    2    & fused requantization instruction \\
+    1+2  & both instructions \\
+    3    & depthwise-convolution path \\
+    4    & DMA tiling and double buffering \\
+    5    & per-layer vector or matrix engine \\
+    All  & every change that helped \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\paragraph{Workload and tools.} \TODO{MobileNet v1 0.25 (224, INT8); the
+input; the pinned Linux toolchain; Verilator version; Vivado 2023.2.2
+(out-of-context, LRC) and Vivado 2025.2 (F2 HDK).}

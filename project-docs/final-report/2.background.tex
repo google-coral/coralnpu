@@ -1,0 +1,25 @@
+\section{Background}
+\label{sec:background}
+% Owner: @AayushMerchant. Only the owner edits this file; send changes to them on #66.
+
+\subsection{Coral NPU}
+% Sources: doc/overview.md, doc/microarch/, hdl/chisel/src/coralnpu/Parameters.scala.
+\TODO{The scalar RV32IMF front end, the RVV backend (VLEN = 128, Zve32x), the
+VME/Zvt matrix engine (enableVme), the ITCM and DTCM (32~KB DTCM in the
+baseline), the TileLink/AXI fabric and the DMA engine. A block diagram.}
+
+\subsection{Quantized inference on Coral NPU}
+% Sources: sw/opt/litert-micro/, sw/opt/rvv_opt.h, accumulator_util.h.
+MobileNet v1~\cite{Howard:MobileNets:2017} is run with INT8 weights and
+activations using integer-only arithmetic~\cite{Jacob:Quantization:2018}:
+each layer accumulates INT8 products into INT32, then requantizes the sum
+back to INT8 with a fixed-point multiplier and a rounding shift.
+\TODO{How the hand-optimized LiteRT Micro kernels map conv, depthwise conv
+and requantization onto RVV, and which instruction sequences dominate.}
+
+\subsection{AWS F2}
+F2 instances carry AMD Virtex UltraScale+ HBM VU47P FPGAs. A design is
+built as a Custom Logic (CL) next to the fixed AWS Shell, which provides
+PCIe and DDR, and is loaded from an Amazon FPGA Image
+(AFI)~\cite{AWS:F2:2025}. The upstream Coral NPU FPGA flow targets a
+different board, so F2 needed a port (Section~\ref{sec:fpga}).

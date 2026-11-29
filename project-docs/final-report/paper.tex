@@ -1,0 +1,47 @@
+\documentclass[sigplan,screen,10pt]{acmart}
+\settopmatter{printfolios=true,printccs=false,printacmref=false}
+\renewcommand\footnotetextcopyrightpermission[1]{}
+% Running header (replaces the template's "Conference'17, July 2017, Washington, DC, USA").
+\acmConference[ECE 382N]{ECE 382N: Hardware-ML Co-Design}{Fall 2026}{Austin, TX, USA}
+
+\pagestyle{plain}
+
+\usepackage{booktabs}
+
+% Placeholders for text and numbers still to come. Remove every \TODO before submitting:
+%   grep -n TODO *.tex
+\newcommand{\TODO}[1]{\textcolor{red}{[TODO: #1]}}
+% A number that is not measured yet, in a table.
+\newcommand{\tbd}{\textcolor{red}{--}}
+
+\begin{document}
+% Allow extra inter-word space before a line overflows (narrow two-column lists).
+\setlength{\emergencystretch}{1em}
+
+\title{HW/SW Optimization and FPGA Prototyping of Google Coral NPU}
+
+\author{Aayush Merchant, Orhan Unuvar, Christopher Rodolph}
+\affiliation{
+  \institution{The University of Texas at Austin}
+}
+\email{{akm4397, ou528, cmr4983}@eid.utexas.edu}
+
+\input{0.abstract}
+
+\maketitle
+
+\input{1.introduction}
+\input{2.background}
+\input{3.methodology}
+\input{4.approach}
+\input{5.fpga}
+\input{6.verification}
+\input{7.results}
+\input{8.related_work}
+\input{9.conclusion}
+
+\bibliographystyle{acm}
+\bibliography{ref}
+
+\end{document}
+\endinput
