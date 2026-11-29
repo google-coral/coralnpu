@@ -88,7 +88,7 @@ main() {
     fi
   done
   echo "=== done $(date -u +%FT%TZ), $([[ ${failed} = 0 ]] && echo all passed || echo FAILURES)"
-  exit "${failed}"
+  return "${failed}"
 }
 main "$@"
 exit

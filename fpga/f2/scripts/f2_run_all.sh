@@ -93,7 +93,7 @@ main() {
   } | tee "${out}/summary.txt"
   sudo fpga-describe-local-image -S "${slot}" -H | tail -n +2
   echo "=== done: $([[ ${failed} == 0 ]] && echo all passed || echo FAILURES). Stop the instance now."
-  exit "${failed}"
+  return "${failed}"
 }
 main "$@"
 exit
