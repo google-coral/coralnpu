@@ -57,7 +57,8 @@ main() {
   fi
 
   echo "=== MobileNet $(date -u +%FT%TZ)"
-  sudo "${run}/run_f2_mobilenet" --slot="${slot}" --out_dir="${out}/mobilenet" || {
+  sudo "${run}/run_f2_mobilenet" --slot="${slot}" --out_dir="${out}/mobilenet" \
+    --loader="${loader}" --elf="${run}/run_f2_mobilenet.runfiles/_main/fpga/f2_mobilenet.elf" || {
     echo "FAILED: MobileNet"
     exit 1
   }
