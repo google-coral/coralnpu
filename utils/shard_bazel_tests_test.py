@@ -376,6 +376,30 @@ class ShardBazelTestsTest(unittest.TestCase):
             )
             self.assertEqual(errors_dyn, [])
 
+            # CORALFLOW_AXI_SWEEP=1 expands testcases across profiles at runtime.
+            xml_sweep = f"""<?xml version="1.1" encoding="UTF-8" standalone="no"?>
+<query version="2">
+  <rule class="verilator_cocotb_test" name="//tests/coralflow:sample_test_axi_sweep_verilator">
+    <string name="generator_function" value="coralflow_test"/>
+    <int name="shard_count" value="16"/>
+    <list name="tags"><string value="verilator"/><string value="axi_sweep"/></list>
+    <list name="test_module"><label value="//tests/coralflow:sample_test.py"/></list>
+    <list name="extra_env">
+      <string value="CORALFLOW_TESTCASE=tc_0"/>
+      <string value="CORALFLOW_AXI_SWEEP=1"/>
+    </list>
+  </rule>
+</query>
+""".encode("utf-8")
+            errors_sweep, _, _ = verify_sharding_xml(
+                ground_truth_xml=xml_sweep,
+                sharded_targets=parse_query_xml(xml_sweep),
+                shard_count=1,
+                tag_filters="",
+                repo_root=tmpdir,
+            )
+            self.assertEqual(errors_sweep, [])
+
     @mock.patch(
         "utils.shard_bazel_tests.run_repo_verification", return_value=0
     )

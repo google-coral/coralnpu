@@ -22,6 +22,7 @@ package(default_visibility = ["//visibility:public"])
 py_library(
     name = "coralflow",
     srcs = [
+        "axi_profiles.py",
         "base_fixture.py",
         "runner.py",
         "telemetry.py",
@@ -32,6 +33,7 @@ py_library(
 )
 
 exports_files([
+    "axi_profiles.py",
     "base_fixture.py",
     "run_fpga_pkg.sh",
     "runner.py",

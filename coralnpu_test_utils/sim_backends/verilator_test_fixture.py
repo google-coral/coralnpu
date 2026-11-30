@@ -151,3 +151,11 @@ class VerilatorTestFixture(BaseCoralNPUFixture):
 
     def fault(self) -> bool:
         return self.core_mini_axi.dut.io_fault.value == 1
+
+    def get_axi_config(self) -> dict[str, int | None]:
+        return {
+            "read_delay_cycles": self.core_mini_axi.read_delay_cycles,
+            "write_delay_cycles": self.core_mini_axi.write_delay_cycles,
+            "max_tx": self.core_mini_axi.max_tx,
+            "ext_bus_width_bits": self.core_mini_axi.ext_bus_width_bits,
+        }

@@ -104,6 +104,13 @@ coralflow_test(
     name = "cocotb_depthwise_conv",
     size = "large",
     srcs = ["cocotb_depthwise_conv.py"],
+    axi_sweep = "both",
+    axi_sweep_shard_count = 16,
+    # Both `testcases` and `axi_sweep_testcases` can be dropped once the
+    # remaining benchmark_dwconv* functions migrate to @coralflow_axi_sweep.
+    axi_sweep_testcases = [
+        "benchmark_dwconv256to256",
+    ],
     elf = ":depthwise_conv_test.elf",
     exclude_testcases = {
         "verilator": [
@@ -127,7 +134,7 @@ coralflow_test(
         "test_dwconv64to64stride1",
         "test_dwconv64to64stride2",
         "test_dwconv16to32stride2",
-        # Benchmarks are skipped.
+        # Remaining benchmarks are skipped in normal presubmit.
     ],
 )
 

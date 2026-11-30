@@ -124,6 +124,10 @@ class BaseCoralNPUFixture:
         """Returns the total elapsed cycle count, or None if unavailable."""
         return self.cycle_count
 
+    def get_axi_config(self) -> dict[str, int | None] | None:
+        """Returns active simulated AXI bus parameters, or None if unsupported."""
+        return None
+
     async def run_batch(
         self,
         elf_paths: list[str | os.PathLike],

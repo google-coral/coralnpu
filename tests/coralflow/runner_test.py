@@ -21,14 +21,26 @@ import unittest
 from unittest import mock
 import numpy as np
 
+from coralnpu_test_utils.coralflow.axi_profiles import (
+    AxiBusProfile,
+    AxiProfile,
+    AxiProfileSet,
+    DEFAULT_AXI_PROFILES,
+    DEFAULT_AXI_PROFILE_SETS,
+    resolve_axi_profiles,
+)
 from coralnpu_test_utils.coralflow.base_fixture import BaseCoralNPUFixture
 from coralnpu_test_utils.coralflow.runner import (
     _AsyncFixtureWrapper,
     _REGISTERED_TESTS,
     _create_fixture,
+    _format_and_print_banner,
+    _format_axi_config,
+    coralflow_axi_sweep,
     coralflow_main,
     coralflow_test,
     get_target_environment,
+    is_axi_sweep_mode,
     is_cocotb_simulation,
 )
 
@@ -1024,6 +1036,537 @@ class RunnerTest(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(OSError):
                     _atomic_write_json(out_file, {"suite": "s"})
             self.assertEqual(os.listdir(tmpdir), ["ok.json"])
+
+    def test_axi_profile_presets_and_resolution(self):
+        self.assertIsInstance(DEFAULT_AXI_PROFILES, tuple)
+        self.assertIsInstance(DEFAULT_AXI_PROFILE_SETS, tuple)
+        # IDEAL + 5 profiles each at 250 / 500 / 800 MHz = 16 profiles.
+        self.assertEqual(len(DEFAULT_AXI_PROFILES), 16)
+        self.assertEqual(DEFAULT_AXI_PROFILES[0], AxiBusProfile.IDEAL)
+
+        # IDEAL is frequency-independent and does not live in frequency sets.
+        for pset in AxiProfileSet:
+            self.assertIsInstance(pset.value, tuple)
+            self.assertNotIn(AxiBusProfile.IDEAL, pset.value)
+
+        # PCIe host set is opt-in and excluded from defaults.
+        for pcie_prof in AxiProfileSet.PCIE_HOST.value:
+            self.assertNotIn(pcie_prof, DEFAULT_AXI_PROFILES)
+
+        # Verify key hardware parameters.
+        self.assertEqual(AxiBusProfile.SRAM_XMCU_500MHZ.value.max_tx, 16)
+        self.assertEqual(AxiBusProfile.SRAM_APP_800MHZ.value.max_tx, 32)
+        self.assertEqual(
+            AxiBusProfile.SRAM_APP_800MHZ.value.ext_bus_width_bits, 256
+        )
+        self.assertEqual(AxiBusProfile.LPDDR5_APP_800MHZ.value.max_tx, 64)
+        self.assertEqual(
+            AxiBusProfile.LPDDR5_APP_800MHZ.value.ext_bus_width_bits, 256
+        )
+
+        # Default resolution returns all 16 unique profiles in order.
+        default_resolved = resolve_axi_profiles()
+        self.assertEqual(len(default_resolved), 16)
+        self.assertEqual(default_resolved[0], AxiBusProfile.IDEAL.value)
+
+        # Zero-to-many sets + extra profiles, with exact dedup preserving order.
+        custom = AxiProfile(
+            "cand_30c",
+            read_delay_cycles=30,
+            write_delay_cycles=12,
+            max_tx=32,
+            ext_bus_width_bits=128,
+        )
+        combined = resolve_axi_profiles(
+            profile_sets=[AxiProfileSet.CLK_800MHZ, AxiProfileSet.PCIE_HOST],
+            profiles=[
+                AxiBusProfile.IDEAL,
+                AxiBusProfile.SRAM_APP_800MHZ,  # exact duplicate -> deduped
+                custom,
+            ],
+        )
+        self.assertEqual(
+            [p.name for p in combined],
+            [
+                "sram_app_800mhz",
+                "sram_xmcu_800mhz",
+                "lpddr5_app_800mhz",
+                "dram_xmcu_800mhz",
+                "dram_constrained_800mhz",
+                "pcie_host_250mhz",
+                "pcie_host_500mhz",
+                "pcie_host_800mhz",
+                "ideal",
+                "cand_30c",
+            ],
+        )
+
+        # Zero sets + custom profile only.
+        only_custom = resolve_axi_profiles(profiles=[custom])
+        self.assertEqual(only_custom, (custom, ))
+
+        # Name collision with different parameters raises ValueError.
+        colliding = AxiProfile("ideal", read_delay_cycles=99)
+        with self.assertRaises(ValueError):
+            resolve_axi_profiles(profiles=[AxiBusProfile.IDEAL, colliding])
+
+        # Empty selection raises ValueError.
+        with self.assertRaises(ValueError):
+            resolve_axi_profiles(profile_sets=[], profiles=[])
+
+        # Unordered sets are rejected to guarantee deterministic sharding.
+        with self.assertRaises(TypeError):
+            resolve_axi_profiles(profiles={AxiBusProfile.IDEAL})
+        with self.assertRaises(TypeError):
+            resolve_axi_profiles(profile_sets={AxiProfileSet.CLK_800MHZ})
+
+        # Invalid AxiProfile fields raise ValueError.
+        with self.assertRaises(ValueError):
+            AxiProfile("bad-name")
+        with self.assertRaises(ValueError):
+            AxiProfile("neg_r", read_delay_cycles=-1)
+        with self.assertRaises(ValueError):
+            AxiProfile("bad_tx", max_tx=0)
+        with self.assertRaises(ValueError):
+            AxiProfile("bad_w", ext_bus_width_bits=12)
+        with self.assertRaises(ValueError):
+            AxiProfile("bool_r", read_delay_cycles=True)
+
+    def test_axi_sweep_normal_mode_and_conflict_rejection(self):
+        os.environ.pop("CORALFLOW_AXI_SWEEP", None)
+        self.assertFalse(is_axi_sweep_mode())
+
+        # Sweep-only test is NOT registered in normal mode.
+        @coralflow_axi_sweep(profiles=[AxiBusProfile.IDEAL])
+        async def sweep_only_bench(fixture: BaseCoralNPUFixture):
+            pass
+
+        self.assertNotIn("sweep_only_bench", _REGISTERED_TESTS)
+
+        # Stacked @coralflow_test + @coralflow_axi_sweep works in both orders
+        # and registers only the base test in normal mode.
+        @coralflow_test(highmem=True)
+        @coralflow_axi_sweep(profiles=[AxiBusProfile.IDEAL])
+        async def stacked_test_outer(fixture: BaseCoralNPUFixture):
+            pass
+
+        @coralflow_axi_sweep(profiles=[AxiBusProfile.IDEAL])
+        @coralflow_test(highmem=True)
+        async def stacked_sweep_outer(fixture: BaseCoralNPUFixture):
+            pass
+
+        self.assertIn("stacked_test_outer", _REGISTERED_TESTS)
+        self.assertIn("stacked_sweep_outer", _REGISTERED_TESTS)
+
+        # Direct AXI timing kwargs are explicitly rejected on @coralflow_axi_sweep
+        # and on any stacked @coralflow_test (in either stacking order).
+        with self.assertRaises(ValueError):
+
+            @coralflow_axi_sweep(read_delay_cycles=10)
+            async def bad_direct(fixture: BaseCoralNPUFixture):
+                pass
+
+        with self.assertRaises(ValueError):
+
+            @coralflow_test(read_delay_cycles=10)
+            @coralflow_axi_sweep
+            async def bad_stacked_outer(fixture: BaseCoralNPUFixture):
+                pass
+
+        with self.assertRaises(ValueError):
+
+            @coralflow_axi_sweep
+            @coralflow_test(max_tx=4)
+            async def bad_stacked_inner(fixture: BaseCoralNPUFixture):
+                pass
+
+    def test_axi_sweep_mode_expansion_inheritance_and_sharding(self):
+        import coralnpu_test_utils.coralflow.runner as runner_mod
+
+        mock_cocotb = mock.MagicMock()
+
+        def mock_test_decorator(**kwargs):
+
+            def wrap(f):
+                f._is_cocotb_test = True
+                f._cocotb_skip = kwargs.get("skip", False)
+                return f
+
+            return wrap
+
+        mock_cocotb.test = mock_test_decorator
+        this_mod = sys.modules[__name__]
+        injected_names: list[str] = []
+
+        def _cleanup_injected():
+            for attr in injected_names:
+                if hasattr(this_mod, attr):
+                    delattr(this_mod, attr)
+
+        self.addCleanup(_cleanup_injected)
+        self.addCleanup(runner_mod._COCOTB_TEST_COUNTS.clear)
+
+        os.environ["CORALFLOW_AXI_SWEEP"] = "1"
+        self.assertTrue(is_axi_sweep_mode())
+
+        # Non-cocotb sweep mode raises RuntimeError on @coralflow_axi_sweep,
+        # @coralflow_test, and coralflow_main().
+        with mock.patch(
+                "coralnpu_test_utils.coralflow.runner.is_cocotb_simulation",
+                return_value=False,
+        ):
+            with self.assertRaises(RuntimeError):
+
+                @coralflow_axi_sweep(profiles=[AxiBusProfile.IDEAL])
+                async def standalone_sweep_fail(fixture: BaseCoralNPUFixture):
+                    pass
+
+            with self.assertRaises(RuntimeError):
+
+                @coralflow_test(highmem=True)
+                async def standalone_test_sweep_fail(
+                    fixture: BaseCoralNPUFixture
+                ):
+                    pass
+
+            with self.assertRaises(RuntimeError):
+                coralflow_main(argv=[])
+
+        p1 = AxiBusProfile.IDEAL
+        p2 = AxiBusProfile.SRAM_XMCU_500MHZ
+
+        with mock.patch.dict("sys.modules", {"cocotb": mock_cocotb}), \
+             mock.patch("coralnpu_test_utils.coralflow.runner.is_cocotb_simulation", return_value=True), \
+             mock.patch("coralnpu_test_utils.coralflow.runner._create_fixture", new_callable=mock.AsyncMock) as mock_create:
+            runner_mod._COCOTB_TEST_COUNTS.clear()
+            mock_create.side_effect = lambda *args, **kwargs: MockFixture()
+
+            # 1. Normal-only test is NOT decorated as a cocotb test in sweep mode.
+            @coralflow_test(highmem=True)
+            async def normal_only_in_sweep(fixture: BaseCoralNPUFixture):
+                pass
+
+            self.assertFalse(
+                getattr(normal_only_in_sweep, "_is_cocotb_test", False)
+            )
+
+            # 2. Sweep-only test expands onto module globals with fixture kwargs.
+            @coralflow_axi_sweep(
+                profiles=[p1, p2],
+                highmem=True,
+                ext_mem_base_addr=0x80000000,
+            )
+            async def sweep_only_bench(fixture: BaseCoralNPUFixture):
+                await fixture.run_to_halt()
+
+            injected_names.extend([
+                "sweep_only_bench__ideal",
+                "sweep_only_bench__sram_xmcu_500mhz",
+            ])
+            self.assertFalse(
+                getattr(sweep_only_bench, "_is_cocotb_test", False)
+            )
+            w_ideal = getattr(this_mod, "sweep_only_bench__ideal")
+            w_sram = getattr(this_mod, "sweep_only_bench__sram_xmcu_500mhz")
+            self.assertTrue(w_ideal._is_cocotb_test)
+            self.assertTrue(w_sram._is_cocotb_test)
+
+            asyncio.run(w_sram("mock_dut"))
+            mock_create.assert_awaited_with(
+                "verilator",
+                dut="mock_dut",
+                highmem=True,
+                ext_mem_base_addr=0x80000000,
+                read_delay_cycles=8,
+                write_delay_cycles=5,
+                max_tx=16,
+                ext_bus_width_bits=128,
+            )
+
+            # 3. Stacked @coralflow_test (outer) + @coralflow_axi_sweep (inner)
+            # inherits fixture_kwargs (highmem, ext_mem_base_addr, ext_mem_size).
+            mock_create.reset_mock()
+
+            @coralflow_test(
+                highmem=True,
+                ext_mem_base_addr=0x80000000,
+                ext_mem_size=1024,
+            )
+            @coralflow_axi_sweep(profiles=[p2])
+            async def stacked_outer_test(fixture: BaseCoralNPUFixture):
+                await fixture.run_to_halt()
+
+            injected_names.append("stacked_outer_test__sram_xmcu_500mhz")
+            w_outer = getattr(this_mod, "stacked_outer_test__sram_xmcu_500mhz")
+            asyncio.run(w_outer("mock_dut"))
+            mock_create.assert_awaited_with(
+                "verilator",
+                dut="mock_dut",
+                highmem=True,
+                ext_mem_base_addr=0x80000000,
+                ext_mem_size=1024,
+                read_delay_cycles=8,
+                write_delay_cycles=5,
+                max_tx=16,
+                ext_bus_width_bits=128,
+            )
+
+            # 4. Stacked @coralflow_axi_sweep (outer) + @coralflow_test (inner)
+            # also inherits fixture_kwargs.
+            mock_create.reset_mock()
+
+            @coralflow_axi_sweep(profiles=[p2])
+            @coralflow_test(
+                highmem=True,
+                ext_mem_base_addr=0x90000000,
+            )
+            async def stacked_inner_test(fixture: BaseCoralNPUFixture):
+                await fixture.run_to_halt()
+
+            injected_names.append("stacked_inner_test__sram_xmcu_500mhz")
+            w_inner = getattr(this_mod, "stacked_inner_test__sram_xmcu_500mhz")
+            asyncio.run(w_inner("mock_dut"))
+            mock_create.assert_awaited_with(
+                "verilator",
+                dut="mock_dut",
+                highmem=True,
+                ext_mem_base_addr=0x90000000,
+                read_delay_cycles=8,
+                write_delay_cycles=5,
+                max_tx=16,
+                ext_bus_width_bits=128,
+            )
+
+            # 5. Testcase filtering (base name + exact profile name) and sharding.
+            runner_mod._COCOTB_TEST_COUNTS.clear()
+            os.environ["CORALFLOW_TESTCASE"] = "filtered_sweep"
+            os.environ["CORALFLOW_EXCLUDE_TESTCASE"
+                       ] = "filtered_sweep__sram_xmcu_500mhz"
+            os.environ["TEST_TOTAL_SHARDS"] = "2"
+            os.environ["TEST_SHARD_INDEX"] = "1"
+
+            @coralflow_axi_sweep(
+                profiles=[
+                    AxiBusProfile.IDEAL,
+                    AxiBusProfile.SRAM_XMCU_500MHZ,
+                    AxiBusProfile.LPDDR5_APP_500MHZ,
+                ]
+            )
+            async def filtered_sweep(fixture: BaseCoralNPUFixture):
+                pass
+
+            injected_names.extend([
+                "filtered_sweep__ideal",
+                "filtered_sweep__sram_xmcu_500mhz",
+                "filtered_sweep__lpddr5_app_500mhz",
+            ])
+            # ideal -> enabled idx 0 -> skipped on shard 1
+            self.assertTrue(
+                getattr(this_mod, "filtered_sweep__ideal")._cocotb_skip
+            )
+            # sram_xmcu_500mhz -> excluded -> skipped without advancing counter
+            self.assertTrue(
+                getattr(this_mod,
+                        "filtered_sweep__sram_xmcu_500mhz")._cocotb_skip
+            )
+            # lpddr5_app_500mhz -> enabled idx 1 -> runs on shard 1!
+            self.assertFalse(
+                getattr(this_mod,
+                        "filtered_sweep__lpddr5_app_500mhz")._cocotb_skip
+            )
+
+            # 6. Explicit kwargs on @coralflow_axi_sweep override inherited
+            # @coralflow_test kwargs in both stacking orders.
+            os.environ.pop("CORALFLOW_TESTCASE", None)
+            os.environ.pop("CORALFLOW_EXCLUDE_TESTCASE", None)
+            os.environ.pop("TEST_TOTAL_SHARDS", None)
+            os.environ.pop("TEST_SHARD_INDEX", None)
+            mock_create.reset_mock()
+
+            @coralflow_test(
+                highmem=True,
+                ext_mem_base_addr=0x80000000,
+                ext_mem_size=1024,
+            )
+            @coralflow_axi_sweep(profiles=[p2], ext_mem_base_addr=0xA0000000)
+            async def override_sweep_inner(fixture: BaseCoralNPUFixture):
+                await fixture.run_to_halt()
+
+            injected_names.append("override_sweep_inner__sram_xmcu_500mhz")
+            asyncio.run(
+                getattr(this_mod,
+                        "override_sweep_inner__sram_xmcu_500mhz")("mock_dut")
+            )
+            mock_create.assert_awaited_with(
+                "verilator",
+                dut="mock_dut",
+                highmem=True,
+                ext_mem_base_addr=0xA0000000,
+                ext_mem_size=1024,
+                read_delay_cycles=8,
+                write_delay_cycles=5,
+                max_tx=16,
+                ext_bus_width_bits=128,
+            )
+
+            mock_create.reset_mock()
+
+            @coralflow_axi_sweep(profiles=[p2], ext_mem_base_addr=0xB0000000)
+            @coralflow_test(
+                highmem=True,
+                ext_mem_base_addr=0x80000000,
+                ext_mem_size=2048,
+            )
+            async def override_sweep_outer(fixture: BaseCoralNPUFixture):
+                await fixture.run_to_halt()
+
+            injected_names.append("override_sweep_outer__sram_xmcu_500mhz")
+            asyncio.run(
+                getattr(this_mod,
+                        "override_sweep_outer__sram_xmcu_500mhz")("mock_dut")
+            )
+            mock_create.assert_awaited_with(
+                "verilator",
+                dut="mock_dut",
+                highmem=True,
+                ext_mem_base_addr=0xB0000000,
+                ext_mem_size=2048,
+                read_delay_cycles=8,
+                write_delay_cycles=5,
+                max_tx=16,
+                ext_bus_width_bits=128,
+            )
+
+            # 7. Exact <func>__<profile> inclusion in CORALFLOW_TESTCASE.
+            runner_mod._COCOTB_TEST_COUNTS.clear()
+            os.environ["CORALFLOW_TESTCASE"] = "exact_filter__sram_xmcu_500mhz"
+
+            @coralflow_axi_sweep(profiles=[p1, p2])
+            async def exact_filter(fixture: BaseCoralNPUFixture):
+                pass
+
+            injected_names.extend([
+                "exact_filter__ideal",
+                "exact_filter__sram_xmcu_500mhz",
+            ])
+            self.assertTrue(
+                getattr(this_mod, "exact_filter__ideal")._cocotb_skip
+            )
+            self.assertFalse(
+                getattr(this_mod,
+                        "exact_filter__sram_xmcu_500mhz")._cocotb_skip
+            )
+            os.environ.pop("CORALFLOW_TESTCASE", None)
+
+            # 8. Module attribute collision raises ValueError.
+            setattr(this_mod, "colliding_bench__ideal", object())
+            injected_names.append("colliding_bench__ideal")
+            with self.assertRaises(ValueError):
+
+                @coralflow_axi_sweep(profiles=[p1])
+                async def colliding_bench(fixture: BaseCoralNPUFixture):
+                    pass
+
+    def test_telemetry_records_axi_config_when_available(self):
+        import json
+        import tempfile
+
+        class AxiMockFixture(MockFixture):
+
+            def get_axi_config(self):
+                return {
+                    "read_delay_cycles": 30,
+                    "write_delay_cycles": 12,
+                    "max_tx": 16,
+                    "ext_bus_width_bits": 64,
+                }
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            out_file = os.path.join(tmpdir, "axi_telemetry.json")
+            with mock.patch(
+                    "coralnpu_test_utils.coralflow.runner._create_fixture",
+                    return_value=AxiMockFixture(),
+            ), mock.patch.dict(
+                    os.environ,
+                {
+                    "CORALFLOW_TELEMETRY": "1",
+                    "CORALFLOW_TELEMETRY_OUTPUT": out_file,
+                    "TEST_UNDECLARED_OUTPUTS_DIR": "",
+                    "CORALFLOW_SUITE": "axi_suite",
+                },
+            ):
+
+                @coralflow_test
+                async def axi_telemetry_test(fixture: BaseCoralNPUFixture):
+                    await fixture.run_to_halt()
+
+                coralflow_main(argv=[])
+
+            with open(out_file, "r", encoding="utf-8") as f:
+                data = json.load(f)
+
+            self.assertEqual(
+                data["tests"]["axi_telemetry_test"]["axi_config"],
+                {
+                    "read_delay_cycles": 30,
+                    "write_delay_cycles": 12,
+                    "max_tx": 16,
+                    "ext_bus_width_bits": 64,
+                },
+            )
+
+    def test_banner_axi_config_formatting(self):
+        base = BaseCoralNPUFixture()
+        self.assertIsNone(base.get_axi_config())
+        self.assertIsNone(_format_axi_config(None))
+        self.assertIsNone(
+            _format_axi_config({
+                "read_delay_cycles": 0,
+                "write_delay_cycles": 0,
+                "max_tx": None,
+                "ext_bus_width_bits": None,
+            })
+        )
+        self.assertEqual(
+            _format_axi_config({
+                "read_delay_cycles": 20,
+                "write_delay_cycles": 10,
+                "max_tx": 32,
+                "ext_bus_width_bits": 256,
+            }),
+            "read_delay=20, write_delay=10, max_tx=32, ext_bus_width=256b",
+        )
+
+        mock_fixture = mock.MagicMock()
+        mock_fixture.get_cycle_count.return_value = 1234
+        mock_fixture.get_axi_config.return_value = {
+            "read_delay_cycles": 20,
+            "write_delay_cycles": 0,
+            "max_tx": None,
+            "ext_bus_width_bits": 128,
+        }
+        with mock.patch("builtins.print") as mock_print:
+            _format_and_print_banner(
+                "my_test", "verilator", True, 1.5, fixture=mock_fixture
+            )
+            banner = mock_print.call_args[0][0]
+            self.assertIn(
+                "AXI Bus Config   : read_delay=20, ext_bus_width=128b", banner
+            )
+
+        # Default AXI config omits the AXI Bus Config line.
+        mock_fixture.get_axi_config.return_value = {
+            "read_delay_cycles": 0,
+            "write_delay_cycles": 0,
+            "max_tx": None,
+            "ext_bus_width_bits": None,
+        }
+        with mock.patch("builtins.print") as mock_print:
+            _format_and_print_banner(
+                "my_test", "verilator", True, 1.5, fixture=mock_fixture
+            )
+            banner = mock_print.call_args[0][0]
+            self.assertNotIn("AXI Bus Config", banner)
 
 
 if __name__ == "__main__":

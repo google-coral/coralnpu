@@ -230,6 +230,41 @@ class TestVerilatorTestFixture(unittest.IsolatedAsyncioTestCase):
         self.mock_dut.io_fault.value = 1
         self.assertTrue(fixture.fault())
 
+    @patch(
+        "coralnpu_test_utils.sim_backends.verilator_test_fixture.CoreMiniAxiInterface"
+    )
+    def test_get_axi_config(self, mock_axi_cls):
+        mock_axi = MagicMock()
+        mock_axi.read_delay_cycles = 20
+        mock_axi.write_delay_cycles = 10
+        mock_axi.max_tx = 4
+        mock_axi.ext_bus_width_bits = 32
+        mock_axi_cls.return_value = mock_axi
+
+        fixture = VerilatorTestFixture(
+            self.mock_dut,
+            read_delay_cycles=20,
+            write_delay_cycles=10,
+            max_tx=4,
+            ext_bus_width_bits=32,
+        )
+        mock_axi_cls.assert_called_once_with(
+            self.mock_dut,
+            read_delay_cycles=20,
+            write_delay_cycles=10,
+            max_tx=4,
+            ext_bus_width_bits=32,
+        )
+        self.assertEqual(
+            fixture.get_axi_config(),
+            {
+                "read_delay_cycles": 20,
+                "write_delay_cycles": 10,
+                "max_tx": 4,
+                "ext_bus_width_bits": 32,
+            },
+        )
+
 
 class TestMpactNpuSimTestFixture(unittest.IsolatedAsyncioTestCase):
     """Unit and real-ELF smoke tests for MpactNpuSimTestFixture."""

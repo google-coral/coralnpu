@@ -115,12 +115,14 @@ def _emit_rtl_target(
         base_test_args,
         test_tags,
         extra_env,
-        kwargs):
+        kwargs,
+        clamp_shards = True):
     if testcases != None and not testcases:
         return
     single_kwargs = dict(kwargs)
     single_kwargs.pop("timeout", None)
-    eff_shards = _effective_shard_count(single_kwargs.pop("shard_count", None), testcases)
+    raw_shards = single_kwargs.pop("shard_count", None)
+    eff_shards = _effective_shard_count(raw_shards, testcases) if clamp_shards else raw_shards
     if eff_shards != None:
         single_kwargs["shard_count"] = eff_shards
     env = ["CORALFLOW_SUITE=" + name] + list(extra_env)
@@ -266,6 +268,7 @@ def _emit_fpga_target(
             "//sw/utils/nexus_loader:nexus_loader",
             "//coralnpu_test_utils:ftdi_spi_master.py",
             "//coralnpu_test_utils:spi_constants.py",
+            "//coralnpu_test_utils/coralflow:axi_profiles.py",
             "//coralnpu_test_utils/coralflow:base_fixture.py",
             "//coralnpu_test_utils/coralflow:run_fpga_pkg.sh",
             "//coralnpu_test_utils/coralflow:runner.py",
@@ -289,6 +292,9 @@ def _emit_fpga_target(
         tags = fpga_tags,
     )
 
+_AXI_SWEEP_MODES = ("none", "both", "only")
+_AXI_SWEEP_ALLOWED_TARGETS = ("verilator", "vcs")
+
 def coralflow_test(
         name,
         srcs,
@@ -303,6 +309,10 @@ def coralflow_test(
         testcases = None,
         exclude_testcases = {},
         test_args = [],
+        axi_sweep = "none",
+        axi_sweep_shard_count = None,
+        axi_sweep_size = None,
+        axi_sweep_testcases = None,
         size = "medium",
         tags = [],
         verilator_model = None,
@@ -316,6 +326,10 @@ def coralflow_test(
     - :{name}_vcs: VCS RTL simulation.
     - :{name}_uvm: UVM + Spike + MPACT 3-way co-simulation.
     - :{name}_nexus_fpga & :{name}_nexus_fpga_pkg: Physical FPGA runner and standalone tarball.
+    - :{name}_axi_sweep_verilator / :{name}_axi_sweep_vcs (when `axi_sweep` is
+      `"both"` or `"only"`): Opt-in RTL AXI bus sweep targets tagged
+      `axi_sweep` with `CORALFLOW_AXI_SWEEP=1` (profiles defined in Python via
+      `@coralflow_axi_sweep`).
 
     Args:
       uvm_batch: If True, :{name}_uvm executes all ELF binaries in `data`/`elf`
@@ -323,6 +337,20 @@ def coralflow_test(
         UVM regression simulator invocation via `UvmTestFixture.run_batch()`.
       exclude_testcases: Optional dict mapping backend name (e.g. "uvm", "npusim")
         to a list of testcase names to skip on that backend.
+      axi_sweep: Controls AXI bus sweep target generation:
+        - `"none"` (default): normal targets only.
+        - `"both"`: normal targets (all `targets`) plus RTL-only sweep targets.
+        - `"only"`: RTL-only sweep targets (no normal presubmit targets).
+      axi_sweep_shard_count: Optional Bazel `shard_count` for emitted AXI sweep
+        targets (not clamped by `len(testcases)` since each testcase expands
+        across profiles in Python).
+      axi_sweep_size: Optional Bazel `size` (e.g. `"enormous"`) for emitted AXI
+        sweep targets; defaults to `size`.
+      axi_sweep_testcases: Optional testcase list overriding `testcases` for
+        emitted AXI sweep targets. For files mixing `@coralflow_test`-only and
+        `@coralflow_axi_sweep`-only functions, omit `testcases` so the Python
+        decorators partition normal vs. sweep tests automatically, or set
+        `axi_sweep_testcases` explicitly when `testcases` is required.
       verilator_model: Optional target label for the Verilator simulation model.
         If omitted, the macro uses the default model for `hdl_toplevel`.
       vcs_model: Optional target label for the VCS simulation model.
@@ -332,11 +360,38 @@ def coralflow_test(
         count and forwarded to `verilator`, `vcs`, and `uvm`, while skipped for
         `npusim` and `nexus_fpga`).
     """
+    if axi_sweep not in _AXI_SWEEP_MODES:
+        fail("axi_sweep must be one of {}, got '{}'".format(_AXI_SWEEP_MODES, axi_sweep))
+    if axi_sweep_shard_count != None:
+        if axi_sweep == "none":
+            fail("axi_sweep_shard_count requires axi_sweep='both' or 'only'")
+        if type(axi_sweep_shard_count) != "int" or axi_sweep_shard_count < 1:
+            fail("axi_sweep_shard_count must be a positive int, got {}".format(axi_sweep_shard_count))
+    if axi_sweep_size != None and axi_sweep == "none":
+        fail("axi_sweep_size requires axi_sweep='both' or 'only'")
+    if axi_sweep_testcases != None and axi_sweep == "none":
+        fail("axi_sweep_testcases requires axi_sweep='both' or 'only'")
+
     if targets == None:
-        if highmem:
+        if axi_sweep == "only":
+            targets = list(_AXI_SWEEP_ALLOWED_TARGETS)
+        elif highmem:
             targets = ["npusim", "verilator", "vcs", "nexus_fpga"]
         else:
             targets = ["npusim", "verilator", "vcs", "uvm", "nexus_fpga"]
+
+    if axi_sweep == "only":
+        invalid_targets = [t for t in targets if t not in _AXI_SWEEP_ALLOWED_TARGETS]
+        if invalid_targets:
+            fail("axi_sweep='only' only supports targets in {}, got {}".format(
+                _AXI_SWEEP_ALLOWED_TARGETS,
+                targets,
+            ))
+    if axi_sweep in ("both", "only") and ("verilator" not in targets and "vcs" not in targets):
+        fail("axi_sweep='{}' requires 'verilator' and/or 'vcs' in targets, got {}".format(
+            axi_sweep,
+            targets,
+        ))
 
     resolved_toplevel = (
         "RvvCoreMiniHighmemAxi" if (highmem and hdl_toplevel == "RvvCoreMiniAxi") else hdl_toplevel
@@ -375,7 +430,10 @@ def coralflow_test(
         "//coralnpu_test_utils/sim_backends:verilator_test_fixture",
     ])
 
-    if "npusim" in targets:
+    emit_normal = axi_sweep != "only"
+    emit_sweep = axi_sweep in ("both", "only")
+
+    if emit_normal and "npusim" in targets:
         _emit_py_test_target(
             name = name,
             backend = "npusim",
@@ -393,7 +451,7 @@ def coralflow_test(
             kwargs = kwargs,
         )
 
-    if "nexus_fpga" in targets:
+    if emit_normal and "nexus_fpga" in targets:
         _emit_fpga_target(
             name = name,
             srcs = srcs,
@@ -409,7 +467,7 @@ def coralflow_test(
 
     toplevel_tag = "hdl_toplevel:" + resolved_toplevel
 
-    if "verilator" in targets:
+    if emit_normal and "verilator" in targets:
         _emit_rtl_target(
             name = name,
             sim = "verilator",
@@ -431,7 +489,7 @@ def coralflow_test(
             kwargs = kwargs,
         )
 
-    if "vcs" in targets:
+    if emit_normal and "vcs" in targets:
         _emit_rtl_target(
             name = name,
             sim = "vcs",
@@ -456,7 +514,7 @@ def coralflow_test(
             kwargs = kwargs,
         )
 
-    if "uvm" in targets:
+    if emit_normal and "uvm" in targets:
         uvm_testcases = None if uvm_batch else _filter_testcases(testcases, "uvm", exclude_testcases)
         uvm_extra_env = {
             "CORALFLOW_DECLARED_TOPLEVEL": resolved_toplevel,
@@ -501,3 +559,62 @@ def coralflow_test(
             kwargs = kwargs,
             extra_env = uvm_extra_env,
         )
+
+    if emit_sweep:
+        sweep_kwargs = dict(kwargs)
+        if axi_sweep_shard_count != None:
+            sweep_kwargs["shard_count"] = axi_sweep_shard_count
+        sweep_name = name + "_axi_sweep"
+        sweep_size = axi_sweep_size if axi_sweep_size != None else size
+        sweep_tcs = axi_sweep_testcases if axi_sweep_testcases != None else testcases
+
+        if "verilator" in targets:
+            _emit_rtl_target(
+                name = sweep_name,
+                sim = "verilator",
+                rule_fn = verilator_cocotb_test,
+                model = verilator_model,
+                hdl_toplevel = resolved_toplevel,
+                test_modules = test_module_names,
+                testcases = _filter_testcases(sweep_tcs, "verilator", exclude_testcases),
+                excluded_testcases = exclude_testcases.get("verilator", []),
+                size = sweep_size,
+                deps = rtl_deps,
+                data = common_data,
+                base_test_args = list(test_args),
+                test_tags = _unique(["verilator", "rtl", toplevel_tag, "axi_sweep"] + tags),
+                extra_env = [
+                    "CORALFLOW_TARGET=verilator",
+                    "CORALFLOW_HIGHMEM=" + highmem_env,
+                    "CORALFLOW_AXI_SWEEP=1",
+                ],
+                kwargs = sweep_kwargs,
+                clamp_shards = False,
+            )
+
+        if "vcs" in targets:
+            _emit_rtl_target(
+                name = sweep_name,
+                sim = "vcs",
+                rule_fn = vcs_cocotb_test,
+                model = vcs_model,
+                hdl_toplevel = resolved_toplevel,
+                test_modules = test_module_names,
+                testcases = _filter_testcases(sweep_tcs, "vcs", exclude_testcases),
+                excluded_testcases = exclude_testcases.get("vcs", []),
+                size = sweep_size,
+                deps = rtl_deps,
+                data = _unique(common_data + [
+                    "//tests/cocotb:coverage_exclude.cfg",
+                    "//tests/cocotb:xprop.cfg",
+                ]),
+                base_test_args = VCS_TEST_ARGS + list(test_args),
+                test_tags = _unique(["vcs", "rtl", toplevel_tag, "axi_sweep"] + tags),
+                extra_env = [
+                    "CORALFLOW_TARGET=vcs",
+                    "CORALFLOW_HIGHMEM=" + highmem_env,
+                    "CORALFLOW_AXI_SWEEP=1",
+                ],
+                kwargs = sweep_kwargs,
+                clamp_shards = False,
+            )

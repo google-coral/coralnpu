@@ -292,6 +292,7 @@ def record_test_telemetry(
     output_path: str | None = None,
     board_id: str | None = None,
     error: str | None = None,
+    axi_config: dict[str, int | None] | None = None,
 ) -> str:
     """Updates and writes the nested JSON telemetry report for the current process.
 
@@ -305,6 +306,7 @@ def record_test_telemetry(
       output_path: Optional override path for the JSON file.
       board_id: Optional physical board serial identifier when running on FPGA.
       error: Optional failure summary if status == 'FAILED'.
+      axi_config: Optional active simulated AXI bus parameters dict.
 
     Returns:
       The path to the surviving written telemetry JSON file.
@@ -341,6 +343,8 @@ def record_test_telemetry(
         "cycles": int(cycles) if cycles is not None else None,
         "wall_time_sec": round(float(wall_time_sec), 4),
     }
+    if axi_config:
+        test_entry["axi_config"] = dict(axi_config)
     if error:
         test_entry["error"] = error
     report["tests"][test_name] = test_entry

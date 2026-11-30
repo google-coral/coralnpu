@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 import argparse
 import asyncio
 import functools
@@ -25,6 +26,13 @@ import sys
 import time
 from typing import Any, Callable, Coroutine
 
+from coralnpu_test_utils.coralflow.axi_profiles import (
+    AXI_BUS_PARAM_KEYS,
+    AxiProfile,
+    AxiProfileLike,
+    AxiProfileSetLike,
+    resolve_axi_profiles,
+)
 from coralnpu_test_utils.coralflow.telemetry import (
     _format_display_path,
     is_telemetry_enabled,
@@ -74,6 +82,15 @@ def is_cocotb_simulation() -> bool:
     if target in ("verilator", "vcs", "rtl"):
         return True
     return "COCOTB_SIM" in os.environ or "cocotb" in sys.modules
+
+
+def is_axi_sweep_mode() -> bool:
+    """Returns True when executing an opt-in AXI bus sweep target."""
+    return os.environ.get("CORALFLOW_AXI_SWEEP", "").strip() in (
+        "1",
+        "true",
+        "True",
+    )
 
 
 def get_target_environment() -> str:
@@ -263,6 +280,26 @@ def _classify_outcome(error_obj: BaseException | None) -> tuple[str, bool]:
     return "FAILED", False
 
 
+def _format_axi_config(axi_cfg: dict[str, int | None] | None) -> str | None:
+    """Formats non-default AXI bus parameters for the execution banner."""
+    if not axi_cfg:
+        return None
+    parts = []
+    read_delay = axi_cfg.get("read_delay_cycles", 0)
+    write_delay = axi_cfg.get("write_delay_cycles", 0)
+    max_tx = axi_cfg.get("max_tx")
+    ext_width = axi_cfg.get("ext_bus_width_bits")
+    if read_delay:
+        parts.append(f"read_delay={read_delay}")
+    if write_delay:
+        parts.append(f"write_delay={write_delay}")
+    if max_tx is not None:
+        parts.append(f"max_tx={max_tx}")
+    if ext_width is not None:
+        parts.append(f"ext_bus_width={ext_width}b")
+    return ", ".join(parts) if parts else None
+
+
 def _format_and_print_banner(
     test_name: str,
     target: str,
@@ -274,6 +311,7 @@ def _format_and_print_banner(
     telemetry_path: str | None = None,
     cycles: int | None = _UNSET,
     status: str | None = None,
+    axi_config: dict[str, int | None] | None = _UNSET,
 ) -> None:
     """Prints a standardized universal CoralFlow execution banner to stdout and logs."""
     normalized_target = target.lower().strip()
@@ -287,6 +325,16 @@ def _format_and_print_banner(
             except Exception:
                 pass
 
+    if axi_config is _UNSET:
+        axi_config = None
+        if fixture and hasattr(fixture, "get_axi_config"):
+            try:
+                axi_config = fixture.get_axi_config()
+            except Exception:
+                pass
+
+    axi_str = _format_axi_config(axi_config)
+
     status_str = status or ("PASSED" if passed else "FAILED")
     banner_lines = [
         "=" * 88,
@@ -298,6 +346,8 @@ def _format_and_print_banner(
     ]
     if cycles is not None:
         banner_lines.append(f"  Core Cycles      : {cycles:,} cycles")
+    if axi_str is not None:
+        banner_lines.append(f"  AXI Bus Config   : {axi_str}")
     if telemetry_path:
         banner_lines.append(
             f"  Telemetry File   : {_format_display_path(telemetry_path)}"
@@ -356,6 +406,13 @@ async def _execute_test_with_telemetry(
                 except Exception:
                     cycles = None
 
+            axi_config: dict[str, int | None] | None = None
+            if fixture and hasattr(fixture, "get_axi_config"):
+                try:
+                    axi_config = fixture.get_axi_config()
+                except Exception:
+                    axi_config = None
+
             telemetry_path: str | None = None
             try:
                 if is_telemetry_enabled():
@@ -378,6 +435,7 @@ async def _execute_test_with_telemetry(
                         wall_time_sec=duration,
                         board_id=board_id,
                         error=err_summary,
+                        axi_config=axi_config,
                     )
             except Exception as tel_err:
                 logging.warning("Failed to record test telemetry: %s", tel_err)
@@ -393,6 +451,7 @@ async def _execute_test_with_telemetry(
                 telemetry_path=telemetry_path,
                 cycles=cycles,
                 status=status_str,
+                axi_config=axi_config,
             )
     finally:
         await _close_fixture(fixture)
@@ -427,39 +486,87 @@ def _resolve_shard_config() -> tuple[int, int]:
     return 0, 1
 
 
-def coralflow_test(*args: Any, **fixture_kwargs: Any) -> Any:
-    """Decorator enabling an asynchronous test coroutine to run interchangeably across backends.
+def _reject_direct_axi_kwargs(kwargs: dict[str, Any], context: str) -> None:
+    """Raises ValueError if direct AXI timing kwargs are mixed with a sweep."""
+    bad_keys = sorted(k for k in kwargs if k in AXI_BUS_PARAM_KEYS)
+    if bad_keys:
+        raise ValueError(
+            f"Direct AXI bus parameters {bad_keys} are not allowed with "
+            f"@coralflow_axi_sweep ({context}); configure AXI parameters "
+            "via AxiProfile / AxiBusProfile / AxiProfileSet instead."
+        )
 
-    Can be used as `@coralflow_test` or `@coralflow_test(highmem=True)`.
+
+def _should_skip_cocotb_test(
+    candidate_names: tuple[str, ...],
+    mod_key: str,
+) -> bool:
+    """Evaluates testcase filters and Bazel sharding for a Cocotb test."""
+    shard_index, total_shards = _resolve_shard_config()
+    tc_filter = os.environ.get("CORALFLOW_TESTCASE", "").strip()
+    allowed = {t.strip() for t in tc_filter.split(",") if t.strip()}
+    excl_filter = os.environ.get("CORALFLOW_EXCLUDE_TESTCASE", "").strip()
+    excluded = {t.strip() for t in excl_filter.split(",") if t.strip()}
+
+    if (allowed and not any(n in allowed for n in candidate_names)) or any(
+            n in excluded for n in candidate_names):
+        return True
+
+    test_index = _COCOTB_TEST_COUNTS.get(mod_key, 0)
+    _COCOTB_TEST_COUNTS[mod_key] = test_index + 1
+    return total_shards > 1 and (test_index % total_shards) != shard_index
+
+
+def coralflow_test(*args: Any, **fixture_kwargs: Any) -> Any:
+    """Decorator enabling an asynchronous test coroutine to run across backends.
+
+    Can be used as ``@coralflow_test`` or ``@coralflow_test(highmem=True)``.
+    Can be stacked with ``@coralflow_axi_sweep`` in either order so a test runs
+    once in normal targets (all backends) and sweeps AXI profiles in opt-in
+    sweep targets (RTL backends). In sweep mode (``CORALFLOW_AXI_SWEEP=1``),
+    normal-only tests are skipped and ``fixture_kwargs`` from stacked
+    ``@coralflow_test`` decorators are inherited by ``@coralflow_axi_sweep``.
     """
 
     def decorator(test_func: Callable[..., Coroutine[Any, Any, None]]) -> Any:
-        test_name = _resolve_test_name(test_func)
+        raw_func = getattr(test_func, "_coralflow_raw_func", test_func)
+        has_sweep = bool(
+            getattr(test_func, "_coralflow_axi_sweep_marker", False)
+        )
+        if has_sweep:
+            _reject_direct_axi_kwargs(
+                fixture_kwargs, "stacked @coralflow_test"
+            )
+
+        if is_axi_sweep_mode():
+            if not is_cocotb_simulation():
+                raise RuntimeError(
+                    "CORALFLOW_AXI_SWEEP is only supported on RTL simulation "
+                    "targets (verilator/vcs)."
+                )
+            shared_kwargs = getattr(
+                test_func, "_coralflow_sweep_shared_kwargs", None
+            )
+            if shared_kwargs is not None:
+                for k, v in fixture_kwargs.items():
+                    shared_kwargs.setdefault(k, v)
+            setattr(raw_func, "_coralflow_raw_func", raw_func)
+            setattr(
+                raw_func, "_coralflow_fixture_kwargs", dict(fixture_kwargs)
+            )
+            return test_func
+
+        test_name = _resolve_test_name(raw_func)
 
         if is_cocotb_simulation():
             import cocotb  # Lazy import only inside simulation
 
-            shard_index, total_shards = _resolve_shard_config()
-            tc_filter = os.environ.get("CORALFLOW_TESTCASE", "").strip()
-            allowed = {t.strip() for t in tc_filter.split(",") if t.strip()}
-            excl_filter = os.environ.get("CORALFLOW_EXCLUDE_TESTCASE",
-                                         "").strip()
-            excluded = {t.strip() for t in excl_filter.split(",") if t.strip()}
-
-            if (allowed and test_func.__name__
-                    not in allowed) or (test_func.__name__ in excluded):
-                skip_test = True
-            else:
-                mod_key = getattr(test_func, "__module__", "") or "__main__"
-                test_index = _COCOTB_TEST_COUNTS.get(mod_key, 0)
-                _COCOTB_TEST_COUNTS[mod_key] = test_index + 1
-                skip_test = (
-                    total_shards > 1
-                    and (test_index % total_shards) != shard_index
-                )
+            mod_key = getattr(raw_func, "__module__", "") or "__main__"
+            skip_test = _should_skip_cocotb_test((raw_func.__name__, ),
+                                                 mod_key)
 
             @cocotb.test(skip=skip_test)
-            @functools.wraps(test_func)
+            @functools.wraps(raw_func)
             async def cocotb_wrapper(dut: Any) -> None:
                 target = os.environ.get("CORALFLOW_TARGET",
                                         "verilator").lower().strip()
@@ -467,18 +574,24 @@ def coralflow_test(*args: Any, **fixture_kwargs: Any) -> Any:
                     target, dut=dut, **fixture_kwargs
                 )
                 await _execute_test_with_telemetry(
-                    test_func=test_func,
+                    test_func=raw_func,
                     fixture=fixture,
                     test_name=test_name,
                     target=target,
                     dut=dut,
                 )
 
+            setattr(cocotb_wrapper, "_coralflow_raw_func", raw_func)
+            setattr(
+                cocotb_wrapper,
+                "_coralflow_fixture_kwargs",
+                dict(fixture_kwargs),
+            )
             return cocotb_wrapper
 
         else:
 
-            @functools.wraps(test_func)
+            @functools.wraps(raw_func)
             def standalone_wrapper(**call_kwargs: Any) -> None:
                 merged_kwargs = {**fixture_kwargs, **call_kwargs}
                 target = get_target_environment()
@@ -486,7 +599,7 @@ def coralflow_test(*args: Any, **fixture_kwargs: Any) -> Any:
                 async def _run() -> None:
                     fixture = await _create_fixture(target, **merged_kwargs)
                     await _execute_test_with_telemetry(
-                        test_func=test_func,
+                        test_func=raw_func,
                         fixture=fixture,
                         test_name=test_name,
                         target=target,
@@ -494,11 +607,169 @@ def coralflow_test(*args: Any, **fixture_kwargs: Any) -> Any:
 
                 asyncio.run(_run())
 
-            _REGISTERED_TESTS[test_func.__name__] = standalone_wrapper
+            setattr(standalone_wrapper, "_coralflow_raw_func", raw_func)
+            setattr(
+                standalone_wrapper,
+                "_coralflow_fixture_kwargs",
+                dict(fixture_kwargs),
+            )
+            _REGISTERED_TESTS[raw_func.__name__] = standalone_wrapper
             return standalone_wrapper
 
     if len(args) == 1 and callable(args[0]):
         return decorator(args[0])
+    return decorator
+
+
+def _format_sweep_test_name(base_test_name: str, expanded_name: str) -> str:
+    """Replaces the trailing function segment of a resolved test name."""
+    if "." in base_test_name:
+        prefix = base_test_name.rsplit(".", 1)[0]
+        return f"{prefix}.{expanded_name}"
+    return expanded_name
+
+
+def coralflow_axi_sweep(
+    *args: Any,
+    profile_sets: Sequence[AxiProfileSetLike] | None = None,
+    profiles: Sequence[AxiProfileLike] | None = None,
+    **fixture_kwargs: Any,
+) -> Any:
+    """Decorator registering per-profile RTL AXI bus sweep tests in Python.
+
+    Usage patterns:
+      - Normal-only test: decorate with ``@coralflow_test`` only.
+      - Sweep-only test (e.g., full-model benchmark): decorate with
+        ``@coralflow_axi_sweep`` only (not registered in normal targets).
+      - Normal + sweep test (e.g., op-level benchmark): stack
+        ``@coralflow_test`` and ``@coralflow_axi_sweep`` in either order.
+
+    Fixture kwargs (such as ``highmem=True``, ``ext_mem_base_addr=...``,
+    ``ext_mem_size=...``, ``csr_base_addr=...``):
+      - For sweep-only tests, pass them directly to ``@coralflow_axi_sweep``.
+      - When stacked with ``@coralflow_test(...)`` (in either order),
+        ``@coralflow_axi_sweep`` automatically inherits ``@coralflow_test``'s
+        fixture kwargs so they do not need to be repeated; explicit kwargs on
+        ``@coralflow_axi_sweep`` override inherited ones.
+      - Direct AXI bus timing kwargs (``read_delay_cycles``,
+        ``write_delay_cycles``, ``max_tx``, ``ext_bus_width_bits``) are
+        explicitly rejected on both ``@coralflow_axi_sweep`` and any stacked
+        ``@coralflow_test`` so AXI timing comes solely from sweep profiles.
+
+    Profile selection:
+      - Omit both ``profile_sets`` and ``profiles`` to use
+        ``DEFAULT_AXI_PROFILES``.
+      - Pass zero-to-many ``profile_sets`` (e.g., ``[AxiProfileSet.CLK_800MHZ]``)
+        and/or zero-to-many extra ``profiles`` (``AxiBusProfile`` or custom
+        ``AxiProfile`` instances). Identical profiles are deduplicated in
+        deterministic order; colliding names with different params fail loudly.
+
+    In sweep mode (``CORALFLOW_AXI_SWEEP=1``), each profile is registered as a
+    separate ``@cocotb.test`` named ``<func>__<profile.name>`` on the test's
+    module so Cocotb isolates tasks between profiles and Bazel ``shard_count``
+    distributes profiles in parallel.
+    """
+    _reject_direct_axi_kwargs(fixture_kwargs, "@coralflow_axi_sweep")
+    resolved_profiles = resolve_axi_profiles(
+        profile_sets=profile_sets,
+        profiles=profiles,
+    )
+
+    def decorator(test_func: Callable[..., Coroutine[Any, Any, None]]) -> Any:
+        raw_func = getattr(test_func, "_coralflow_raw_func", test_func)
+        inherited_kwargs = getattr(
+            test_func, "_coralflow_fixture_kwargs", None
+        )
+        if inherited_kwargs:
+            _reject_direct_axi_kwargs(
+                inherited_kwargs, "stacked @coralflow_test"
+            )
+
+        setattr(test_func, "_coralflow_axi_sweep_marker", True)
+        setattr(raw_func, "_coralflow_axi_sweep_marker", True)
+        setattr(raw_func, "_coralflow_raw_func", raw_func)
+
+        if not is_axi_sweep_mode():
+            return test_func
+
+        if not is_cocotb_simulation():
+            raise RuntimeError(
+                "CORALFLOW_AXI_SWEEP is only supported on RTL simulation "
+                "targets (verilator/vcs)."
+            )
+
+        import cocotb  # Lazy import only inside simulation
+
+        shared_kwargs: dict[str, Any] = {}
+        if inherited_kwargs:
+            shared_kwargs.update(inherited_kwargs)
+        shared_kwargs.update(fixture_kwargs)
+        setattr(raw_func, "_coralflow_sweep_shared_kwargs", shared_kwargs)
+
+        base_name = raw_func.__name__
+        base_test_name = _resolve_test_name(raw_func)
+        mod_key = getattr(raw_func, "__module__", "") or "__main__"
+        target_mod = sys.modules.get(mod_key)
+
+        registered_wrappers: dict[str, Any] = {}
+        for profile in resolved_profiles:
+            expanded_name = f"{base_name}__{profile.name}"
+            if target_mod is not None and hasattr(target_mod, expanded_name):
+                raise ValueError(
+                    f"Generated AXI sweep test {expanded_name!r} collides with "
+                    f"existing attribute on module {mod_key!r}."
+                )
+
+            profile_test_name = _format_sweep_test_name(
+                base_test_name, expanded_name
+            )
+            skip_test = _should_skip_cocotb_test((expanded_name, base_name),
+                                                 mod_key)
+
+            def _make_wrapper(
+                prof: AxiProfile,
+                prof_test_name: str,
+                exp_name: str,
+            ) -> Any:
+
+                @functools.wraps(raw_func)
+                async def sweep_wrapper(dut: Any) -> None:
+                    target = os.environ.get("CORALFLOW_TARGET",
+                                            "verilator").lower().strip()
+                    merged_kwargs = {
+                        **shared_kwargs,
+                        **prof.to_fixture_kwargs(),
+                    }
+                    fixture = await _create_fixture(
+                        target, dut=dut, **merged_kwargs
+                    )
+                    await _execute_test_with_telemetry(
+                        test_func=raw_func,
+                        fixture=fixture,
+                        test_name=prof_test_name,
+                        target=target,
+                        dut=dut,
+                    )
+
+                sweep_wrapper.__name__ = exp_name
+                sweep_wrapper.__qualname__ = exp_name
+                return cocotb.test(skip=skip_test)(sweep_wrapper)
+
+            wrapped = _make_wrapper(profile, profile_test_name, expanded_name)
+            registered_wrappers[expanded_name] = wrapped
+            if target_mod is not None:
+                setattr(target_mod, expanded_name, wrapped)
+
+        setattr(raw_func, "_coralflow_sweep_tests", registered_wrappers)
+        return raw_func
+
+    if len(args) == 1 and callable(args[0]):
+        return decorator(args[0])
+    if args:
+        raise TypeError(
+            "@coralflow_axi_sweep does not accept positional arguments other "
+            "than the decorated test function; use profile_sets= or profiles=."
+        )
     return decorator
 
 
@@ -587,6 +858,11 @@ def coralflow_main(argv: list[str] | None = None) -> None:
     """
     if is_cocotb_simulation():
         return
+    if is_axi_sweep_mode():
+        raise RuntimeError(
+            "CORALFLOW_AXI_SWEEP is only supported on RTL simulation targets "
+            "(verilator/vcs)."
+        )
 
     shard_index, total_shards = _resolve_shard_config()
 

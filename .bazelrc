@@ -47,8 +47,8 @@ test --java_runtime_version=remotejdk_11
 
 common --repo_env BAZEL_JVM_FETCH_SOURCES=false
 
-# Skip VCS by default as most workstations will not have licenses.
-build --build_tag_filters="-vcs,-synthesis,-power,-spyglass"
+# Skip VCS and AXI sweep targets by default.
+build --build_tag_filters="-vcs,-synthesis,-power,-spyglass,-axi_sweep"
 build --action_env=VCS_HOME
 build --host_action_env=VCS_HOME
 build --action_env=VC_STATIC_HOME
@@ -63,8 +63,8 @@ build --action_env=LICENSE_SERVER_VCSSIM
 build --host_action_env=LICENSE_SERVER_VCSSIM
 build --action_env=XILINXD_LICENSE_FILE
 build --host_action_env=XILINXD_LICENSE_FILE
-test --build_tag_filters="-vcs,-synthesis,-power,-spyglass"
-test --test_tag_filters="-vcs,-synthesis,-power,-spyglass"
+test --build_tag_filters="-vcs,-synthesis,-power,-spyglass,-axi_sweep"
+test --test_tag_filters="-vcs,-synthesis,-power,-spyglass,-axi_sweep"
 test --action_env=VCS_HOME
 test --host_action_env=VCS_HOME
 test --action_env=VC_STATIC_HOME
@@ -94,18 +94,36 @@ run --host_action_env=LICENSE_SERVER_VCSSIM
 run --action_env=XILINXD_LICENSE_FILE
 run --host_action_env=XILINXD_LICENSE_FILE
 
-# Add config to enable VCS targets.
-build:vcs --build_tag_filters="vcs"
+# Add config to enable VCS targets (excluding AXI sweep targets).
+build:vcs --build_tag_filters="vcs,-axi_sweep"
 build:vcs --action_env=PATH
 build:vcs --host_action_env=PATH
-test:vcs --build_tag_filters="vcs"
-test:vcs --test_tag_filters="vcs"
+test:vcs --build_tag_filters="vcs,-axi_sweep"
+test:vcs --test_tag_filters="vcs,-axi_sweep"
 test:vcs --action_env=PATH
 test:vcs --host_action_env=PATH
-run:vcs --build_tag_filters="vcs"
-run:vcs --test_tag_filters="vcs"
+run:vcs --build_tag_filters="vcs,-axi_sweep"
+run:vcs --test_tag_filters="vcs,-axi_sweep"
 run:vcs --action_env=PATH
 run:vcs --host_action_env=PATH
+
+# Add configs to run AXI bus sweep benchmarks in batch.
+build:axi_sweep --build_tag_filters="axi_sweep,-vcs"
+test:axi_sweep --build_tag_filters="axi_sweep,-vcs"
+test:axi_sweep --test_tag_filters="axi_sweep,-vcs"
+run:axi_sweep --build_tag_filters="axi_sweep,-vcs"
+run:axi_sweep --test_tag_filters="axi_sweep,-vcs"
+build:axi_sweep_vcs --build_tag_filters="axi_sweep,-verilator"
+build:axi_sweep_vcs --action_env=PATH
+build:axi_sweep_vcs --host_action_env=PATH
+test:axi_sweep_vcs --build_tag_filters="axi_sweep,-verilator"
+test:axi_sweep_vcs --test_tag_filters="axi_sweep,-verilator"
+test:axi_sweep_vcs --action_env=PATH
+test:axi_sweep_vcs --host_action_env=PATH
+run:axi_sweep_vcs --build_tag_filters="axi_sweep,-verilator"
+run:axi_sweep_vcs --test_tag_filters="axi_sweep,-verilator"
+run:axi_sweep_vcs --action_env=PATH
+run:axi_sweep_vcs --host_action_env=PATH
 
 # Add config to enable synthesis targets.
 build:synthesis --build_tag_filters="synthesis"

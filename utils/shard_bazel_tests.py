@@ -520,6 +520,9 @@ def _validate_sharded_rule(rule: ET.Element, repo_root: str) -> list[str]:
         return errors
 
     env_map = _extract_rule_env_map(rule)
+    if env_map.get("CORALFLOW_AXI_SWEEP") == "1":
+        return errors
+
     tc_csv = env_map.get("CORALFLOW_TESTCASE", "").strip()
     excl = {
         t.strip()

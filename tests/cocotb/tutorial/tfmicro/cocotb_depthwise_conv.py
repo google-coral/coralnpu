@@ -13,7 +13,11 @@
 # limitations under the License.
 
 from bazel_tools.tools.python.runfiles import runfiles
-from coralnpu_test_utils.coralflow.runner import coralflow_main, coralflow_test
+from coralnpu_test_utils.coralflow.runner import (
+    coralflow_axi_sweep,
+    coralflow_main,
+    coralflow_test,
+)
 import numpy as np
 
 
@@ -61,7 +65,7 @@ class DepthwiseConvTest:
             ]
         )
 
-        rng = np.random.default_rng()
+        rng = np.random.default_rng(42)
         filter_data = rng.integers(
             -128, 128, self.f_shape, dtype=np.int8
         ).flatten()
@@ -105,8 +109,10 @@ class DepthwiseConvTest:
 
         assert (opt_output == ref_output).all()
 
-    async def benchmark(self, opt_target):
-        _, opt_cycles = await self.run('run_optimized', tolerate(opt_target))
+    async def benchmark(self, opt_target, max_axi_slowdown=1.0):
+        _, opt_cycles = await self.run(
+            'run_optimized', tolerate(int(opt_target * max_axi_slowdown))
+        )
         print(f'opt_cycles={opt_cycles}', flush=True)
 
 
@@ -198,11 +204,13 @@ async def benchmark_dwconv128to128(fixture):
     await t.benchmark(opt_target=301_000)
 
 
-@coralflow_test(highmem=True)
+@coralflow_axi_sweep(highmem=True)
 async def benchmark_dwconv256to256(fixture):
     t = DepthwiseConvTest(in_d=256, out_h=7, out_w=7)
     await t.load_and_populate_input(fixture)
-    await t.benchmark(opt_target=180_000)
+    # ~146k ideal (fastbuild) / ~124k (-c opt) * ~1.7x worst default AXI
+    # slowdown * 1.2x tolerate() headroom (~306k; worst measured ~230k).
+    await t.benchmark(opt_target=150_000, max_axi_slowdown=1.7)
 
 
 if __name__ == '__main__':
