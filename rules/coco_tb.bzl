@@ -948,6 +948,16 @@ def _verilator_cocotb_test_suite(
     )
 
 def _vcs_simulation_run_impl(ctx):
+    seed = ctx.attr.seed.strip()
+    if not seed or not seed.isdigit() or int(seed) < 1 or int(seed) > 2147483647:
+        fail((
+            "vcs_simulation_run '{}' requires a deterministic positive 31-bit integer 'seed' " +
+            "in [1, 2147483647] (got {}) because VcsSimulationRun is a cached Bazel build action."
+        ).format(
+            ctx.label,
+            repr(ctx.attr.seed),
+        ))
+
     log_file = ctx.actions.declare_file(ctx.attr.name + ".log")
     fsdb_file = ctx.actions.declare_file(ctx.attr.name + ".fsdb")
     status_file = ctx.actions.declare_file(ctx.attr.name + ".status")
@@ -957,6 +967,7 @@ def _vcs_simulation_run_impl(ctx):
     args = ctx.actions.args()
     args.add("--sim", "vcs")
     args.add("--hdl_toplevel_lang", "verilog")
+    args.add("--seed", seed)
 
     # CRITICAL: These arguments mirror _get_test_command in _cocotb_test_impl.
     # If standard cocotb tests receive new CLI arguments or flags, they must be added here.
@@ -979,21 +990,42 @@ def _vcs_simulation_run_impl(ctx):
     if ctx.attr.hdl_toplevel:
         args.add("--hdl_toplevel", ctx.attr.hdl_toplevel)
     combined_test_args = []
+    has_ntb_seed = False
     for arg in ctx.attr.test_args:
+        if arg.startswith("+ntb_random_seed"):
+            has_ntb_seed = True
         if not arg.startswith("+fsdbfile+"):
             combined_test_args.append(arg)
+    if not has_ntb_seed:
+        combined_test_args.append("+ntb_random_seed=" + seed)
     if ctx.attr.waves:
         combined_test_args.append("+fsdbfile+" + fsdb_file.path)
     args.add("--test_args", " ".join(combined_test_args))
 
+    # Strip ambient seed-related env vars that use_default_shell_env may inherit,
+    # unless explicitly configured by extra_env on this target.
+    unset_vars = [
+        var
+        for var in [
+            "RANDOM_SEED",
+            "CORALNPU_BUILD_SEED",
+            "CORALNPU_RAND_RESET",
+            "CORALNPU_BUILD_RAND_RESET",
+            "CORALNPU_SRAM_INIT",
+        ]
+        if var not in ctx.attr.extra_env
+    ]
+    unset_cmd = "unset " + " ".join(unset_vars) if unset_vars else ""
+
     # Shell command:
-    # 1. Clean status file.
+    # 1. Clean status file and scrub ambient seed env vars.
     # 2. Run simulation runner.
     # 3. Detect transient license failures (fail build immediately).
     # 4. Touch output targets to satisfy Bazel declared output constraint.
     # 5. Fail the build if the status file is missing (setup crash).
     # 6. Fail the build if simulator crashed (exit code > 128).
     command = """
+{unset_cmd}
 rm -f "{status}"
 runner="$1"; shift;
 "$runner" "$@" > "{log}" 2>&1
@@ -1017,6 +1049,7 @@ if [ $exit_code -gt 128 ]; then
 fi
 exit 0
 """.format(
+        unset_cmd = unset_cmd,
         log = log_file.path,
         fsdb = fsdb_file.path,
         status = status_file.path,
@@ -1029,8 +1062,9 @@ exit 0
     env = {}
     for k, v in ctx.attr.extra_env.items():
         env[k] = v
-    if ctx.attr.seed:
-        env["RANDOM_SEED"] = ctx.attr.seed
+    env["CORALNPU_SEED"] = seed
+    env["COCOTB_RANDOM_SEED"] = seed
+    env["CORALNPU_SRAM_SEED"] = seed
 
     # Safely forward executable and arguments to run_shell to avoid shell word-splitting.
     # Note: VCS simulation runs require access to cell libraries on autofs mounts
@@ -1078,7 +1112,7 @@ vcs_simulation_run = rule(
         "hdl_toplevel": attr.string(),
         "extra_env": attr.string_dict(),
         "test_args": attr.string_list(),
-        "seed": attr.string(),
+        "seed": attr.string(mandatory = True),
         "waves": attr.bool(default = True),
     },
 )
@@ -1193,6 +1227,12 @@ def vcs_simulation_split_test(
     seed = kwargs.pop("seed", "")
     if type(seed) == "list":
         seed = seed[0] if seed else ""
+    seed_str = str(seed).strip()
+    if not seed_str:
+        fail((
+            "vcs_simulation_split_test '{}' requires a non-empty deterministic 'seed' " +
+            "(positive 31-bit integer) because VcsSimulationRun is a cached Bazel build action."
+        ).format(name))
     waves = kwargs.pop("waves", True)
 
     # Include sitecustomize to patch Python runfiles resolution for unsandboxed/manifest-only runs.
@@ -1260,7 +1300,7 @@ def vcs_simulation_split_test(
         hdl_toplevel = hdl_toplevel,
         extra_env = env_dict,
         test_args = test_args,
-        seed = str(seed),
+        seed = seed_str,
         waves = waves,
         tags = run_tags,
         testonly = testonly,

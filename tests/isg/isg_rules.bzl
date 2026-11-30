@@ -44,11 +44,16 @@ def _isg_asm_gen_impl(ctx):
         verbose = True
     verbose_arg = "--verbose" if verbose else ""
 
-    if seed == "" or seed == "random":
-        seed_arg = "--seed=random"
-    else:
-        quoted_seed = "'" + seed.replace("'", "'\\''") + "'"
-        seed_arg = "--seed=" + quoted_seed
+    seed = seed.strip()
+    if seed == "" or seed.lower() == "random":
+        fail(
+            "IsgAsmGen requires a concrete deterministic seed (got {} for {}). ".format(repr(seed), ctx.label) +
+            "Dynamic/random seeds are disallowed in Bazel build actions to prevent cache poisoning; " +
+            "pass a concrete unique value such as --//tests/isg:isg_seed=<unique_id> " +
+            "(or use run_ci_tranche / run_hammer).",
+        )
+    quoted_seed = "'" + seed.replace("'", "'\\''") + "'"
+    seed_arg = "--seed=" + quoted_seed
 
     align_arg = "--align-mode={}".format(ctx.attr.align_mode) if ctx.attr.align_mode else ""
 
@@ -85,7 +90,7 @@ def _isg_asm_gen_impl(ctx):
         outputs = [out],
         command = cmd,
         tools = [ctx.executable._isg_gen, ctx.executable._validator],
-        progress_message = "Generating and validating ISG assembly %s (seed=%s, idx=%d)" % (out.short_path, seed if seed else "random", ctx.attr.batch_index),
+        progress_message = "Generating and validating ISG assembly %s (seed=%s, idx=%d)" % (out.short_path, seed, ctx.attr.batch_index),
         mnemonic = "IsgAsmGen",
     )
 
@@ -154,12 +159,16 @@ def isg_program(
     asm_file = name + ".S"
 
     gen_tags = list(tags)
-    if seed == None or seed == "random" or seed == "":
-        actual_seed = "random"
-        if "no-cache" not in gen_tags:
-            gen_tags.append("no-cache")
+    if seed == None or str(seed).strip() == "":
+        actual_seed = name
+    elif str(seed).strip().lower() == "random":
+        fail(
+            "isg_program '{}' does not allow seed='random' inside a Bazel build action. ".format(name) +
+            "Provide a concrete deterministic seed string (or override at build time via " +
+            "--//tests/isg:isg_seed=<unique_id>).",
+        )
     else:
-        actual_seed = seed
+        actual_seed = str(seed).strip()
 
     isg_asm_gen(
         name = name + "_gen_asm",
@@ -211,9 +220,16 @@ def isg_batch(
         **kwargs: Additional keyword arguments passed to binary_macro.
     """
     batch_tags = list(tags)
-    if seed == None or seed == "random" or seed == "":
-        if "no-cache" not in batch_tags:
-            batch_tags.append("no-cache")
+    if seed == None or str(seed).strip() == "":
+        batch_seed = name
+    elif str(seed).strip().lower() == "random":
+        fail(
+            "isg_batch '{}' does not allow seed='random' inside a Bazel build action. ".format(name) +
+            "Provide a concrete deterministic seed string (or override at build time via " +
+            "--//tests/isg:isg_seed=<unique_id>).",
+        )
+    else:
+        batch_seed = str(seed).strip()
 
     elf_targets = []
     asm_targets = []
@@ -226,7 +242,7 @@ def isg_batch(
         isg_program(
             name = prog_name,
             alphabet = alphabet,
-            seed = seed,
+            seed = batch_seed,
             batch_index = i,
             batch_size = batch_size,
             length = length,

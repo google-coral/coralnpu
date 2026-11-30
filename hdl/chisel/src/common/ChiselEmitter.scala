@@ -19,6 +19,7 @@ import _root_.circt.stage.ChiselStage
 import java.io.{File, FileOutputStream}
 import java.nio.charset.StandardCharsets
 import java.nio.file.{Files, Paths, StandardOpenOption}
+import java.time.LocalDateTime
 import java.util.zip.{ZipEntry, ZipOutputStream}
 
 case class ChiselEmitterOptions(
@@ -32,6 +33,8 @@ case class ChiselEmitterOptions(
 )
 
 object ChiselEmitter {
+  private val DeterministicZipTime: LocalDateTime = LocalDateTime.of(1980, 1, 1, 0, 0, 0)
+
   val defaultFirtoolOpts: Array[String] = Array(
     "--lowering-options=disallowLocalVariables,locationInfoStyle=none",
     "-enable-layers=Verification"
@@ -400,7 +403,9 @@ object ChiselEmitter {
       val zip     = new ZipOutputStream(new FileOutputStream(zipFile))
       try {
         for ((name, content) <- allOutputEntries) {
-          zip.putNextEntry(new ZipEntry(name))
+          val entry = new ZipEntry(name)
+          entry.setTimeLocal(DeterministicZipTime)
+          zip.putNextEntry(entry)
           zip.write(content.getBytes(StandardCharsets.UTF_8))
           zip.closeEntry()
         }

@@ -15,11 +15,14 @@
 
 import argparse
 import os
+import secrets
+import sys
 
 from tests.isg.gen.dealt import load_alphabet
 from tests.isg.gen.program import (
     DEFAULT_BATCH_SIZE,
     DEFAULT_PROGRAM_LENGTH,
+    SEED_RANDOM_BITS,
     generate_isg_assembly,
 )
 from tests.isg.gen.shaping import SHAPING_MODES
@@ -97,6 +100,14 @@ def main() -> None:
 
     alphabet_ops, alphabet_csrs = load_alphabet(args.alphabet)
 
+    effective_seed = args.seed
+    if (effective_seed is None or effective_seed == ""
+            or effective_seed == "random"):
+        effective_seed = f"0x{secrets.randbits(SEED_RANDOM_BITS):016x}"
+        print(
+            f"[ISG] Generated random seed: {effective_seed}", file=sys.stderr
+        )
+
     full_assembly = generate_isg_assembly(
         alphabet_ops=alphabet_ops,
         alphabet_csrs=alphabet_csrs,
@@ -106,7 +117,7 @@ def main() -> None:
         shaping=args.shaping,
         trap_rate=args.trap_rate,
         align_mode=args.align_mode,
-        seed=args.seed,
+        seed=effective_seed,
     )
 
     with open(args.output, "w", encoding="utf-8") as f:

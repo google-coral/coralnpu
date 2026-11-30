@@ -60,11 +60,12 @@ def _chisel_emit_verilog_impl(ctx):
         ],
         env = {
             "CHISEL_FIRTOOL_PATH": ctx.executable._firtool.dirname,
+            "TZ": "UTC",
+            "LC_ALL": "C.UTF-8",
         },
         mnemonic = "ChiselEmitVerilog",
         progress_message = "[Chisel] Emitting SystemVerilog for %s" % ctx.label,
         resource_set = _chisel_emit_resource_estimator,
-        use_default_shell_env = True,
     )
     return [DefaultInfo(files = depset(ctx.outputs.outs))]
 
