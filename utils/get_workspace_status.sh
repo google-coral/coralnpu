@@ -27,4 +27,4 @@ if ! git_rev=$(git rev-parse HEAD 2>/dev/null); then
   # scm_info.py uses this same special value
   git_rev="ffffffffffffffffffffffffffffffffffffffff"
 fi
-echo "CORALNPU_BUILD_GIT_VERSION ${git_rev}"
+echo "STABLE_CORALNPU_BUILD_GIT_VERSION ${git_rev}"

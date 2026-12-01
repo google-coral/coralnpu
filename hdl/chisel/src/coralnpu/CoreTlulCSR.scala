@@ -181,10 +181,10 @@ class CoreTlulCSR(p: Parameters, addrBits: Int = 12, extraIdBits: Int = 0) exten
     offset & ~(p.axi2DataBytes - 1)
   }
 
-  // Generate read logic for all registers.
-  for ((base, regs) <- groupedRegs) {
+  // Generate read logic for all registers in deterministic address order.
+  for ((base, regs) <- groupedRegs.toSeq.sortBy(_._1)) {
     when(alignedAddr === base.U) {
-      for ((offset, reg) <- regs) {
+      for ((offset, reg) <- regs.toSeq.sortBy(_._1)) {
         // Place the register value into the correct 32-bit lane of the output bus.
         readData((offset % p.axi2DataBytes) / kRegWidthBytes) := reg
       }
@@ -193,7 +193,7 @@ class CoreTlulCSR(p: Parameters, addrBits: Int = 12, extraIdBits: Int = 0) exten
 
   // A read is valid if it hits any of the registers in our map.
   val readDataValid = MuxLookup(readAddr, false.B)(
-    allReadRegs.keys.map(addr => (addr.U -> true.B)).toSeq
+    allReadRegs.keys.toSeq.sorted.map(addr => addr.U -> true.B)
   )
 
   io.reset   := resetReg(0)
@@ -240,7 +240,7 @@ class CoreTlulCSR(p: Parameters, addrBits: Int = 12, extraIdBits: Int = 0) exten
     0x4 -> true.B
   ) ++ debugWriteValidMap
 
-  val groupedWriteRegs = allWriteRegs.keys.toSeq.groupBy(_ & ~(p.axi2DataBytes - 1))
+  val groupedWriteRegs = allWriteRegs.keys.toSeq.sorted.groupBy(_ & ~(p.axi2DataBytes - 1))
 
   // TL-UL D-channel response generation
   val d_valid_reg  = RegInit(false.B)
@@ -254,7 +254,7 @@ class CoreTlulCSR(p: Parameters, addrBits: Int = 12, extraIdBits: Int = 0) exten
   d_valid_reg := Mux(hold, true.B, a_fire)
 
   val writeLineValid = subLineValid && MuxLookup(alignedWriteAddr, false.B)(
-    groupedWriteRegs.map { case (base, offsets) =>
+    groupedWriteRegs.toSeq.sortBy(_._1).map { case (base, offsets) =>
       val anyLaneMasked = offsets
         .map { off =>
           val byteOff = off % p.axi2DataBytes
@@ -262,10 +262,10 @@ class CoreTlulCSR(p: Parameters, addrBits: Int = 12, extraIdBits: Int = 0) exten
         }
         .reduce(_ || _)
       base.U -> anyLaneMasked
-    }.toSeq
+    }
   )
   val writeWordValid = MuxLookup(writeAddr, false.B)(
-    allWriteRegs.map { case (k, v) => k.U -> v }.toSeq
+    allWriteRegs.toSeq.sortBy(_._1).map { case (k, v) => k.U -> v }
   )
   val writeDataValid = Mux(isMultiReg, writeLineValid, writeWordValid)
 

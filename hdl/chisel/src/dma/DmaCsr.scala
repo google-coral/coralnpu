@@ -313,15 +313,20 @@ class DmaCsr(p: TLULParameters) extends Module {
   }
 
   // A read returns every register sharing that aligned beat, each in its lane.
-  for ((base, regs) <- readMap.groupBy { case (offset, _) => offset & ~(p.w - 1) }) {
+  for (
+    (base, regs) <- readMap
+      .groupBy { case (offset, _) => offset & ~(p.w - 1) }
+      .toSeq
+      .sortBy(_._1)
+  ) {
     when(alignedAddr === base.U) {
-      for ((offset, value) <- regs) {
+      for ((offset, value) <- regs.toSeq.sortBy(_._1)) {
         readData(laneOf(offset)) := value
       }
     }
   }
 
-  val addrValid = readMap.keys.map(o => addr === o.U).reduce(_ || _)
+  val addrValid = readMap.keys.toSeq.sorted.map(o => addr === o.U).reduce(_ || _)
 
   // ==========================================
   // D CHANNEL

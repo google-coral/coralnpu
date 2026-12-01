@@ -21,6 +21,13 @@ py_binary(
     srcs = ["scm_info.py"],
 )
 
+py_test(
+    name = "scm_info_test",
+    size = "small",
+    srcs = ["scm_info_test.py"],
+    deps = [":scm_info"],
+)
+
 py_binary(
     name = "measure_bazel_jobs",
     srcs = ["measure_bazel_jobs.py"],

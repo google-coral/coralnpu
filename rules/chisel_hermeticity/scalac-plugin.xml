@@ -1,0 +1,4 @@
+<plugin>
+  <name>chisel-hermeticity</name>
+  <classname>coralnpu.hermeticity.ChiselHermeticityPlugin</classname>
+</plugin>

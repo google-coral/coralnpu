@@ -29,5 +29,6 @@ chisel_library(
         "@chipsalliance_rocket_chip//:src/main/scala/util/package.scala",
     ],
     allow_warnings = True,
+    check_hermeticity = False,
     scalacopts = ["-nowarn"],
 )

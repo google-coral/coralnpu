@@ -25,6 +25,7 @@ exports_files([
     "default.vlt.tpl",
     "coverage_waivers.vlt",
     "vcs_coverage_hier.cfg",
+    "chisel_determinism_test.py",
     "chisel_test_runner.sh",
     "vcs_model_wrapper.sh.template",
     # Sourced by cocotb rules. Must be referenced via fully qualified label:
@@ -91,4 +92,14 @@ py_test(
         requirement("cocotb"),
         "@bazel_tools//tools/python/runfiles",
     ],
+)
+
+py_test(
+    name = "chisel_determinism_test_test",
+    size = "small",
+    srcs = [
+        "chisel_determinism_test.py",
+        "chisel_determinism_test_test.py",
+    ],
+    main = "chisel_determinism_test_test.py",
 )

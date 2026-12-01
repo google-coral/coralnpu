@@ -16,6 +16,7 @@
 
 load("@bazel_skylib//rules:common_settings.bzl", "BuildSettingInfo")
 load("@coralnpu_host_cpus//:defs.bzl", "NUM_CPUS")
+load("@rules_python//python:defs.bzl", "py_test")
 load("@rules_scala//scala:scala.bzl", "scala_binary", "scala_library", "scala_test")
 load("//rules:verilator.bzl", "verilator_cc_library")
 load("//rules:verilog.bzl", "verilog_library")
@@ -34,8 +35,14 @@ SCALA_COPTS = [
 
 _CHISEL_RUN_CPUS = min(NUM_CPUS, 2)
 
+# Keep JVM flags independent of host CPU count, locale, and timezone so
+# scala_binary launcher digests and Chisel elaboration stay hermetic across hosts.
 _CHISEL_RUN_JVM_FLAGS = [
-    "-XX:ActiveProcessorCount={}".format(_CHISEL_RUN_CPUS),
+    "-XX:ActiveProcessorCount=2",
+    "-Dfile.encoding=UTF-8",
+    "-Duser.timezone=UTC",
+    "-Duser.language=en",
+    "-Duser.country=US",
 ]
 
 def _chisel_emit_resource_estimator(_os, _input_size):
@@ -99,10 +106,18 @@ def chisel_library(
         resource_strip_prefix = "",
         visibility = None,
         allow_warnings = False,
+        check_hermeticity = None,
         scalacopts = []):
     warn_opts = []
     if not allow_warnings:
         warn_opts += ["-Xfatal-warnings"]
+    if check_hermeticity == None:
+        check_hermeticity = native.repo_name() == ""
+    plugins = [
+        "@coralnpu_maven//:org_chipsalliance_chisel_plugin_2_13_6",
+    ]
+    if check_hermeticity:
+        plugins.append("@coralnpu_hw//rules/chisel_hermeticity:plugin")
     scala_library(
         name = name,
         srcs = srcs,
@@ -110,9 +125,7 @@ def chisel_library(
             "@coralnpu_hw//lib:chisel_lib",
             "@coralnpu_maven//:org_chipsalliance_chisel_plugin_2_13_6",
         ] + deps,
-        plugins = [
-            "@coralnpu_maven//:org_chipsalliance_chisel_plugin_2_13_6",
-        ],
+        plugins = plugins,
         resources = resources,
         resource_strip_prefix = resource_strip_prefix,
         exports = exports,
@@ -126,7 +139,15 @@ def chisel_binary(
         srcs = [],
         deps = [],
         tags = [],
+        check_hermeticity = None,
         visibility = None):
+    if check_hermeticity == None:
+        check_hermeticity = native.repo_name() == ""
+    plugins = [
+        "@coralnpu_maven//:org_chipsalliance_chisel_plugin_2_13_6",
+    ]
+    if check_hermeticity:
+        plugins.append("@coralnpu_hw//rules/chisel_hermeticity:plugin")
     scala_binary(
         name = name,
         srcs = srcs,
@@ -139,9 +160,7 @@ def chisel_binary(
             "@coralnpu_hw//lib:fpu_div_sqrt_mvp_resources",
             "@coralnpu_hw//lib:rvvi_resources",
         ] + deps,
-        plugins = [
-            "@coralnpu_maven//:org_chipsalliance_chisel_plugin_2_13_6",
-        ],
+        plugins = plugins,
         jvm_flags = _CHISEL_RUN_JVM_FLAGS,
         scalacopts = SCALA_COPTS,
         tags = tags,
@@ -215,17 +234,17 @@ def chisel_test(
         **kwargs
     )
 
-def chisel_cc_library(
+def chisel_verilog(
         name,
         chisel_lib,
         emit_class,
         module_name,
         verilog_deps = [],
         verilog_file_path = "",
-        vopts = [],
         gen_flags = [],
         extra_outs = [],
         tags = []):
+    """Emits SystemVerilog from Chisel without coupling to Verilator."""
     gen_binary_name = name + "_emit_verilog_binary"
     chisel_binary(
         name = gen_binary_name,
@@ -248,6 +267,29 @@ def chisel_cc_library(
         name = name + "_verilog",
         srcs = [verilog_file_path],
         deps = verilog_deps,
+        tags = tags,
+    )
+
+def chisel_cc_library(
+        name,
+        chisel_lib,
+        emit_class,
+        module_name,
+        verilog_deps = [],
+        verilog_file_path = "",
+        vopts = [],
+        gen_flags = [],
+        extra_outs = [],
+        tags = []):
+    chisel_verilog(
+        name = name,
+        chisel_lib = chisel_lib,
+        emit_class = emit_class,
+        module_name = module_name,
+        verilog_deps = verilog_deps,
+        verilog_file_path = verilog_file_path,
+        gen_flags = gen_flags,
+        extra_outs = extra_outs,
         tags = tags,
     )
 
@@ -276,4 +318,49 @@ def chisel_cc_library(
         # TODO(derekjchow): Re-enable the default -Wall?
         vopts = vopts + ["--pins-bv", "2"],
         systemc = False,
+    )
+
+def chisel_determinism_test(
+        name,
+        gen_binary,
+        outs,
+        gen_flags = [],
+        size = "medium",
+        timeout = None,
+        tags = [],
+        visibility = None):
+    """Tests that a Chisel emitter produces byte-identical outputs across perturbations."""
+    firtool = "@coralnpu_hw//third_party/llvm-firtool:firtool"
+    test_args = [
+        "--gen-binary=$(rootpath {})".format(gen_binary),
+        "--firtool=$(rootpath {})".format(firtool),
+    ]
+    for out in outs:
+        test_args.append("--out={}".format(out))
+    for flag in gen_flags:
+        for tok in flag.split(" "):
+            if tok:
+                test_args.append("--gen-flag={}".format(tok))
+
+    test_tags = list(tags)
+    if not any([t.startswith("cpu:") for t in test_tags]):
+        test_tags.append("cpu:{}".format(_CHISEL_RUN_CPUS))
+
+    kwargs = {}
+    if timeout:
+        kwargs["timeout"] = timeout
+
+    py_test(
+        name = name,
+        srcs = ["@coralnpu_hw//rules:chisel_determinism_test.py"],
+        main = "@coralnpu_hw//rules:chisel_determinism_test.py",
+        args = test_args,
+        data = [
+            gen_binary,
+            firtool,
+        ],
+        size = size,
+        tags = test_tags,
+        visibility = visibility,
+        **kwargs
     )

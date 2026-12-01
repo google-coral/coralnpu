@@ -33,9 +33,12 @@ case class ChiselEmitterOptions(
 )
 
 object ChiselEmitter {
-  private val DeterministicZipTime: LocalDateTime = LocalDateTime.of(1980, 1, 1, 0, 0, 0)
+  // Use 1980-01-02 rather than 1980-01-01: OpenJDK treats 1980-01-01 00:00:00 as
+  // DOSTIME_BEFORE_1980 and emits a timezone-dependent 0x5455 (UT) extra field.
+  private val DeterministicZipTime: LocalDateTime = LocalDateTime.of(1980, 1, 2, 0, 0, 0)
 
   val defaultFirtoolOpts: Array[String] = Array(
+    "--mlir-disable-threading",
     "--lowering-options=disallowLocalVariables,locationInfoStyle=none",
     "-enable-layers=Verification"
   )
@@ -159,7 +162,7 @@ object ChiselEmitter {
         // 4. Write extra files (e.g. parameters headers)
         val allExtraFiles =
           options.extraFiles ++ options.extraFilesGen.map(_(moduleName)).getOrElse(Map.empty)
-        for ((fileName, content) <- allExtraFiles) {
+        for ((fileName, content) <- allExtraFiles.toSeq.sortBy(_._1)) {
           Files.write(
             Paths.get(dir, fileName),
             content.getBytes(StandardCharsets.UTF_8),
@@ -207,9 +210,9 @@ object ChiselEmitter {
 
     // 2. Parse CIRCT verification layer bind statements to inline into modules
     // Matches: bind <TargetMod> <AssertMod> <instName> ( ... );
-    val bindRegex        = """(?s)bind\s+(\w+)\s+(\w+)\s+(\w+)\s*\((.*?)\);""".r
-    val bindsByModule    = collection.mutable.Map[String, collection.mutable.ArrayBuffer[String]]()
-    val globalLayerFiles = collection.mutable.Set[String]()
+    val bindRegex     = """(?s)bind\s+(\w+)\s+(\w+)\s+(\w+)\s*\((.*?)\);""".r
+    val bindsByModule =
+      collection.mutable.LinkedHashMap[String, collection.mutable.ArrayBuffer[String]]()
 
     // Parse all embedded file sections
     case class EmbeddedFile(path: String, body: String)
@@ -231,7 +234,6 @@ object ChiselEmitter {
         normalizedPath.startsWith("verification/assume/layers-") ||
         normalizedPath.startsWith("verification/cover/layers-")
       ) {
-        globalLayerFiles += normalizedPath
         for (b <- bindRegex.findAllMatchIn(rawBody)) {
           val targetMod   = b.group(1)
           val assertMod   = b.group(2)

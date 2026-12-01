@@ -146,7 +146,7 @@ class CoralNPUChiselSubsystem(
   /** A helper function to recursively traverse a Chisel Bundle and populate a map with the full
     * hierarchical path to every port and sub-port.
     */
-  def populatePorts(prefix: String, data: Data, map: mutable.Map[String, Data]): Unit = {
+  def populatePorts(prefix: String, data: Data, map: mutable.LinkedHashMap[String, Data]): Unit = {
     map(prefix) = data
     data match {
       case b: Record =>
@@ -262,7 +262,7 @@ class CoralNPUChiselSubsystem(
     }
 
     // --- 5. Instantiate other modules ---
-    val otherModules = socConfig.modules
+    val otherModulesList = socConfig.modules
       .filterNot(c => hwResetModuleNames.contains(c.name))
       .flatMap { config =>
         val m = instantiateModule(config)
@@ -273,25 +273,25 @@ class CoralNPUChiselSubsystem(
           None
         }
       }
-      .toMap
 
-    val instantiatedModules =
-      otherModules + ("spi2tlul" -> spi2tlul) + ("wide_spi2tlul" -> wide_spi2tlul)
+    val instantiatedModuleList: Seq[(String, BaseModule)] =
+      Seq("spi2tlul" -> spi2tlul, "wide_spi2tlul" -> wide_spi2tlul) ++ otherModulesList
+    val instantiatedModules = instantiatedModuleList.toMap
 
     // --- Dynamic Wiring ---
     // Note: SpeciallyHandledHosts modified to matches the XBAR port names to accomodate multiple hosts in one IP
     val speciallyHandledHosts = Set("ispyocto_m1", "ispyocto_m2")
 
     // Create a map of all ports on all instantiated modules for easy lookup.
-    val modulePorts = mutable.Map[String, Data]()
-    instantiatedModules.foreach { case (moduleName, module) =>
+    val modulePorts = mutable.LinkedHashMap[String, Data]()
+    instantiatedModuleList.foreach { case (moduleName, module) =>
       DataMirror.modulePorts(module).foreach { case (portName, port) =>
         populatePorts(s"$moduleName.$portName", port, modulePorts)
       }
     }
 
     // --- Clock & Reset Connections ---
-    instantiatedModules.foreach { case (name, module) =>
+    instantiatedModuleList.foreach { case (name, _) =>
       modulePorts.get(s"$name.io.clk").foreach(_ := io.clk_i)
       modulePorts.get(s"$name.io.clk_i").foreach(_ := io.clk_i)
       modulePorts.get(s"$name.io.clock").foreach(_ := io.clk_i)
@@ -309,12 +309,12 @@ class CoralNPUChiselSubsystem(
     socConfig.modules
       .filter(c => instantiatedModules.contains(c.name))
       .foreach { config =>
-        config.hostConnections.foreach { case (modulePort, xbarPort) =>
+        config.hostConnections.toSeq.sortBy(_._1).foreach { case (modulePort, xbarPort) =>
           if (!speciallyHandledHosts.contains(xbarPort)) {
             modulePorts(s"${config.name}.$modulePort") <> xbar.io.hosts(xbarPort)
           }
         }
-        config.deviceConnections.foreach { case (modulePort, xbarPort) =>
+        config.deviceConnections.toSeq.sortBy(_._1).foreach { case (modulePort, xbarPort) =>
           xbar.io.devices(xbarPort) <> modulePorts(s"${config.name}.$modulePort")
         }
         config.externalPorts.foreach { extPort =>

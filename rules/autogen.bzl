@@ -22,13 +22,13 @@ def _scm_info_src(ctx):
         ],
         inputs = [
             ctx.executable._tool,
-            ctx.version_file,
+            ctx.info_file,
         ],
         arguments = [
             "-o",
             out_source.path,
             "-i",
-            ctx.version_file.path,
+            ctx.info_file.path,
         ],
         executable = ctx.executable._tool,
     )

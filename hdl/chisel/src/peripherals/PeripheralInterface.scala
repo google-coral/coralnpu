@@ -34,7 +34,9 @@ object ConnectAxiRead {
     val readResp = readReq.map { req =>
       val resp    = Wire(new AxiReadData(32, idBits))
       val regRead = MuxLookup(req.addr, MakeInvalid(UInt(32.W)))(
-        reads.values.map { case (a, b) => (a.U(32.W) -> MakeValid(b)) }.toSeq
+        reads.toSeq
+          .sortBy { case (name, (addr, _)) => (addr, name) }
+          .map { case (_, (a, b)) => (a.U(32.W) -> MakeValid(b)) }
       )
 
       resp.id   := req.id
@@ -70,12 +72,18 @@ object ConnectAxiWrite {
     writeAddrReq.ready  := writeDataReq.valid && axiWrite.resp.ready
     writeDataReq.ready  := writeAddrReq.valid && axiWrite.resp.ready
     axiWrite.resp.valid := writeDataReq.valid && writeAddrReq.valid
-    val writeAddr = writeAddrReq.bits.addr
-    val writeData = writeDataReq.bits.data
-    val writes    = writeMap.view.mapValues(_.U(32.W) === writeAddr)
+    val writeAddr    = writeAddrReq.bits.addr
+    val writeData    = writeDataReq.bits.data
+    val sortedWrites = writeMap.toSeq
+      .sortBy { case (name, addr) => (addr, name) }
+      .map { case (name, addr) => name -> (addr.U(32.W) === writeAddr) }
     axiWrite.resp.bits.id   := writeAddrReq.bits.id
-    axiWrite.resp.bits.resp := Mux(writes.values.toSeq.reduce(_ || _), 0.U(2.W), "b10".asUInt(2.W))
+    axiWrite.resp.bits.resp := Mux(
+      sortedWrites.map(_._2).reduce(_ || _),
+      0.U(2.W),
+      "b10".asUInt(2.W)
+    )
 
-    (writes.toMap, writeData)
+    (sortedWrites.toMap, writeData)
   }
 }

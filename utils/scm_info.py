@@ -25,16 +25,20 @@ class VersionInformation():
         if path is None:
             return
         try:
-            with open(path, 'rt') as f:
+            with open(path, 'rt', encoding='utf-8') as f:
                 for line in f:
-                    k, v = line.strip().split(' ', 1)
-                    self.version_stamp[k] = v
+                    parts = line.rstrip('\r\n').split(' ', 1)
+                    if len(parts) == 2:
+                        self.version_stamp[parts[0]] = parts[1].strip()
         except ValueError:
             raise SystemExit(sys.exc_info()[1])
 
     def scm_revision(self,
                      default: Union[str, None] = None) -> Union[str, None]:
-        return self.version_stamp.get('CORALNPU_BUILD_GIT_VERSION', default)
+        return (
+            self.version_stamp.get('STABLE_CORALNPU_BUILD_GIT_VERSION')
+            or self.version_stamp.get('CORALNPU_BUILD_GIT_VERSION') or default
+        )
 
 
 def main():

@@ -22,7 +22,9 @@
 
 load(
     "@coralnpu_hw//rules:chisel.bzl",
+    "chisel_binary",
     "chisel_cc_library",
+    "chisel_determinism_test",
 )
 load(
     "//hdl/chisel/src/coralnpu:flags.bzl",
@@ -35,7 +37,24 @@ load(
 
 package(default_visibility = ["//visibility:public"])
 
+# Shared Chisel emitter binary for production determinism checks (independent of Verilator).
+chisel_binary(
+    name = "emit_core",
+    main_class = "coralnpu.EmitCore",
+    deps = ["//hdl/chisel/src/coralnpu"],
+)
+
 # Production target for CoreMiniAxi (verification disabled)
+CORE_MINI_AXI_PROD_GEN_FLAGS = [
+    "--fetchDataBits=128",
+    "--lsuDataBits=128",
+    "--enableFloat=True",
+    "--enableZfbfmin=True",
+    "--moduleName=CoreMini",  # Generates CoreMiniAxi module
+    "--useAxi",
+    # --enableVerification=False is the default in Chisel
+]
+
 chisel_cc_library(
     name = "core_mini_axi_prod_cc_library",
     chisel_lib = "//hdl/chisel/src/coralnpu:coralnpu",
@@ -44,23 +63,32 @@ chisel_cc_library(
         "VCoreMiniAxi_parameters.h",
         "CoreMiniAxi.zip",
     ],
-    gen_flags = [
-        "--fetchDataBits=128",
-        "--lsuDataBits=128",
-        "--enableFloat=True",
-        "--enableZfbfmin=True",
-        "--moduleName=CoreMini",  # Generates CoreMiniAxi module
-        "--useAxi",
-        # --enableVerification=False is the default in Chisel
-    ],
+    gen_flags = CORE_MINI_AXI_PROD_GEN_FLAGS,
     module_name = "CoreMiniAxi",
     verilog_file_path = "CoreMiniAxi.sv",
     vopts = CORE_MINI_AXI_VOPTS,
 )
 
+chisel_determinism_test(
+    name = "core_mini_axi_prod_determinism_test",
+    size = "small",
+    outs = [
+        "CoreMiniAxi.sv",
+        "CoreMiniAxi.zip",
+        "VCoreMiniAxi_parameters.h",
+    ],
+    gen_binary = ":emit_core",
+    gen_flags = CORE_MINI_AXI_PROD_GEN_FLAGS,
+)
+
 # Common generator flags are loaded from //hdl/chisel/src/coralnpu:flags.bzl
 
 # Production target for RvvCoreMiniAxi (verification disabled)
+RVV_CORE_MINI_AXI_PROD_GEN_FLAGS = [
+    "--moduleName=RvvCoreMini",  # Generates RvvCoreMiniAxi module
+    "--enableAxiInstructionFetch=False",
+] + RVV_CORE_MINI_AXI_COMMON_GEN_FLAGS
+
 chisel_cc_library(
     name = "rvv_core_mini_axi_prod_cc_library",
     chisel_lib = "//hdl/chisel/src/coralnpu:coralnpu",
@@ -69,16 +97,30 @@ chisel_cc_library(
         "VRvvCoreMiniAxi_parameters.h",
         "RvvCoreMiniAxi.zip",
     ],
-    gen_flags = [
-        "--moduleName=RvvCoreMini",  # Generates RvvCoreMiniAxi module
-        "--enableAxiInstructionFetch=False",
-    ] + RVV_CORE_MINI_AXI_COMMON_GEN_FLAGS,
+    gen_flags = RVV_CORE_MINI_AXI_PROD_GEN_FLAGS,
     module_name = "RvvCoreMiniAxi",
     verilog_file_path = "RvvCoreMiniAxi.sv",
     vopts = RVV_CORE_MINI_AXI_VOPTS,
 )
 
+chisel_determinism_test(
+    name = "rvv_core_mini_axi_prod_determinism_test",
+    size = "medium",
+    outs = [
+        "RvvCoreMiniAxi.sv",
+        "RvvCoreMiniAxi.zip",
+        "VRvvCoreMiniAxi_parameters.h",
+    ],
+    gen_binary = ":emit_core",
+    gen_flags = RVV_CORE_MINI_AXI_PROD_GEN_FLAGS,
+)
+
 # Production target for VmeCoreMiniAxi (verification disabled)
+VME_CORE_MINI_AXI_PROD_GEN_FLAGS = [
+    "--moduleName=VmeCoreMini",  # Generates VmeCoreMiniAxi module
+    "--enableAxiInstructionFetch=False",
+] + VME_CORE_MINI_AXI_COMMON_GEN_FLAGS
+
 chisel_cc_library(
     name = "vme_core_mini_axi_prod_cc_library",
     chisel_lib = "//hdl/chisel/src/coralnpu:coralnpu",
@@ -87,16 +129,31 @@ chisel_cc_library(
         "VVmeCoreMiniAxi_parameters.h",
         "VmeCoreMiniAxi.zip",
     ],
-    gen_flags = [
-        "--moduleName=VmeCoreMini",  # Generates VmeCoreMiniAxi module
-        "--enableAxiInstructionFetch=False",
-    ] + VME_CORE_MINI_AXI_COMMON_GEN_FLAGS,
+    gen_flags = VME_CORE_MINI_AXI_PROD_GEN_FLAGS,
     module_name = "VmeCoreMiniAxi",
     verilog_file_path = "VmeCoreMiniAxi.sv",
     vopts = VME_CORE_MINI_AXI_VOPTS,
 )
 
+chisel_determinism_test(
+    name = "vme_core_mini_axi_prod_determinism_test",
+    size = "medium",
+    outs = [
+        "VVmeCoreMiniAxi_parameters.h",
+        "VmeCoreMiniAxi.sv",
+        "VmeCoreMiniAxi.zip",
+    ],
+    gen_binary = ":emit_core",
+    gen_flags = VME_CORE_MINI_AXI_PROD_GEN_FLAGS,
+)
+
 # Production target for VmeCoreMiniAxi with 8kB ITCM and 128kB DTCM (verification disabled)
+VME_CORE_MINI_ITCM8KB_DTCM128KB_AXI_PROD_GEN_FLAGS = [
+    "--moduleName=VmeCoreMini",  # Generates VmeCoreMini_ITCM8KB_DTCM128KBAxi module
+    "--itcmSizeKBytes=8",
+    "--dtcmSizeKBytes=128",
+] + VME_CORE_MINI_AXI_COMMON_GEN_FLAGS
+
 chisel_cc_library(
     name = "vme_core_mini_itcm8kb_dtcm128kb_axi_prod_cc_library",
     chisel_lib = "//hdl/chisel/src/coralnpu:coralnpu",
@@ -105,12 +162,20 @@ chisel_cc_library(
         "VVmeCoreMini_ITCM8KB_DTCM128KBAxi_parameters.h",
         "VmeCoreMini_ITCM8KB_DTCM128KBAxi.zip",
     ],
-    gen_flags = [
-        "--moduleName=VmeCoreMini",  # Generates VmeCoreMini_ITCM8KB_DTCM128KBAxi module
-        "--itcmSizeKBytes=8",
-        "--dtcmSizeKBytes=128",
-    ] + VME_CORE_MINI_AXI_COMMON_GEN_FLAGS,
+    gen_flags = VME_CORE_MINI_ITCM8KB_DTCM128KB_AXI_PROD_GEN_FLAGS,
     module_name = "VmeCoreMini_ITCM8KB_DTCM128KBAxi",
     verilog_file_path = "VmeCoreMini_ITCM8KB_DTCM128KBAxi.sv",
     vopts = VME_CORE_MINI_AXI_VOPTS,
+)
+
+chisel_determinism_test(
+    name = "vme_core_mini_itcm8kb_dtcm128kb_axi_prod_determinism_test",
+    size = "medium",
+    outs = [
+        "VVmeCoreMini_ITCM8KB_DTCM128KBAxi_parameters.h",
+        "VmeCoreMini_ITCM8KB_DTCM128KBAxi.sv",
+        "VmeCoreMini_ITCM8KB_DTCM128KBAxi.zip",
+    ],
+    gen_binary = ":emit_core",
+    gen_flags = VME_CORE_MINI_ITCM8KB_DTCM128KB_AXI_PROD_GEN_FLAGS,
 )

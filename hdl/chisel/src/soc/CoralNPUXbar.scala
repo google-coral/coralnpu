@@ -263,19 +263,27 @@ class CoralNPUXbar(
         device.name -> standardizedIface
       }.toMap
 
-      // C. Instantiate Sockets
+      // C. Instantiate Sockets in canonical configuration order.
       // All sockets are now instantiated with the common parameters.
-      val hostSockets = hostConnections.map { case (name, devices) =>
-        val socket = Module(new TlulSocket1N(commonParams, N = devices.length))
-        socket.suggestName(s"${name}_socket")
-        name -> socket
-      }.toMap
+      val hostSockets = cfg
+        .hosts(enableTestHarness)
+        .map { host =>
+          val devices = hostConnections(host.name)
+          val socket  = Module(new TlulSocket1N(commonParams, N = devices.length))
+          socket.suggestName(s"${host.name}_socket")
+          host.name -> socket
+        }
+        .toMap
 
-      val deviceSockets = deviceFanIn.collect {
-        case (name, hosts) if hosts.length > 1 =>
+      val deviceSockets = cfg.devices.flatMap { device =>
+        val hosts = deviceFanIn(device.name)
+        if (hosts.length > 1) {
           val socket = Module(new TlulSocketM1(commonParams, M = hosts.length))
-          socket.suggestName(s"${name}_socket")
-          name -> socket
+          socket.suggestName(s"${device.name}_socket")
+          Some(device.name -> socket)
+        } else {
+          None
+        }
       }.toMap
 
       (hostInterfaces, deviceInterfaces, hostSockets, deviceSockets)
@@ -283,7 +291,9 @@ class CoralNPUXbar(
 
   // --- 3. Programmatic Address Decoding ---
   // Generate the dev_select logic for each host socket from the address map.
-  hostSockets.foreach { case (hostName, socket) =>
+  cfg.hosts(enableTestHarness).foreach { host =>
+    val hostName = host.name
+    val socket   = hostSockets(hostName)
     // Get the address from the host socket's input channel.
     val address = socket.io.tl_h.a.bits.address
     // Find the list of devices this host is allowed to connect to.
@@ -309,12 +319,16 @@ class CoralNPUXbar(
   // With standardized interfaces, wiring is now straightforward.
 
   // A. Connect Hosts -> Host Sockets
-  for ((hostName, hostSocket) <- hostSockets) {
+  for (host <- cfg.hosts(enableTestHarness)) {
+    val hostName   = host.name
+    val hostSocket = hostSockets(hostName)
     hostSocket.io.tl_h <> hostInterfaces(hostName)
   }
 
   // B. Connect Host Sockets -> Device Sockets (or Devices)
-  for ((hostName, hostSocket) <- hostSockets) {
+  for (host <- cfg.hosts(enableTestHarness)) {
+    val hostName    = host.name
+    val hostSocket  = hostSockets(hostName)
     val connections = hostConnections(hostName)
     for ((deviceName, portIndex) <- connections.zipWithIndex) {
       val fanIn     = deviceFanIn(deviceName).length
@@ -331,8 +345,11 @@ class CoralNPUXbar(
   }
 
   // C. Connect Device Sockets -> Devices
-  for ((deviceName, deviceSocket) <- deviceSockets) {
-    deviceInterfaces(deviceName) <> deviceSocket.io.tl_d
+  for {
+    device       <- cfg.devices
+    deviceSocket <- deviceSockets.get(device.name)
+  } {
+    deviceInterfaces(device.name) <> deviceSocket.io.tl_d
   }
 }
 

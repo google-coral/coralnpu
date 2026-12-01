@@ -273,8 +273,11 @@ object CrossbarConfigValidator extends App {
     }
 
     println("\nConnections:")
-    CrossbarConfig().connections(enableTestHarness).foreach { case (host, devices) =>
-      println(s"  - ${host} -> [${devices.mkString(", ")}]")
+    val conns = CrossbarConfig().connections(enableTestHarness)
+    CrossbarConfig().hosts(enableTestHarness).foreach { h =>
+      conns.get(h.name).foreach { devices =>
+        println(s"  - ${h.name} -> [${devices.mkString(", ")}]")
+      }
     }
     println("\n--------------------------")
   }

@@ -16,6 +16,7 @@ package coralnpu
 
 import coralnpu.float.FloatInstruction
 import java.io.PrintWriter
+import java.nio.charset.StandardCharsets
 
 object DecodeTableDump {
   def main(args: Array[String]): Unit = {
@@ -95,7 +96,7 @@ object DecodeTableDump {
 
     val csrs = machineCsrs ++ floatCsrs ++ rvvCsrs
 
-    val out = new PrintWriter(outputPath)
+    val out = new PrintWriter(outputPath, StandardCharsets.UTF_8.name())
     try {
       out.println("{")
       out.println(s"""  "config": "$configName",""")

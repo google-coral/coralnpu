@@ -42,8 +42,11 @@ test --workspace_status_command=
 
 build --experimental_cc_shared_library
 build --java_runtime_version=remotejdk_11
+build --tool_java_runtime_version=remotejdk_11
 run --java_runtime_version=remotejdk_11
+run --tool_java_runtime_version=remotejdk_11
 test --java_runtime_version=remotejdk_11
+test --tool_java_runtime_version=remotejdk_11
 
 common --repo_env BAZEL_JVM_FETCH_SOURCES=false
 
