@@ -1,6 +1,7 @@
-diff -uNr a/sim/coralnpu_simulator.cc b/sim/coralnpu_simulator.cc
---- a/sim/coralnpu_simulator.cc	2026-09-28 22:55:05.388233411 +0000
-+++ b/sim/coralnpu_simulator.cc	2026-09-28 22:55:33.605407882 +0000
+diff --git a/sim/coralnpu_simulator.cc b/sim/coralnpu_simulator.cc
+index 86bd41f..70245d7 100644
+--- a/sim/coralnpu_simulator.cc
++++ b/sim/coralnpu_simulator.cc
 @@ -16,6 +16,7 @@
  
  #include <cstddef>
@@ -9,7 +10,7 @@ diff -uNr a/sim/coralnpu_simulator.cc b/sim/coralnpu_simulator.cc
  #include <iostream>
  #include <memory>
  #include <optional>
-@@ -289,6 +290,80 @@
+@@ -289,6 +290,80 @@ CoralNPUSimulator::GetRegisterDataBuffer(const std::string& name) {
    return top_->GetRegisterDataBuffer(name);
  }
  
@@ -59,25 +60,25 @@ diff -uNr a/sim/coralnpu_simulator.cc b/sim/coralnpu_simulator.cc
 +      switch (tew) {
 +        case 8: {
 +          const uint8_t value = matrix_state_->GetElem<uint8_t>(
-+              canonical_tile, row, col, tew);
++              canonical_tile, row, col, tew).value_or(0);
 +          std::memcpy(&result[offset], &value, sizeof(value));
 +          break;
 +        }
 +        case 16: {
 +          const uint16_t value = matrix_state_->GetElem<uint16_t>(
-+              canonical_tile, row, col, tew);
++              canonical_tile, row, col, tew).value_or(0);
 +          std::memcpy(&result[offset], &value, sizeof(value));
 +          break;
 +        }
 +        case 32: {
 +          const uint32_t value = matrix_state_->GetElem<uint32_t>(
-+              canonical_tile, row, col, tew);
++              canonical_tile, row, col, tew).value_or(0);
 +          std::memcpy(&result[offset], &value, sizeof(value));
 +          break;
 +        }
 +        case 64: {
 +          const uint64_t value = matrix_state_->GetElem<uint64_t>(
-+              canonical_tile, row, col, tew);
++              canonical_tile, row, col, tew).value_or(0);
 +          std::memcpy(&result[offset], &value, sizeof(value));
 +          break;
 +        }
@@ -90,10 +91,11 @@ diff -uNr a/sim/coralnpu_simulator.cc b/sim/coralnpu_simulator.cc
  absl::StatusOr<size_t> CoralNPUSimulator::ReadMemory(uint64_t address,
                                                       void* buf, size_t length) {
    return top_->ReadMemory(address, buf, length);
-diff -uNr a/sim/coralnpu_simulator.h b/sim/coralnpu_simulator.h
---- a/sim/coralnpu_simulator.h	2026-09-28 22:55:05.388405040 +0000
-+++ b/sim/coralnpu_simulator.h	2026-09-28 22:54:50.325364042 +0000
-@@ -102,6 +102,12 @@
+diff --git a/sim/coralnpu_simulator.h b/sim/coralnpu_simulator.h
+index 8a3d908..1522f68 100644
+--- a/sim/coralnpu_simulator.h
++++ b/sim/coralnpu_simulator.h
+@@ -102,6 +102,12 @@ class CoralNPUSimulator {
    absl::StatusOr<mpact::sim::generic::DataBuffer*> GetRegisterDataBuffer(
        const std::string& name);
  
@@ -106,7 +108,7 @@ diff -uNr a/sim/coralnpu_simulator.h b/sim/coralnpu_simulator.h
    // Read and Write memory methods.
    absl::StatusOr<size_t> ReadMemory(uint64_t address, void* buf, size_t length);
    absl::StatusOr<size_t> WriteMemory(uint64_t address, const void* buf,
-@@ -132,6 +138,9 @@
+@@ -132,6 +138,9 @@ class CoralNPUSimulator {
    [[nodiscard]] mpact::sim::generic::DecoderInterface* decoder() {
      return decoder_.get();
    }
@@ -116,10 +118,11 @@ diff -uNr a/sim/coralnpu_simulator.h b/sim/coralnpu_simulator.h
  
   private:
    std::unique_ptr<mpact::sim::util::MemoryInterface> memory_;
-diff -uNr a/sim/cosim/coralnpu_cosim_dpi.h b/sim/cosim/coralnpu_cosim_dpi.h
---- a/sim/cosim/coralnpu_cosim_dpi.h	2026-09-28 22:55:05.419845525 +0000
-+++ b/sim/cosim/coralnpu_cosim_dpi.h	2026-09-28 22:54:50.325829182 +0000
-@@ -89,6 +89,29 @@
+diff --git a/sim/cosim/coralnpu_cosim_dpi.h b/sim/cosim/coralnpu_cosim_dpi.h
+index c07bd79..8415e97 100644
+--- a/sim/cosim/coralnpu_cosim_dpi.h
++++ b/sim/cosim/coralnpu_cosim_dpi.h
+@@ -89,6 +89,29 @@ int mpact_set_register(const char* name, uint32_t value);
  // The register value is returned in the svLogicVecVal argument.
  int mpact_get_vector_register(const char* name, svLogicVecVal* value);
  
@@ -149,10 +152,11 @@ diff -uNr a/sim/cosim/coralnpu_cosim_dpi.h b/sim/cosim/coralnpu_cosim_dpi.h
  // Return the configured architecture of the simulator.
  // Returns 0 on success, non-zero on failure.
  int mpact_get_architecture(coralnpu_architecture_t* architecture);
-diff -uNr a/sim/cosim/coralnpu_cosim_dpi_wrapper.cc b/sim/cosim/coralnpu_cosim_dpi_wrapper.cc
---- a/sim/cosim/coralnpu_cosim_dpi_wrapper.cc	2026-09-28 22:55:05.420004885 +0000
-+++ b/sim/cosim/coralnpu_cosim_dpi_wrapper.cc	2026-09-28 22:55:33.605658413 +0000
-@@ -13,14 +13,16 @@
+diff --git a/sim/cosim/coralnpu_cosim_dpi_wrapper.cc b/sim/cosim/coralnpu_cosim_dpi_wrapper.cc
+index 58d4250..3f81685 100644
+--- a/sim/cosim/coralnpu_cosim_dpi_wrapper.cc
++++ b/sim/cosim/coralnpu_cosim_dpi_wrapper.cc
+@@ -13,6 +13,7 @@
  // limitations under the License.
  
  #include <cstdint>
@@ -160,8 +164,7 @@ diff -uNr a/sim/cosim/coralnpu_cosim_dpi_wrapper.cc b/sim/cosim/coralnpu_cosim_d
  #include <memory>
  #include <string>
  #include <vector>
- 
- #include "sim/coralnpu_architecture.h"
+@@ -21,6 +22,7 @@
  #include "sim/coralnpu_simulator.h"
  #include "sim/coralnpu_v2_state.h"
  #include "sim/cosim/coralnpu_cosim_dpi.h"
@@ -169,7 +172,7 @@ diff -uNr a/sim/cosim/coralnpu_cosim_dpi_wrapper.cc b/sim/cosim/coralnpu_cosim_d
  #include "absl/log/check.h"
  #include "absl/log/log.h"
  #include "absl/status/status.h"
-@@ -32,6 +34,7 @@
+@@ -32,6 +34,7 @@ using ::coralnpu::sim::Architecture;
  using ::coralnpu::sim::CoralNPUSimulator;
  using ::coralnpu::sim::CoralNPUSimulatorOptions;
  using ::coralnpu::sim::CoralNPUV2State;
@@ -177,7 +180,7 @@ diff -uNr a/sim/cosim/coralnpu_cosim_dpi_wrapper.cc b/sim/cosim/coralnpu_cosim_d
  
  namespace {
  
-@@ -54,6 +57,13 @@
+@@ -53,6 +56,13 @@ class MpactHandle {
             .length = cosim_config->itcm_length,
             .permissions =
                 ::coralnpu::sim::MemoryPermission::kReadWriteExecute});
@@ -191,7 +194,7 @@ diff -uNr a/sim/cosim/coralnpu_cosim_dpi_wrapper.cc b/sim/cosim/coralnpu_cosim_d
        options_.initial_misa_value = cosim_config->initial_misa_value;
      }
      simulator_ = std::make_unique<CoralNPUSimulator>(options_);
-@@ -81,6 +91,8 @@
+@@ -83,6 +93,8 @@ class MpactHandle {
  
    coralnpu_architecture_t architecture() const {
      switch (options_.architecture) {
@@ -200,7 +203,7 @@ diff -uNr a/sim/cosim/coralnpu_cosim_dpi_wrapper.cc b/sim/cosim/coralnpu_cosim_d
        case Architecture::kM3:
          return kCoralNPUM3;
        case Architecture::kV2:
-@@ -344,6 +356,186 @@
+@@ -346,6 +358,186 @@ int mpact_get_architecture(coralnpu_architecture_t* architecture) {
    return 0;
  }
  

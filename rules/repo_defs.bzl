@@ -88,9 +88,9 @@ def define_mpact_repos():
     maybe(
         http_archive,
         name = "com_google_mpact-riscv",
-        sha256 = "06d89e9604ea7cc743e0c32d5ab3cf798e22905da19ebb819143b3b4d0df676a",
-        strip_prefix = "mpact-riscv-e4f1e9c1b243954ff8388fd39019248b2ae7341a",
-        url = "https://github.com/google/mpact-riscv/archive/e4f1e9c1b243954ff8388fd39019248b2ae7341a.tar.gz",
+        sha256 = "52e3850c52439f8aa314265878ab12372416189bb2ce594d4259123efe087f80",
+        strip_prefix = "mpact-riscv-3351913edacf2d1d0255190b00b9902a9552debe",
+        url = "https://github.com/google/mpact-riscv/archive/3351913edacf2d1d0255190b00b9902a9552debe.tar.gz",
         patches = MPACT_RISCV_PATCHES,
         patch_args = ["-p1"],
     )
@@ -98,9 +98,9 @@ def define_mpact_repos():
     maybe(
         http_archive,
         name = "coralnpu_mpact",
-        urls = ["https://github.com/google-coral/coralnpu-mpact/archive/7670ee4c3df4cbc0ea06220c39a19b5d14338ed6.zip"],
-        sha256 = "28fcc03c6b9e63617541b92856d2d5d70e3dc5691d00dc0fa855031d0f23bcd7",
-        strip_prefix = "coralnpu-mpact-7670ee4c3df4cbc0ea06220c39a19b5d14338ed6",
+        urls = ["https://github.com/google-coral/coralnpu-mpact/archive/c78da7a8511dd2e1578673a548fbe6ab40558e4a.zip"],
+        sha256 = "8f3ab67d3843e08c7efc738ad7771c1d9df0270ef308e7390c807145fce87636",
+        strip_prefix = "coralnpu-mpact-c78da7a8511dd2e1578673a548fbe6ab40558e4a",
         workspace_file = "@coralnpu_hw//third_party/coralnpu_mpact:WORKSPACE",
         patches = [
             "@coralnpu_hw//third_party/coralnpu_mpact:0001-configure-mie-mask.patch",
@@ -118,9 +118,9 @@ def define_mpact_repos():
     maybe(
         http_archive,
         name = "mpact-sim",
-        sha256 = "2dc7e2463556f2e29bb6c2429833d9f672774dde79d4ced7f553703018c9e91c",
-        strip_prefix = "mpact-sim-9c43949f80bef9978654473d9703ac29de30bc34",
-        url = "https://github.com/google/mpact-sim/archive/9c43949f80bef9978654473d9703ac29de30bc34.tar.gz",
+        sha256 = "ec4485fecba6960c14419c7d2fe9e7b6bf837da5727f3ba57d6e886854c9beb0",
+        strip_prefix = "mpact-sim-11dfe5a8e841358b41e012bab1fc2fe18a229728",
+        url = "https://github.com/google/mpact-sim/archive/11dfe5a8e841358b41e012bab1fc2fe18a229728.tar.gz",
         patches = ["@coralnpu_hw//third_party/patches:mpact_sim_isa_includes.patch"],
         patch_args = ["-p1"],
     )
@@ -128,9 +128,9 @@ def define_mpact_repos():
     maybe(
         http_archive,
         name = "com_google_mpact-sim",
-        sha256 = "2dc7e2463556f2e29bb6c2429833d9f672774dde79d4ced7f553703018c9e91c",
-        strip_prefix = "mpact-sim-9c43949f80bef9978654473d9703ac29de30bc34",
-        url = "https://github.com/google/mpact-sim/archive/9c43949f80bef9978654473d9703ac29de30bc34.tar.gz",
+        sha256 = "ec4485fecba6960c14419c7d2fe9e7b6bf837da5727f3ba57d6e886854c9beb0",
+        strip_prefix = "mpact-sim-11dfe5a8e841358b41e012bab1fc2fe18a229728",
+        url = "https://github.com/google/mpact-sim/archive/11dfe5a8e841358b41e012bab1fc2fe18a229728.tar.gz",
         patches = ["@coralnpu_hw//third_party/patches:mpact_sim_isa_includes.patch"],
         patch_args = ["-p1"],
     )

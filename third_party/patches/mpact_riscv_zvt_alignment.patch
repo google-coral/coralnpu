@@ -1,18 +1,3 @@
-diff --git a/riscv/riscv_format32.bin_fmt b/riscv/riscv_format32.bin_fmt
-index e3c38bb..635cc7a 100644
---- a/riscv/riscv_format32.bin_fmt
-+++ b/riscv/riscv_format32.bin_fmt
-@@ -240,6 +240,10 @@ format VConfig[32] : Inst32Format {
-     signed zimm10[10] = top12[9..0];
-     unsigned uimm5[5] = rs1;
-     unsigned rs2[5] = top12[4..0];
-+    unsigned mseti_hi[3] = top12[11..9];
-+    unsigned mseti_mid[3] = top12[7..5];
-+    unsigned subfunc[3] = top12[2..0];
-+    unsigned mseti_rs1_hi[3] = rs1[4..2];
- };
- 
- // Matrix-multiply format (OP-VE). Same field layout as VArith but the rd field
 diff --git a/riscv/riscv_misa.cc b/riscv/riscv_misa.cc
 index 6a9da83..342b028 100644
 --- a/riscv/riscv_misa.cc
@@ -28,26 +13,11 @@ index 6a9da83..342b028 100644
  
  RiscVXlen RiscVMIsa::Xlen() {
    switch ((GetUint64() >> 62) & 0xb11) {
-diff --git a/riscv/riscv_state.h b/riscv/riscv_state.h
-index 60dffd2..feb1975 100644
---- a/riscv/riscv_state.h
-+++ b/riscv/riscv_state.h
-@@ -413,6 +413,10 @@ class RiscVState : public ArchState {
-   RiscVCsrInterface* scause() const { return scause_; }
-   RiscVCsrInterface* sideleg() const { return sideleg_; }
- 
-+  virtual void MarkMatrixDirty() {}
-+  virtual void MarkMatrixInitial() {}
-+  virtual bool IsMatrixStatusOff() const { return false; }
-+
-  protected:
-   RiscVMStatus* mstatus_ = nullptr;
- 
 diff --git a/riscv/riscv_vector_fp_instructions.cc b/riscv/riscv_vector_fp_instructions.cc
-index 5fec18f..4adbf36 100644
+index c126288..f7f0bd0 100644
 --- a/riscv/riscv_vector_fp_instructions.cc
 +++ b/riscv/riscv_vector_fp_instructions.cc
-@@ -558,14 +558,27 @@ void Vfnmsac(const Instruction* inst) {
+@@ -663,14 +663,27 @@ void Vfnmsac(const Instruction* inst) {
  
  // Widening floating point multiply and accumulate vd.
  void Vfwmacc(const Instruction* inst) {
@@ -78,21 +48,18 @@ index 5fec18f..4adbf36 100644
    switch (sew) {
      case 4:
 diff --git a/riscv/riscv_vector_memory_instructions.cc b/riscv/riscv_vector_memory_instructions.cc
-index 5366199..ed71e41 100644
+index 906be8a..9b6b562 100644
 --- a/riscv/riscv_vector_memory_instructions.cc
 +++ b/riscv/riscv_vector_memory_instructions.cc
-@@ -160,27 +160,18 @@ absl::Status WriteBackSegmentLoadData(int vector_register_byte_length,
- void Vsetvl(bool rd_zero, bool rs1_zero, const Instruction* inst) {
-   auto* rv_state = static_cast<RiscVState*>(inst->state());
-   auto* rv_vector = rv_state->rv_vector();
+@@ -515,27 +515,15 @@ void Vsetvl(bool rd_zero, bool rs1_zero, const Instruction* inst) {
+   if (m_result.ok()) {
+     (*m_result)->ResetMtype();
+   }
 -  uint32_t vtype = GetInstructionSource<uint32_t>(inst, 1) & 0b1'1'111'111;
 -  // Get previous vtype.
 -  uint32_t prev_vtype = rv_vector->vtype();
 -  // Get previous max length.
 -  int old_max_length = rv_vector->max_vector_length();
-+  if (auto mtype_csr = rv_state->csr_set()->GetCsr(0xC23); mtype_csr.ok()) {
-+    (*mtype_csr)->Set(uint32_t{0});
-+  }
 +  rv_vector->clear_vstart();
 +  uint32_t vtype = GetInstructionSource<uint32_t>(inst, 1);
 +  uint32_t old_vl = rv_vector->vector_length();
@@ -117,10 +84,10 @@ index 5366199..ed71e41 100644
    }
    if (!rs1_zero) {  // There is a requested vector length.
 diff --git a/riscv/riscv_vector_state.cc b/riscv/riscv_vector_state.cc
-index 563370e..6cade7a 100644
+index ecfeea9..9aac96d 100644
 --- a/riscv/riscv_vector_state.cc
 +++ b/riscv/riscv_vector_state.cc
-@@ -189,11 +189,13 @@ void RiscVVectorState::SetVectorType(uint32_t vtype) {
+@@ -191,11 +191,13 @@ void RiscVVectorState::SetVectorType(uint32_t vtype) {
  
    uint32_t vlmul_enc = vtype & 0b111;
    uint32_t vsew_enc = (vtype >> 3) & 0b111;
@@ -128,41 +95,27 @@ index 563370e..6cade7a 100644
    uint32_t sew_bits = kSewValues[vsew_enc];
  
    constexpr uint32_t kReservedMask = 0xFFFFFE00U;
--  bool is_illegal =
--      (vlmul_enc == 4) || (sew_bits == 0) || ((vtype & kReservedMask) != 0);
-+  bool is_illegal = (vlmul_enc == 4) || (sew_bits == 0) ||
-+                    ((vtype & kReservedMask) != 0) ||
+   bool is_illegal = (vtype & kIllegalVectorType) || (vlmul_enc == 4) ||
+-                    (sew_bits == 0) || ((vtype & kReservedMask) != 0);
++                    (sew_bits == 0) || ((vtype & kReservedMask) != 0) ||
 +                    (altfmt != 0 && sew_bits > 16);
  
    if (!is_illegal) {
      if (static_cast<int>(sew_bits) > max_elen_) {
 diff --git a/riscv/riscv_zvt.bin_fmt b/riscv/riscv_zvt.bin_fmt
-index dde5ca3..f52a19d 100644
+index 5837da4..15b7b35 100644
 --- a/riscv/riscv_zvt.bin_fmt
 +++ b/riscv/riscv_zvt.bin_fmt
-@@ -13,38 +13,39 @@
- // limitations under the License.
+@@ -25,33 +25,27 @@ instruction group RiscVZvtInst32[32] : Inst32Format {
+   msettm        : VConfig : func7 == 0b100'0100, rs2 == 0b00001, func3 == 0b111, opcode == 0b101'0111;
+   msettk        : VConfig : func7 == 0b100'0100, rs2 == 0b00010, func3 == 0b111, opcode == 0b101'0111;
  
- // Matrix configuration instructions, encoded in the vector-configuration
--// (OP-V) major opcode like the vset* family (spec 15.1.1.4). They are
-+// (OP-V) major opcode like the vset* family (spec 12.1.1.4). They are
- // distinguished from vsetvl (func7 == 0b100'0000) by func7:
--//   msetmtype       func7 == 0b100'0001
--// msettn/tm/tk    func7 == 0b100'0010, selected by the low rs2 bits.
-+//   msetmtype       func7 == 0b100'0010
-+// msettn/tm/tk    func7 == 0b100'0100, selected by the low rs2 bits.
- 
- instruction group RiscVZvtInst32[32] : Inst32Format {
+-  // Legacy Zvt v0.3 compatibility encodings for unmigrated leaf simulators (coralnpu_m4).
 -  msetmtype     : VConfig : func7 == 0b100'0001,                 func3 == 0b111, opcode == 0b101'0111;
--  msettn        : VConfig : func7 == 0b100'0010, rs2 == 0b00000, func3 == 0b111, opcode == 0b101'0111;
--  msettm        : VConfig : func7 == 0b100'0010, rs2 == 0b00001, func3 == 0b111, opcode == 0b101'0111;
--  msettk        : VConfig : func7 == 0b100'0010, rs2 == 0b00010, func3 == 0b111, opcode == 0b101'0111;
-+  msetmtype     : VConfig : func7 == 0b100'0010,                 func3 == 0b111, rd == 0b00000, opcode == 0b101'0111;
-+  msettn        : VConfig : func7 == 0b100'0100, rs2 == 0b00000, func3 == 0b111, opcode == 0b101'0111;
-+  msettm        : VConfig : func7 == 0b100'0100, rs2 == 0b00001, func3 == 0b111, opcode == 0b101'0111;
-+  msettk        : VConfig : func7 == 0b100'0100, rs2 == 0b00010, func3 == 0b111, opcode == 0b101'0111;
-+  msetmtypei    : VConfig : mseti_hi == 0b100, mseti_mid == 0b100, subfunc == 0b100, mseti_rs1_hi == 0b000, func3 == 0b111, rd == 0b00000, opcode == 0b101'0111;
- 
+-  msettn        : VConfig : func7 == 0b100'0010, rs2 == 0b00000, rd != 0, func3 == 0b111, opcode == 0b101'0111;
+-  msettm        : VConfig : func7 == 0b100'0010, rs2 == 0b00001, rd != 0, func3 == 0b111, opcode == 0b101'0111;
+-  msettk        : VConfig : func7 == 0b100'0010, rs2 == 0b00010, rd != 0, func3 == 0b111, opcode == 0b101'0111;
+-
    // Tile manipulation (OP-V, func3 == 0b110).
 -  vtmv_v_t      : VArith : func6 == 0b010'000, vs2 == 0b11111, func3 == 0b110, opcode == 0b101'0111;
 -  vtmv_t_v      : VArith : func6 == 0b010'111,                 func3 == 0b110, opcode == 0b101'0111;
@@ -203,102 +156,74 @@ index dde5ca3..f52a19d 100644
 +  vtfmm_tvv     : VMatrix : func6 == 0b111'100, vm == 0b1, func3 == 0b001, alt == 0b0, opcode == 0b111'0111;
 +  vtfmm_alt_tvv : VMatrix : func6 == 0b111'100, vm == 0b1, func3 == 0b001, alt == 0b1, opcode == 0b111'0111;
  };
-diff --git a/riscv/riscv_zvt.isa b/riscv/riscv_zvt.isa
-index db77d9e..c4257ee 100644
---- a/riscv/riscv_zvt.isa
-+++ b/riscv/riscv_zvt.isa
-@@ -12,7 +12,7 @@
- // See the License for the specific language governing permissions and
- // limitations under the License.
- 
--// Zvtbase matrix configuration instructions (spec 15.1.1.4).
-+// Zvtbase matrix configuration instructions (spec 12.1.1.4).
- slot riscv_zvt {
-   includes {
-     #include "riscv/riscv_zvt_instructions.h"
-@@ -31,6 +31,9 @@ slot riscv_zvt {
-     msettk{: rs1 : rd},
-       disasm: "msettk", "%rd, %rs1",
-       semfunc: "&::mpact::sim::riscv::RiscVZvtMsetTk";
-+    msetmtypei{: uimm5, zimm10 : },
-+      disasm: "msetmtypei",
-+      semfunc: "&::mpact::sim::riscv::RiscVZvtMsetMtypei";
- 
-     // Tile manipulation.
-     vtzero{: mtd : },
-diff --git a/riscv/riscv_zvt_getters.h b/riscv/riscv_zvt_getters.h
-index a1b2c3d..e4f5a6b 100644
---- a/riscv/riscv_zvt_getters.h
-+++ b/riscv/riscv_zvt_getters.h
-@@ -75,7 +75,7 @@ inline ::mpact::sim::generic::DestinationOperandInterface*
- }
- 
- // The maximum vector-register window a matrix operand row group can span (one
--// eight-register group, per spec 15.1.1.3).
-+// eight-register group, per spec 12.1.1.3).
- inline constexpr int kRiscVZvtMatrixGroupRegs = 8;
- 
- template <typename SourceOpEnum, typename Extractors>
 diff --git a/riscv/riscv_zvt_instructions.cc b/riscv/riscv_zvt_instructions.cc
-index 9a7965b..1c70e2e 100644
+index 473a32e..d7fe38f 100644
 --- a/riscv/riscv_zvt_instructions.cc
 +++ b/riscv/riscv_zvt_instructions.cc
-@@ -20,9 +20,11 @@
+@@ -18,18 +18,22 @@
+ #include <cstdint>
+ #include <cstring>
+ #include <optional>
++#include <string>
  
- #include "absl/base/casts.h"
- #include "absl/log/check.h"
+ #include "absl/log/log.h"
 +#include "absl/strings/string_view.h"
  #include "absl/types/span.h"
  #include "mpact/sim/generic/data_buffer.h"
  #include "mpact/sim/generic/instruction.h"
+ #include "mpact/sim/generic/type_helpers.h"
 +#include "riscv/riscv_csr.h"
+ #include "riscv/riscv_fp_host.h"
+ #include "riscv/riscv_fp_state.h"
+ #include "riscv/riscv_instruction_helpers.h"
  #include "riscv/riscv_register.h"
  #include "riscv/riscv_state.h"
  #include "riscv/riscv_vector_state.h"
-@@ -39,40 +41,516 @@ using ::mpact::sim::riscv::RV32VectorSourceOperand;
++#include "riscv/riscv_xstatus.h"
+ #include "riscv/riscv_zvt_state.h"
  
- namespace {
+ namespace mpact::sim::riscv {
+@@ -99,112 +103,542 @@ inline int CalculateTew(int sew_bits, int twiden) {
+   }
+ }
  
--// ELEN for the Zve32{x,f} kBase.
+-// ELEN for the Zve32{x,f} base.
 -constexpr int kElen = 32;
-+int TileAlign(int eew_bits) { return eew_bits <= 32 ? (eew_bits / 8) : 2; }
- 
--// Decoded kTile subset specifier (TSS). Spec 15.1.1.5.
-+int EffectiveTileEdge(RiscVZvtMatrixState* matrix_state, int eew_bits) {
-+  return eew_bits < 64 ? matrix_state->tile_elements()
-+                       : matrix_state->tile_elements() / 2;
-+}
-+
-+// Decoded tile subset specifier (TSS). Spec §12.1.1.5.
+-
+-// Represents a decoded Tile Subset Specifier (TSS, per spec 15.1.1.5).
++// Represents a decoded Tile Subset Specifier (TSS, per spec 12.1.1.5).
  struct Tss {
--  int kTile;       // bits[30:27]
+   int tile;        // bits[30:27]
 -  int pattern;     // bits[26:24]: 0 = row, 1 = col.
 -  uint32_t index;  // bits[23:0].
-+  int kTile;       // bits[30:27], aligned to 16 / NTiles
-+  int pattern;     // bit[24]: 0 = row, 1 = col (pattern mod 2)
-+  uint32_t index;  // bits[23:0] mod ETE
++  int pattern;     // bit[24]: 0 = row, 1 = col (pattern mod 2).
++  uint32_t index;  // bits[23:0] mod ETE.
  };
  
--Tss DecodeTss(uint32_t tss) {
-+Tss DecodeTss(uint32_t tss, int eew_bits, RiscVZvtMatrixState* matrix_state) {
-+  const int kAlign = TileAlign(eew_bits);
-+  const int kEte = EffectiveTileEdge(matrix_state, eew_bits);
+-// TSS bitfield shifts and masks per Zvt spec 15.1.1.5.
+-constexpr uint32_t kTssIndexMask = 0xFFFFFF;
++// TSS bitfield shifts and masks per Zvt spec 12.1.1.5.
+ constexpr uint32_t kTssPatternShift = 24;
+-constexpr uint32_t kTssPatternMask = 0x7;
+ constexpr uint32_t kTssTileShift = 27;
+ constexpr uint32_t kTssTileMask = 0xF;
+ constexpr int kTssPatternCol = 1;
+ 
+ // Decodes a 32-bit Tile Subset Specifier ('tss') for element width 'tew'.
++// CoralNPU RTL masks pattern (mod 2) and index (mod ETE) rather than trapping.
+ Tss DecodeTss(const RiscVZvtMatrixState* matrix_state, uint32_t tss, int tew) {
++  const uint32_t ete =
++      static_cast<uint32_t>(matrix_state->effective_tile_edge(tew));
    return Tss{
--      .kTile = static_cast<int>((tss >> 27) & 0xF),
--      .pattern = static_cast<int>((tss >> 24) & 0x7),
--      .index = tss & 0xFFFFFF,
-+      .kTile = static_cast<int>(((tss >> 27) & 0xF) & ~(kAlign - 1)),
-+      .pattern = static_cast<int>((tss >> 24) & 0x1),
-+      .index = tss & static_cast<uint32_t>(kEte - 1),
+       .tile = matrix_state->MaskTssTile(
+           static_cast<int>((tss >> kTssTileShift) & kTssTileMask), tew),
+-      .pattern = static_cast<int>((tss >> kTssPatternShift) & kTssPatternMask),
+-      .index = tss & kTssIndexMask,
++      .pattern = static_cast<int>((tss >> kTssPatternShift) & 0x1),
++      .index = tss & (ete - 1),
    };
  }
  
- constexpr int kTssPatternCol = 1;  // pattern 0 = row (the default branch).
- 
--// Reinterprets the low 16 bits of a bf16 value as the high half of an fp32.
--float Bf16ToF32(uint16_t bits) {
--  uint32_t u = static_cast<uint32_t>(bits) << 16;
--  return absl::bit_cast<float>(u);
 +int GetVectorRegIndex(absl::string_view reg_name) {
 +  if (!reg_name.empty() && reg_name[0] == 'v') {
 +    reg_name.remove_prefix(1);
@@ -310,35 +235,6 @@ index 9a7965b..1c70e2e 100644
 +    reg_index = reg_index * 10 + (c - '0');
 +  }
 +  return reg_index;
- }
- 
--// Reads kTile element (row,col) of `kTile` at width `tile_element_width` as a
-+int DeriveMatrixVlmulEncoding(RiscVZvtMatrixState* matrix_state,
-+                              RiscVVectorState* vector_state,
-+                              uint32_t vsew_enc) {
-+  if (vsew_enc > 3) return 4;  // Reserved
-+  const int kReqSewBits = 8 << vsew_enc;
-+  const int kTwiden = matrix_state->twiden();
-+  if (kTwiden <= 0) return 4;
-+  const int kReqTewBits = kReqSewBits * kTwiden;
-+  const int kReqKmax = RiscVZvtKmax(kReqSewBits);
-+  const int kReqEte = EffectiveTileEdge(matrix_state, kReqTewBits);
-+  const int kReqEve = std::max(
-+      1, (vector_state->vector_register_byte_length() * 8) / kReqSewBits);
-+  const int kCeilEteEve = std::max(1, (kReqEte + kReqEve - 1) / kReqEve);
-+  const int kLmul = std::min({8 / kReqKmax, 8 / kTwiden, kCeilEteEve});
-+  switch (kLmul) {
-+    case 1:
-+      return 0;
-+    case 2:
-+      return 1;
-+    case 4:
-+      return 2;
-+    case 8:
-+      return 3;
-+    default:
-+      return 4;
-+  }
 +}
 +
 +// ----------------------------------------------------------------------------
@@ -777,28 +673,140 @@ index 9a7965b..1c70e2e 100644
 +         (static_cast<uint32_t>(sign) << (kF32ExpBits + kF32MantBits));
 +}
 +
-+// Reads tile element (row,col) of `kTile` at width `tile_element_width` as a
- // generic 64-bit container, and the inverse. Used by the move/load/store paths
- // which carry the element width dynamically.
- uint64_t LoadTileBits(RiscVZvtMatrixState* matrix_state, int kTile, int row,
-                       int col, int tile_element_width) {
--  const int kEffectiveTileEdge = tile_element_width < 64
--                                     ? matrix_state->tile_elements()
--                                     : matrix_state->tile_elements() / 2;
-+  const int kEffectiveTileEdge =
-+      EffectiveTileEdge(matrix_state, tile_element_width);
-   CHECK(row >= 0 && row < kEffectiveTileEdge) << "row out of bounds";
-   CHECK(col >= 0 && col < kEffectiveTileEdge) << "col out of bounds";
-   switch (tile_element_width) {
-@@ -89,11 +567,29 @@ uint64_t LoadTileBits(RiscVZvtMatrixState* matrix_state, int kTile, int row,
++
++
+ // Updates vector and matrix geometry (vtype, vl, mtype) based on the
+-// current configuration.
++// requested vtype bits and configured mtype.
+ void UpdateVectorMatrixGeometry(RiscVVectorState* vector_state,
+-                                RiscVZvtMatrixState* matrix_state) {
+-  const int sew_bits = GetSewBits(vector_state);
+-  if (GetVtypeVill(vector_state) || sew_bits == 0) {
+-    matrix_state->set_mtype(0);
+-    return;
+-  }
++                                RiscVZvtMatrixState* matrix_state,
++                                uint32_t base_vtype) {
++  const uint32_t vsew_enc = (base_vtype >> 3) & 0x7;
+   const int twiden = matrix_state->twiden();
+-  const int tew = CalculateTew(sew_bits, twiden);
+-  const int effective_tile_elements = matrix_state->effective_tile_edge(tew);
+-  const int max_k = RiscVZvtKmax(sew_bits);
+-
+-  int max_k_lmul_num = 8;
+-  int max_k_lmul_den = max_k;
+-  int ete_eve_lmul_num = effective_tile_elements;
+-  int ete_eve_lmul_den = vector_state->vector_register_byte_length() /
+-                         vector_state->selected_element_width();
+-  int ceil_ete_eve =
+-      (ete_eve_lmul_num + ete_eve_lmul_den - 1) / ete_eve_lmul_den;
+-
+-  int vlmul_max_k = (8 * max_k_lmul_num) / max_k_lmul_den;
+-  int vlmul_ete_eve = 8 * ceil_ete_eve;
+-
+-  // Per Zvt v0.4 spec 15.1.1.4: target LMUL is min(LMUL_max_k, LMUL_twiden,
+-  // LMUL_ete_eve). With kElen = 32, LMUL_twiden (64 / twiden) is mathematically
+-  // >= LMUL_max_k (64 / max_k = 2 * SEW) for all non-vill configurations
+-  // where SEW * twiden <= 32, making it strictly dominated by LMUL_max_k.
+-  int target_vlmul_scaled = std::min(vlmul_max_k, vlmul_ete_eve);
+-  if (target_vlmul_scaled < 1) target_vlmul_scaled = 1;
+-  if (target_vlmul_scaled > 64) target_vlmul_scaled = 64;
+-
+-  uint32_t vlmul_enc = 0;
+-  switch (target_vlmul_scaled) {
+-    case 1:
+-      vlmul_enc = 5;
+-      break;
+-    case 2:
+-      vlmul_enc = 6;
+-      break;
+-    case 4:
+-      vlmul_enc = 7;
+-      break;
+-    case 8:
+-      vlmul_enc = 0;
+-      break;
+-    case 16:
+-      vlmul_enc = 1;
+-      break;
+-    case 32:
+-      vlmul_enc = 2;
+-      break;
+-    case 64:
+-      vlmul_enc = 3;
+-      break;
+-    default:
+-      vlmul_enc = 0;
+-      break;
++  int vlmul_enc = 4;  // Reserved -> vill.
++  if (vsew_enc <= 3 && twiden > 0) {
++    const int req_sew_bits = 8 << vsew_enc;
++    const int req_tew_bits = req_sew_bits * twiden;
++    const int req_kmax = RiscVZvtKmax(req_sew_bits);
++    const int req_ete = matrix_state->effective_tile_edge(req_tew_bits);
++    const int req_eve = std::max(
++        1, (vector_state->vector_register_byte_length() * 8) / req_sew_bits);
++    const int ceil_ete_eve = std::max(1, (req_ete + req_eve - 1) / req_eve);
++    const int lmul = std::min({8 / req_kmax, 8 / twiden, ceil_ete_eve});
++    switch (lmul) {
++      case 1:
++        vlmul_enc = 0;
++        break;
++      case 2:
++        vlmul_enc = 1;
++        break;
++      case 4:
++        vlmul_enc = 2;
++        break;
++      case 8:
++        vlmul_enc = 3;
++        break;
++      default:
++        vlmul_enc = 4;
++        break;
++    }
    }
+ 
+-  uint32_t new_vtype =
+-      (vector_state->vtype() & ~0x7u) | vlmul_enc | (1u << 6) | (1u << 7);
++  const uint32_t new_vtype = (base_vtype & ~0b1100'0111u) | (1u << 7) |
++                             (1u << 6) | static_cast<uint32_t>(vlmul_enc);
+   vector_state->SetVectorType(new_vtype);
+-  const int lmul_elements = vector_state->max_vector_length();
+-
+-  const bool vill = tew > kElen;
+-  if (vill) {
+-    vector_state->set_vector_exception();
+-    vector_state->SetVectorType(kVillBitMask);
++  if (vector_state->is_vill()) {
+     matrix_state->set_mtype(0);
+     return;
+   }
+ 
++  const int sew_bits = GetSewBits(vector_state);
++  const int tew = CalculateTew(sew_bits, twiden);
++  if (tew > vector_state->max_elen()) {
++    vector_state->SetVectorType(RiscVVectorState::kIllegalVectorType);
++    matrix_state->set_mtype(0);
++    return;
++  }
++
++  const int max_k = RiscVZvtKmax(sew_bits);
++  const int effective_tile_elements = matrix_state->effective_tile_edge(tew);
++  const int lmul_elements = vector_state->max_vector_length();
+   matrix_state->set_tile_k(std::min(matrix_state->tile_k(), max_k));
+   matrix_state->set_tile_m(
+-      std::min(static_cast<int>(matrix_state->tile_m()),
+-               std::min(lmul_elements, effective_tile_elements)));
++      std::min({matrix_state->tile_m(), lmul_elements,
++                effective_tile_elements}));
  }
  
-+bool IsVectorStatusOff(RiscVState* state) {
-+  return state != nullptr && state->mstatus() != nullptr &&
-+         state->mstatus()->vs() == RiscVMStatus::kStatusOff;
-+}
-+
+ // Reads 'tew'-bit element bits from tile 'tile' at index [row, col].
+@@ -271,15 +705,33 @@ void WriteScalar(const Instruction* inst, int dest_index, uint32_t value) {
+   db->Submit();
+ }
+ 
 +void TrapIllegalInstruction(RiscVState* state, const Instruction* inst) {
 +  uint64_t address = inst->address();
 +  auto* db = state->db_factory()->Allocate<uint32_t>(1);
@@ -807,856 +815,1136 @@ index 9a7965b..1c70e2e 100644
 +  db->DecRef();
 +  if ((inst_word & 0b11) != 0b11) inst_word &= 0xffff;
 +  state->Trap(/*is_interrupt=*/false, /*trap_value=*/inst_word,
-+              *ExceptionCode::kIllegalInstruction,
-+              /*epc=*/address, inst);
++              *ExceptionCode::kIllegalInstruction, address, inst);
 +}
 +
- void StoreTileBits(RiscVZvtMatrixState* matrix_state, int kTile, int row,
-                    int col, int tile_element_width, uint64_t value) {
--  const int kEffectiveTileEdge = tile_element_width < 64
--                                     ? matrix_state->tile_elements()
--                                     : matrix_state->tile_elements() / 2;
-+  matrix_state->MarkDirty();
-+  const int kEffectiveTileEdge =
-+      EffectiveTileEdge(matrix_state, tile_element_width);
-   CHECK(row >= 0 && row < kEffectiveTileEdge) << "row out of bounds";
-   CHECK(col >= 0 && col < kEffectiveTileEdge) << "col out of bounds";
-   switch (tile_element_width) {
-@@ -132,12 +628,35 @@ void RiscVZvtMsetMtype(const Instruction* inst) {
-   const uint32_t kRs1 = GetInstructionSource<uint32_t>(inst, 0);  // rs1
-   const uint32_t kRs2 = GetInstructionSource<uint32_t>(inst, 1);  // rs2
- 
--  // Spec 15.1.1.4: vl = 0; mtype = rs1; then vtype = rs2 as if by vsetvl.
-+  if (IsVectorStatusOff(matrix_state->riscv_state())) {
-+    TrapIllegalInstruction(matrix_state->riscv_state(), inst);
-+    return;
++bool TrapIfVectorStateOff(RiscVState* state, const Instruction* inst) {
++  if (state != nullptr && state->mstatus() != nullptr &&
++      state->mstatus()->vs() == RiscVMStatus::kStatusOff) {
++    TrapIllegalInstruction(state, inst);
++    return true;
 +  }
++  return false;
++}
 +
-+  // Spec §12.1.1.4: vl = 0; mtype = rs1; then vtype = rs2 as if by vsetvl.
+ // Traps with an Illegal Instruction if mstatus.MS is off.
+ bool TrapIfMatrixStateOff(const RiscVZvtMatrixState* matrix_state,
+                           const Instruction* inst) {
+   auto* state = matrix_state->riscv_state();
+ 
+   if ((state->mstatus()->GetUint32() & kMstatusMsMask) == 0) {
+-    state->Trap(
+-        /*is_interrupt=*/false, /*trap_value=*/0,
+-        *ExceptionCode::kIllegalInstruction, inst->address(), inst);
++    TrapIllegalInstruction(state, inst);
+     return true;
+   }
+   return false;
+@@ -290,9 +742,7 @@ bool TrapIfFpStateOff(const Instruction* inst) {
+   auto* state = static_cast<RiscVState*>(inst->state());
+ 
+   if (state->mstatus()->fs() == kMstatusStateOff) {
+-    state->Trap(
+-        /*is_interrupt=*/false, /*trap_value=*/0,
+-        *ExceptionCode::kIllegalInstruction, inst->address(), inst);
++    TrapIllegalInstruction(state, inst);
+     return true;
+   }
+   return false;
+@@ -343,23 +793,9 @@ void SetVectorStateDirty(const RiscVZvtMatrixState* matrix_state) {
+   }
+ }
+ 
+-// Returns true and raises an IllegalInstruction exception if 'tss' is invalid.
+-bool TrapIfTssInvalid(RiscVZvtMatrixState* matrix_state, const Tss& tss,
+-                      int tew, const Instruction* inst) {
+-  if (tss.pattern > kTssPatternCol) {
+-    matrix_state->riscv_state()->Trap(
+-        /*is_interrupt=*/false, /*trap_value=*/0,
+-        *ExceptionCode::kIllegalInstruction, inst->address(), inst);
+-    return true;
+-  }
+-  const uint32_t effective_tile_edge =
+-      static_cast<uint32_t>(matrix_state->effective_tile_edge(tew));
+-  if (tss.index >= effective_tile_edge) {
+-    matrix_state->riscv_state()->Trap(
+-        /*is_interrupt=*/false, /*trap_value=*/0,
+-        *ExceptionCode::kIllegalInstruction, inst->address(), inst);
+-    return true;
+-  }
++// CoralNPU RTL masks TSS fields in DecodeTss rather than trapping.
++bool TrapIfTssInvalid(RiscVZvtMatrixState* /*matrix_state*/, const Tss& /*tss*/,
++                      int /*tew*/, const Instruction* /*inst*/) {
+   return false;
+ }
+ 
+@@ -384,31 +820,28 @@ void RiscVZvtMsetMtypei(const Instruction* inst) {
+     return;
+   }
+   auto* matrix_state = *m_result;
+-  auto* vector_state = matrix_state->riscv_state()->rv_vector();
++  auto* state = matrix_state->riscv_state();
++  auto* vector_state = state->rv_vector();
++  if (TrapIfVectorStateOff(state, inst)) return;
+ 
+-  matrix_state->riscv_state()->mstatus()->Submit();
+-
+-  const uint32_t mtwiden = GetInstructionSource<uint32_t>(inst, 0);
+-  const uint32_t vsew = GetInstructionSource<uint32_t>(inst, 1);
++  const uint32_t mtwiden = GetInstructionSource<uint32_t>(inst, 0) & 0x3;
++  const uint32_t vsew = GetInstructionSource<uint32_t>(inst, 1) & 0x3;
+   const uint32_t altfmt = GetInstructionSource<uint32_t>(inst, 2) & 0x1;
+ 
    vector_state->set_vector_length(0);
 +  vector_state->clear_vstart();
-+  vector_state->MarkDirty();
-   matrix_state->set_mtype(kRs1);
-+  if (matrix_state->mtwiden() == 0) {
-+    matrix_state->set_mtype(0);
-+    vector_state->SetVectorType(kRs2);
-+    return;
-+  }
-+  if ((kRs1 & ~kMtypeValidMask) != 0) {
-+    vector_state->SetVectorType(kVillBitMask);
-+    matrix_state->set_mtype(0);
-+    return;
-+  }
-+
-+  // When mtwiden != 0, derive vlmul from (mtwiden, vsew) and set vma=vta=1.
--  vector_state->SetVectorType(kRs2);
++  SetVectorStateDirty(matrix_state);
+   matrix_state->set_mtype(mtwiden << kMtypeMtwidenShift);
  
--  if (matrix_state->mtwiden() == 0) {
-+  const uint32_t kVsew = (kRs2 >> 3) & 0x7;
-+  const int vlmul = DeriveMatrixVlmulEncoding(matrix_state, vector_state, kVsew);
-+  uint32_t new_vtype =
-+      (kRs2 & ~0b1100'0111u) | (1u << 7) | (1u << 6) | static_cast<uint32_t>(vlmul);
-+  vector_state->SetVectorType(new_vtype);
-+  if (vector_state->is_vill()) {
-     matrix_state->set_mtype(0);
-     return;
-   }
-@@ -145,29 +668,21 @@ void RiscVZvtMsetMtype(const Instruction* inst) {
-   const int kSewBits = vector_state->selected_element_width() * 8;
-   const int kTwiden = matrix_state->twiden();
-   const int kTileElementWidth = kSewBits * kTwiden;
--  const int kEffectiveTileElements = kTileElementWidth < 64
--                                         ? matrix_state->tile_elements()
--                                         : matrix_state->tile_elements() / 2;
-+  const int kEffectiveTileElements =
-+      EffectiveTileEdge(matrix_state, kTileElementWidth);
-   const int kmax = RiscVZvtKmax(kSewBits);
-   const int kLmulElements =
-       vector_state->max_vector_length();  // LMUL * (VLEN/SEW).
- 
--  // If the matrix unit is configured, force vma/vta = 1.
--  // TODO: also derive vtype.vlmul per the spec's min() formula; deferred while
--  // the v0.3 encoding firms up.
--  vector_state->SetVectorType(vector_state->vtype() | (1u << 6) | (1u << 7));
+   // vtype fields: vsew at [5:3], altfmt at [8]
+-  uint32_t vtype = (vsew << 3) | ((altfmt & 1) << 8);
 -
--  // kVill if the resulting TILE_ELEMENT_WIDTH is unsupported for the kBase
-+  // vill if the resulting TILE_ELEMENT_WIDTH is unsupported for the base
-   // (SEW*TWIDEN > ELEN).
--  const bool kVill = kTileElementWidth > kElen;
--  if (kVill) {
--    vector_state->set_vector_exception();
-+  if (kTileElementWidth > vector_state->max_elen()) {
-+    vector_state->SetVectorType(kVillBitMask);
+-  vector_state->SetVectorType(vtype);
+-
+-  if (matrix_state->mtwiden() == 0) {
++  const uint32_t base_vtype = (vsew << 3) | (altfmt << 8);
++  if (mtwiden == 0) {
      matrix_state->set_mtype(0);
+-    SetVectorStateDirty(matrix_state);
++    vector_state->SetVectorType(base_vtype);
      return;
    }
  
--  // kTileK = min(kTileK, KMAX); kTileM = min(kTileM, LMUL*EVE,
--  // EFFECTIVE_TILE_EDGE).
-+  // tk = min(tk, KMAX); tm = min(tm, LMUL*EVE, EFFECTIVE_TILE_EDGE).
-   matrix_state->set_tile_k(std::min(matrix_state->tile_k(), kmax));
-   matrix_state->set_tile_m(std::min(
-       {matrix_state->tile_m(), kLmulElements, kEffectiveTileElements}));
-@@ -179,16 +694,37 @@ void RiscVZvtMsetTn(const Instruction* inst) {
-   auto* vector_state = matrix_state->riscv_state()->rv_vector();
-   const uint32_t kRs1 = GetInstructionSource<uint32_t>(inst, 0);
+-  UpdateVectorMatrixGeometry(vector_state, matrix_state);
+-  SetVectorStateDirty(matrix_state);
+-  SetMatrixStateDirty(matrix_state);
++  UpdateVectorMatrixGeometry(vector_state, matrix_state, base_vtype);
+ }
  
--  uint32_t kTileN;
+ void RiscVZvtMsetMtype(const Instruction* inst) {
+@@ -422,25 +855,30 @@ void RiscVZvtMsetMtype(const Instruction* inst) {
+     return;
+   }
+   auto* matrix_state = *m_result;
+-  auto* vector_state = matrix_state->riscv_state()->rv_vector();
++  auto* state = matrix_state->riscv_state();
++  auto* vector_state = state->rv_vector();
++  if (TrapIfVectorStateOff(state, inst)) return;
+ 
+   const uint32_t rs1 = GetInstructionSource<uint32_t>(inst, 0);  // rs1
+   const uint32_t rs2 = GetInstructionSource<uint32_t>(inst, 1);  // rs2
+ 
+-  // Spec 15.1.1.4: vl = 0; mtype = rs1; then vtype = rs2 as if by vsetvl.
++  // Spec 12.1.1.4: vl = 0; mtype = rs1; then vtype = rs2 as if by vsetvl.
+   vector_state->set_vector_length(0);
++  vector_state->clear_vstart();
++  SetVectorStateDirty(matrix_state);
+   matrix_state->set_mtype(rs1);
+-  vector_state->SetVectorType(rs2);
+-
+   if (matrix_state->mtwiden() == 0) {
+     matrix_state->set_mtype(0);
+-    SetVectorStateDirty(matrix_state);
++    vector_state->SetVectorType(rs2);
++    return;
++  }
++  if ((rs1 & ~kMtypeValidMask) != 0) {
++    vector_state->SetVectorType(RiscVVectorState::kIllegalVectorType);
++    matrix_state->set_mtype(0);
+     return;
+   }
+ 
+-  UpdateVectorMatrixGeometry(vector_state, matrix_state);
+-  SetVectorStateDirty(matrix_state);
+-  SetMatrixStateDirty(matrix_state);
++  UpdateVectorMatrixGeometry(vector_state, matrix_state, rs2);
+ }
+ 
+ void RiscVZvtMsetTn(const Instruction* inst) {
+@@ -454,23 +892,38 @@ void RiscVZvtMsetTn(const Instruction* inst) {
+     return;
+   }
+   auto* matrix_state = *m_result;
+-  auto* vector_state = matrix_state->riscv_state()->rv_vector();
++  auto* state = matrix_state->riscv_state();
++  auto* vector_state = state->rv_vector();
++  if (TrapIfVectorStateOff(state, inst)) return;
+ 
+   const uint32_t rs1 = GetInstructionSource<uint32_t>(inst, 0);
+ 
+-  uint32_t tile_n;
 -  if (matrix_state->mtwiden() == 0) {
 -    // Degenerates to vsetvl using the current vtype: vl = min(rs1, VLMAX).
--    kTileN = std::min<uint32_t>(kRs1, vector_state->max_vector_length());
+-    tile_n = std::min<uint32_t>(rs1, vector_state->max_vector_length());
 -  } else {
--    const int kBound = std::min(vector_state->max_vector_length(),
--                                matrix_state->effective_tile_edge());
--    kTileN = std::min<uint32_t>(kRs1, kBound);
-+  if (IsVectorStatusOff(matrix_state->riscv_state())) {
-+    TrapIllegalInstruction(matrix_state->riscv_state(), inst);
-+    return;
-+  }
-+  uint32_t kTileN = 0;
+-    const int bound = std::min(vector_state->max_vector_length(),
+-                               matrix_state->effective_tile_edge());
+-    tile_n = std::min<uint32_t>(rs1, bound);
++  uint32_t tile_n = 0;
 +  if (!vector_state->is_vill()) {
 +    if (matrix_state->mtwiden() == 0) {
-+      // Degenerates to vsetvl using the current vtype, including Table 46
-+      // rs1 == x0 AVL handling.
-+      const std::string kRs1Name = inst->Source(0)->AsString();
-+      const std::string kRdName = inst->Destination(0)->AsString();
-+      const bool kRs1Zero =
-+          (kRs1Name == "0" || kRs1Name == "x0" || kRs1Name == "zero");
-+      const bool kRdZero =
-+          (kRdName == "X0Dest" || kRdName == "x0" || kRdName == "zero");
-+      if (kRs1Zero && kRdZero) {
-+        kTileN = vector_state->vector_length();
-+      } else if (kRs1Zero) {
-+        kTileN = vector_state->max_vector_length();
++      const std::string rs1_name = inst->Source(0)->AsString();
++      const std::string rd_name = inst->Destination(0)->AsString();
++      const bool rs1_zero =
++          (rs1_name == "0" || rs1_name == "x0" || rs1_name == "zero");
++      const bool rd_zero =
++          (rd_name == "X0Dest" || rd_name == "x0" || rd_name == "zero");
++      if (rs1_zero && rd_zero) {
++        tile_n = vector_state->vector_length();
++      } else if (rs1_zero) {
++        tile_n = vector_state->max_vector_length();
 +      } else {
-+        kTileN = std::min<uint32_t>(kRs1, vector_state->max_vector_length());
++        tile_n = std::min<uint32_t>(rs1, vector_state->max_vector_length());
 +      }
 +    } else {
-+      const int kBound = std::min(vector_state->max_vector_length(),
-+                                  matrix_state->effective_tile_edge());
-+      kTileN = std::min<uint32_t>(kRs1, kBound);
++      const int bound = std::min(vector_state->max_vector_length(),
++                                 matrix_state->effective_tile_edge());
++      tile_n = std::min<uint32_t>(rs1, bound);
 +    }
    }
-   vector_state->set_vector_length(kTileN);
+   vector_state->set_vector_length(tile_n);
+-  WriteScalar(inst, 0, tile_n);
 +  vector_state->clear_vstart();
-+  vector_state->MarkDirty();
-   WriteScalar(inst, 0, kTileN);
+   SetVectorStateDirty(matrix_state);
+-  SetMatrixStateDirty(matrix_state);
++  WriteScalar(inst, 0, tile_n);
  }
  
-@@ -198,15 +732,17 @@ void RiscVZvtMsetTm(const Instruction* inst) {
-   auto* vector_state = matrix_state->riscv_state()->rv_vector();
-   const uint32_t kRs1 = GetInstructionSource<uint32_t>(inst, 0);
- 
--  uint32_t kTileM;
--  if (matrix_state->mtwiden() == 0) {
--    kTileM = 0;
--  } else {
--    const int kBound = std::min(vector_state->max_vector_length(),
--                                matrix_state->effective_tile_edge());
--    kTileM = std::min<uint32_t>(kRs1, kBound);
-+  if (IsVectorStatusOff(matrix_state->riscv_state()) ||
-+      matrix_state->mtwiden() == 0) {
-+    TrapIllegalInstruction(matrix_state->riscv_state(), inst);
-+    return;
+ void RiscVZvtMsetTm(const Instruction* inst) {
+@@ -484,14 +937,14 @@ void RiscVZvtMsetTm(const Instruction* inst) {
+     return;
    }
-+  const int kBound = std::min(vector_state->max_vector_length(),
-+                              matrix_state->effective_tile_edge());
-+  const uint32_t kTileM = std::min<uint32_t>(kRs1, kBound);
-   matrix_state->set_tile_m(kTileM);
-+  vector_state->clear_vstart();
-+  vector_state->MarkDirty();
-   WriteScalar(inst, 0, kTileM);
- }
- 
-@@ -216,17 +752,70 @@ void RiscVZvtMsetTk(const Instruction* inst) {
-   auto* vector_state = matrix_state->riscv_state()->rv_vector();
-   const uint32_t kRs1 = GetInstructionSource<uint32_t>(inst, 0);
- 
--  uint32_t kTileK;
--  if (matrix_state->mtwiden() == 0) {
--    kTileK = 0;
--  } else {
--    const int kSewBits = vector_state->selected_element_width() * 8;
--    kTileK = std::min<uint32_t>(kRs1, RiscVZvtKmax(kSewBits));
-+  if (IsVectorStatusOff(matrix_state->riscv_state()) ||
-+      matrix_state->mtwiden() == 0) {
-+    TrapIllegalInstruction(matrix_state->riscv_state(), inst);
-+    return;
-   }
-+  const int kSewBits = vector_state->selected_element_width() * 8;
-+  const uint32_t kTileK = std::min<uint32_t>(kRs1, RiscVZvtKmax(kSewBits));
-   matrix_state->set_tile_k(kTileK);
-+  vector_state->clear_vstart();
-+  vector_state->MarkDirty();
-   WriteScalar(inst, 0, kTileK);
- }
- 
-+void RiscVZvtMsetMtypei(const Instruction* inst) {
-+  auto m_result = GetMatrixState(inst);
-+  auto* matrix_state = *m_result;
-+  auto* state = matrix_state->riscv_state();
-+  auto* vector_state = state->rv_vector();
-+  if (IsVectorStatusOff(state)) {
-+    TrapIllegalInstruction(state, inst);
-+    return;
-+  }
-+  const uint32_t kUimm = GetInstructionSource<uint32_t>(inst, 0);
-+  const uint32_t kZimm10 = GetInstructionSource<uint32_t>(inst, 1);
-+  const uint32_t kMtwiden = kUimm & 0x3;
-+  const uint32_t kVsew = (kZimm10 >> 3) & 0x3;
-+  const uint32_t kAltfmt = (kZimm10 >> 8) & 0x1;
-+
-+  vector_state->set_vector_length(0);
-+  vector_state->clear_vstart();
-+  vector_state->MarkDirty();
-+  matrix_state->set_mtype(kMtwiden);
-+
-+  const uint32_t base_vtype = (kAltfmt << 8) | (kVsew << 3);
-+  if (kMtwiden == 0) {
-+    matrix_state->set_mtype(0);
-+    vector_state->SetVectorType(base_vtype);
-+    return;
-+  }
-+
-+  vector_state->SetVectorType(base_vtype);
-+  if (vector_state->is_vill()) {
-+    matrix_state->set_mtype(0);
-+    return;
-+  }
-+
-+  const int vlmul = DeriveMatrixVlmulEncoding(matrix_state, vector_state, kVsew);
-+  const uint32_t new_vtype =
-+      base_vtype | (1u << 6) | (1u << 7) | static_cast<uint32_t>(vlmul);
-+  vector_state->SetVectorType(new_vtype);
-+  if (vector_state->is_vill()) {
-+    matrix_state->set_mtype(0);
-+    return;
-+  }
-+
-+  const int kSewBits = vector_state->selected_element_width() * 8;
-+  const int kTileElementWidth = kSewBits * matrix_state->twiden();
-+  if (kTileElementWidth > vector_state->max_elen()) {
-+    vector_state->SetVectorType(kVillBitMask);
-+    matrix_state->set_mtype(0);
-+    return;
-+  }
-+}
-+
- // ----------------------------------------------------------------------------
- // Tile manipulation
- // ----------------------------------------------------------------------------
-@@ -234,13 +823,27 @@ void RiscVZvtMsetTk(const Instruction* inst) {
- void RiscVZvtVtZero(const Instruction* inst) {
-   auto m_result = GetMatrixState(inst);
    auto* matrix_state = *m_result;
 -  auto* vector_state = matrix_state->riscv_state()->rv_vector();
 +  auto* state = matrix_state->riscv_state();
 +  auto* vector_state = state->rv_vector();
-+  if (IsVectorStatusOff(state) || matrix_state->IsMatrixStatusOff() ||
-+      vector_state->is_vill() || !matrix_state->configured() ||
-+      vector_state->vstart() != 0) {
+ 
+   const uint32_t rs1 = GetInstructionSource<uint32_t>(inst, 0);
+ 
++  if (TrapIfVectorStateOff(state, inst)) return;
+   if (matrix_state->mtwiden() == 0) {
+-    auto* rv_state = matrix_state->riscv_state();
+-    rv_state->Trap(/*is_interrupt=*/false, /*trap_value=*/0,
+-                   *ExceptionCode::kIllegalInstruction, inst->address(), inst);
 +    TrapIllegalInstruction(state, inst);
-+    return;
-+  }
-   const int kTile = GetInstructionSource<uint32_t>(inst, 0);  // mtd
-   const int kTileElementWidth = matrix_state->tile_element_width_bits();
-+  const int kAlign = TileAlign(kTileElementWidth);
-+  if ((kTile & (kAlign - 1)) != 0) {
-+    TrapIllegalInstruction(state, inst);
-+    return;
-+  }
-+  matrix_state->MarkDirty();
-+  vector_state->MarkDirty();
-+  vector_state->clear_vstart();
-   const int kTileM = matrix_state->tile_m();
--  const int kEffectiveTileEdge = kTileElementWidth < 64
--                                     ? matrix_state->tile_elements()
--                                     : matrix_state->tile_elements() / 2;
-+  const int kEffectiveTileEdge =
-+      EffectiveTileEdge(matrix_state, kTileElementWidth);
-   const int kTileN =
-       std::min(vector_state->vector_length(), kEffectiveTileEdge);
-   for (int row = 0; row < kTileM; row++) {
-@@ -250,18 +853,30 @@ void RiscVZvtVtZero(const Instruction* inst) {
+     return;
    }
- }
  
--void RiscVZvtVtDiscard(const Instruction* /*inst*/) {
--  // Architecturally hints the kTile state is dead. No-op in the ISS.
-+void RiscVZvtVtDiscard(const Instruction* inst) {
-+  // Architecturally hints the tile state is dead. Transition to Initial.
-+  auto m_result = GetMatrixState(inst);
-+  if (!m_result.ok()) return;
-+  auto* matrix_state = *m_result;
-+  auto* vector_state = matrix_state->riscv_state()->rv_vector();
-+  if (IsVectorStatusOff(matrix_state->riscv_state()) ||
-+      matrix_state->IsMatrixStatusOff() || vector_state->is_vill() ||
-+      vector_state->vstart() != 0) {
-+    TrapIllegalInstruction(matrix_state->riscv_state(), inst);
-+    return;
-+  }
-+  matrix_state->MarkInitial();
-+  vector_state->MarkDirty();
+@@ -499,9 +952,9 @@ void RiscVZvtMsetTm(const Instruction* inst) {
+                              matrix_state->effective_tile_edge());
+   uint32_t tile_m = std::min<uint32_t>(rs1, bound);
+   matrix_state->set_tile_m(tile_m);
+-  WriteScalar(inst, 0, tile_m);
 +  vector_state->clear_vstart();
+   SetVectorStateDirty(matrix_state);
+-  SetMatrixStateDirty(matrix_state);
++  WriteScalar(inst, 0, tile_m);
  }
  
--// Number of kTile-subset elements processed: min(vl, EFFECTIVE_TILE_EDGE) for
-+// Number of tile-subset elements processed: min(vl, EFFECTIVE_TILE_EDGE) for
- // the given TILE_ELEMENT_WIDTH.
- static int TileSubsetCount(RiscVZvtMatrixState* matrix_state,
-                            RiscVVectorState* vector_state,
-                            int tile_element_width) {
--  const int kEffectiveTileEdge = tile_element_width < 64
--                                     ? matrix_state->tile_elements()
--                                     : matrix_state->tile_elements() / 2;
-+  const int kEffectiveTileEdge =
-+      EffectiveTileEdge(matrix_state, tile_element_width);
-   return std::min(vector_state->vector_length(), kEffectiveTileEdge);
- }
- 
-@@ -270,23 +885,46 @@ void RiscVZvtVtmvVt(const Instruction* inst) {
-   // SEW.
-   auto m_result = GetMatrixState(inst);
+ void RiscVZvtMsetTk(const Instruction* inst) {
+@@ -515,23 +968,24 @@ void RiscVZvtMsetTk(const Instruction* inst) {
+     return;
+   }
    auto* matrix_state = *m_result;
 -  auto* vector_state = matrix_state->riscv_state()->rv_vector();
--  const Tss kTss = DecodeTss(GetInstructionSource<uint32_t>(inst, 0));
 +  auto* state = matrix_state->riscv_state();
 +  auto* vector_state = state->rv_vector();
-+  if (IsVectorStatusOff(state) || matrix_state->IsMatrixStatusOff() ||
-+      vector_state->is_vill() || !matrix_state->configured()) {
+ 
+   const uint32_t rs1 = GetInstructionSource<uint32_t>(inst, 0);
+ 
++  if (TrapIfVectorStateOff(state, inst)) return;
+   if (matrix_state->mtwiden() == 0) {
+-    auto* rv_state = matrix_state->riscv_state();
+-    rv_state->Trap(/*is_interrupt=*/false, /*trap_value=*/0,
+-                   *ExceptionCode::kIllegalInstruction, inst->address(), inst);
++    TrapIllegalInstruction(state, inst);
+     return;
+   }
+ 
+   const int sew_bits = GetSewBits(vector_state);
+-  uint32_t tile_k = std::min<uint32_t>(rs1, RiscVZvtKmax(sew_bits));
++  const int kmax = sew_bits <= 0 ? 0 : RiscVZvtKmax(sew_bits);
++  uint32_t tile_k = std::min<uint32_t>(rs1, kmax);
+   matrix_state->set_tile_k(tile_k);
+-  WriteScalar(inst, 0, tile_k);
++  vector_state->clear_vstart();
+   SetVectorStateDirty(matrix_state);
+-  SetMatrixStateDirty(matrix_state);
++  WriteScalar(inst, 0, tile_k);
+ }
+ 
+ // ----------------------------------------------------------------------------
+@@ -549,18 +1003,24 @@ void RiscVZvtVtZero(const Instruction* inst) {
+     return;
+   }
+   auto* matrix_state = *m_result;
+-  if (TrapIfMatrixStateOff(matrix_state, inst)) return;
+-  auto* vector_state = matrix_state->riscv_state()->rv_vector();
++  auto* state = matrix_state->riscv_state();
++  auto* vector_state = state->rv_vector();
++  if (TrapIfVectorStateOff(state, inst) ||
++      TrapIfMatrixStateOff(matrix_state, inst)) {
++    return;
++  }
++  if (vector_state->is_vill() || !matrix_state->configured() ||
++      vector_state->vstart() != 0) {
++    TrapIllegalInstruction(state, inst);
++    return;
++  }
+   const int tile = GetInstructionSource<uint32_t>(inst, 0);  // mtile
+   const int tew = matrix_state->sew_bits() * matrix_state->twiden();
+-  if (matrix_state->twiden() != 0) {
+-    if (!matrix_state->IsValidTile(tile, tew)) {
+-      matrix_state->riscv_state()->Trap(
+-          /*is_interrupt=*/false, /*trap_value=*/0,
+-          *ExceptionCode::kIllegalInstruction, inst->address(), inst);
+-      return;
+-    }
++  if (!matrix_state->IsValidTile(tile, tew)) {
++    TrapIllegalInstruction(state, inst);
++    return;
+   }
++  vector_state->clear_vstart();
+   const int tile_m = matrix_state->tile_m();
+   const int effective_tile_edge = matrix_state->effective_tile_edge(tew);
+   const int tile_n =
+@@ -586,13 +1046,15 @@ void RiscVZvtVtDiscard(const Instruction* inst) {
+     return;
+   }
+   auto* matrix_state = *m_result;
+-  if (TrapIfMatrixStateOff(matrix_state, inst)) return;
++  auto* state = matrix_state->riscv_state();
++  if (TrapIfVectorStateOff(state, inst) ||
++      TrapIfMatrixStateOff(matrix_state, inst)) {
++    return;
++  }
+ 
+-  auto* rv_vector = matrix_state->riscv_state()->rv_vector();
+-  if (GetVtypeVill(rv_vector)) {
+-    matrix_state->riscv_state()->Trap(
+-        /*is_interrupt=*/false, /*trap_value=*/0,
+-        *ExceptionCode::kIllegalInstruction, inst->address(), inst);
++  auto* rv_vector = state->rv_vector();
++  if (GetVtypeVill(rv_vector) || rv_vector->vstart() != 0) {
++    TrapIllegalInstruction(state, inst);
+     return;
+   }
+ 
+@@ -614,14 +1076,23 @@ void RiscVZvtVtmvVt(const Instruction* inst) {
+     return;
+   }
+   auto* matrix_state = *m_result;
+-  if (TrapIfMatrixStateOff(matrix_state, inst)) return;
+   auto* state = matrix_state->riscv_state();
+-  if (!matrix_state->configured()) {
+-    state->Trap(/*is_interrupt=*/false, /*trap_value=*/0,
+-                *ExceptionCode::kIllegalInstruction, inst->address(), inst);
++  auto* vector_state = state->rv_vector();
++  if (TrapIfVectorStateOff(state, inst) ||
++      TrapIfMatrixStateOff(matrix_state, inst)) {
++    return;
++  }
++  if (vector_state->is_vill() || !matrix_state->configured()) {
 +    TrapIllegalInstruction(state, inst);
 +    return;
 +  }
 +  auto* vd = static_cast<RV32VectorDestinationOperand*>(inst->Destination(0));
-+  const int kVdReg = GetVectorRegIndex(vd->AsString());
-+  const int kLmulRegs = std::max(1, vector_state->vector_length_multiplier() / 8);
-+  if (kVdReg < 0 || (kVdReg % kLmulRegs) != 0) {
++  const int vd_reg = GetVectorRegIndex(vd->AsString());
++  const int lmul_regs = std::max(1, vector_state->vector_length_multiplier() / 8);
++  if (vd_reg < 0 || (vd_reg % lmul_regs) != 0) {
 +    TrapIllegalInstruction(state, inst);
-+    return;
-+  }
-+
-+  vector_state->MarkDirty();
-   const int kSewBytes = vector_state->selected_element_width();
-   const int kTileElementWidth = kSewBytes * 8;
-+  const Tss kTss = DecodeTss(GetInstructionSource<uint32_t>(inst, 0),
-+                             kTileElementWidth, matrix_state);
-   const int kCount =
-       TileSubsetCount(matrix_state, vector_state, kTileElementWidth);
-+  const int kVstart = vector_state->vstart();
-+  vector_state->clear_vstart();
-+  if (kVstart >= kCount) {
-+    return;
-+  }
-   const int kElementsPerVector =
-       vector_state->vector_register_byte_length() / kSewBytes;
+     return;
+   }
+-  auto* vector_state = state->rv_vector();
+   const int sew_bytes = vector_state->selected_element_width();
+   const int tew = sew_bytes * 8;
+   const Tss tss =
+@@ -636,7 +1107,6 @@ void RiscVZvtVtmvVt(const Instruction* inst) {
+   }
+   const int elements_per_vector =
+       vector_state->vector_register_byte_length() / sew_bytes;
 -  auto* vd = static_cast<RV32VectorDestinationOperand*>(inst->Destination(0));
-   const int kNumRegs = (kCount + kElementsPerVector - 1) / kElementsPerVector;
-   for (int r = 0; r < kNumRegs; r++) {
--    DataBuffer* db = vd->AllocateDataBuffer(r);
-+    DataBuffer* db = vd->CopyDataBuffer(r);
-     absl::Span<uint8_t> bytes = db->Get<uint8_t>();
--    std::memset(bytes.data(), 0, bytes.size());  // tail-agnostic fill.
-     for (int kE = 0; kE < kElementsPerVector; kE++) {
-       const int kElem = r * kElementsPerVector + kE;
--      if (kElem >= kCount) break;
-+      if (kElem < kVstart) continue;  // Prestart elements are undisturbed.
-+      if (kElem >= kCount) {
-+        std::memset(&bytes[kE * kSewBytes], 0, kSewBytes);  // Tail-agnostic fill.
-+        continue;
-+      }
-       const uint64_t kVal =
-           (kTss.pattern == kTssPatternCol)
-               ? LoadTileBits(matrix_state, kTss.kTile, kElem, kTss.index,
-@@ -300,20 +938,38 @@ void RiscVZvtVtmvVt(const Instruction* inst) {
- }
- 
- void RiscVZvtVtmvTv(const Instruction* inst) {
--  // Vector register group -> kTile row/col subset. Move TILE_ELEMENT_WIDTH =
-+  // Vector register group -> tile row/col subset. Move TILE_ELEMENT_WIDTH =
-   // SEW.
-   auto m_result = GetMatrixState(inst);
+   const int num_regs = (count + elements_per_vector - 1) / elements_per_vector;
+   const int start_reg = start_element / elements_per_vector;
+   for (int r = start_reg; r < num_regs; r++) {
+@@ -677,15 +1147,25 @@ void RiscVZvtVtmvTv(const Instruction* inst) {
+     return;
+   }
    auto* matrix_state = *m_result;
--  auto* vector_state = matrix_state->riscv_state()->rv_vector();
-+  auto* state = matrix_state->riscv_state();
+-  if (TrapIfMatrixStateOff(matrix_state, inst)) return;
+   auto* state = matrix_state->riscv_state();
+-  if (!matrix_state->configured()) {
+-    state->Trap(/*is_interrupt=*/false, /*trap_value=*/0,
+-                *ExceptionCode::kIllegalInstruction, inst->address(), inst);
 +  auto* vector_state = state->rv_vector();
-+  if (IsVectorStatusOff(state) || matrix_state->IsMatrixStatusOff() ||
-+      vector_state->is_vill() || !matrix_state->configured()) {
-+    TrapIllegalInstruction(state, inst);
++  if (TrapIfVectorStateOff(state, inst) ||
++      TrapIfMatrixStateOff(matrix_state, inst)) {
 +    return;
 +  }
++  if (vector_state->is_vill() || !matrix_state->configured()) {
++    TrapIllegalInstruction(state, inst);
+     return;
+   }
+-  auto* vector_state = state->rv_vector();
    auto* vs = static_cast<RV32VectorSourceOperand*>(inst->Source(0));
--  const Tss kTss = DecodeTss(GetInstructionSource<uint32_t>(inst, 1));
-+  const int kVs2Reg = GetVectorRegIndex(vs->AsString());
-+  const int kLmulRegs = std::max(1, vector_state->vector_length_multiplier() / 8);
-+  if (kVs2Reg < 0 || (kVs2Reg % kLmulRegs) != 0) {
++  const int vs2_reg = GetVectorRegIndex(vs->AsString());
++  const int lmul_regs = std::max(1, vector_state->vector_length_multiplier() / 8);
++  if (vs2_reg < 0 || (vs2_reg % lmul_regs) != 0) {
 +    TrapIllegalInstruction(state, inst);
 +    return;
 +  }
-+
-+  matrix_state->MarkDirty();
-+  vector_state->MarkDirty();
-   const int kSewBytes = vector_state->selected_element_width();
-   const int kTileElementWidth = kSewBytes * 8;
-+  const Tss kTss = DecodeTss(GetInstructionSource<uint32_t>(inst, 1),
-+                             kTileElementWidth, matrix_state);
-   const int kCount =
-       TileSubsetCount(matrix_state, vector_state, kTileElementWidth);
-+  const int kVstart = vector_state->vstart();
++  SetMatrixStateDirty(matrix_state);
++  SetVectorStateDirty(matrix_state);
+   const int sew_bytes = vector_state->selected_element_width();
+   const int tew = sew_bytes * 8;
+   const Tss tss =
+@@ -693,9 +1173,8 @@ void RiscVZvtVtmvTv(const Instruction* inst) {
+   if (TrapIfTssInvalid(matrix_state, tss, tew, inst)) return;
+   const int count = TileSubsetCount(matrix_state, vector_state, tew);
+   const int start_element = vector_state->vstart();
 +  vector_state->clear_vstart();
-   const int kElementsPerVector =
-       vector_state->vector_register_byte_length() / kSewBytes;
--  for (int kElem = 0; kElem < kCount; kElem++) {
-+  for (int kElem = kVstart; kElem < kCount; kElem++) {
-     const int kReg = kElem / kElementsPerVector;
-     const int kE = kElem % kElementsPerVector;
-     auto bytes = vs->GetRegister(kReg)->data_buffer()->Get<uint8_t>();
-@@ -330,21 +986,38 @@ void RiscVZvtVtmvTv(const Instruction* inst) {
+   if (start_element >= count) {
+-    vector_state->clear_vstart();
+-    SetVectorStateDirty(matrix_state);
+     return;
+   }
+   const int elements_per_vector =
+@@ -712,8 +1191,6 @@ void RiscVZvtVtmvTv(const Instruction* inst) {
+       StoreTileBits(matrix_state, tss.tile, tss.index, elem, tew, val);
+     }
+   }
+-  vector_state->clear_vstart();
+-  SetMatrixStateDirty(matrix_state);
  }
  
  void RiscVZvtVtle(int eew_bits, const Instruction* inst) {
--  // Memory -> kTile row/col subset. EEW is statically encoded.
-+  // Memory -> tile row/col subset. EEW is statically encoded.
-   auto m_result = GetMatrixState(inst);
-   auto* matrix_state = *m_result;
-   auto* state = matrix_state->riscv_state();
-   auto* vector_state = state->rv_vector();
--  const uint64_t kBase = GetInstructionSource<uint64_t>(inst, 0);       // rs1
--  const Tss kTss = DecodeTss(GetInstructionSource<uint32_t>(inst, 1));  // rs2
-+  if (eew_bits > vector_state->max_elen() || IsVectorStatusOff(state) ||
-+      matrix_state->IsMatrixStatusOff() || vector_state->is_vill() ||
-+      !matrix_state->configured()) {
-+    TrapIllegalInstruction(state, inst);
-+    return;
-+  }
-+  matrix_state->MarkDirty();
-+  vector_state->MarkDirty();
-+  const uint64_t kBase = GetInstructionSource<uint64_t>(inst, 0);  // rs1
-+  const Tss kTss = DecodeTss(GetInstructionSource<uint32_t>(inst, 1), eew_bits,
-+                             matrix_state);  // rs2
-   const int kElementSize = eew_bits / 8;
-   const int kCount = TileSubsetCount(matrix_state, vector_state, eew_bits);
--  DataBuffer* db = matrix_state->GetScratchDb(kCount * kElementSize);
--  state->memory()->Load(kBase, db, nullptr, nullptr);
-+  const int kVstart = vector_state->vstart();
-+  vector_state->clear_vstart();
-+  if (kVstart >= kCount) {
-+    return;
-+  }
-+  const int kNumElems = kCount - kVstart;
-+  DataBuffer* db = matrix_state->GetScratchDb(kNumElems * kElementSize);
-+  state->memory()->Load(kBase + static_cast<uint64_t>(kVstart) * kElementSize,
-+                        db, nullptr, nullptr);
-   absl::Span<uint8_t> bytes = db->Get<uint8_t>();
--  for (int kE = 0; kE < kCount; kE++) {
-+  for (int i = 0; i < kNumElems; i++) {
-+    const int kE = kVstart + i;
-     uint64_t kVal = 0;
--    std::memcpy(&kVal, &bytes[kE * kElementSize], kElementSize);
-+    std::memcpy(&kVal, &bytes[i * kElementSize], kElementSize);
-     if (kTss.pattern == kTssPatternCol) {
-       StoreTileBits(matrix_state, kTss.kTile, kE, kTss.index, eew_bits, kVal);
-     } else {
-@@ -359,20 +1032,36 @@ void RiscVZvtVtse(int eew_bits, const Instruction* inst) {
-   auto* matrix_state = *m_result;
-   auto* state = matrix_state->riscv_state();
-   auto* vector_state = state->rv_vector();
--  const uint64_t kBase = GetInstructionSource<uint64_t>(inst, 0);       // rs1
--  const Tss kTss = DecodeTss(GetInstructionSource<uint32_t>(inst, 1));  // rs2
-+  if (eew_bits > vector_state->max_elen() || IsVectorStatusOff(state) ||
-+      matrix_state->IsMatrixStatusOff() || vector_state->is_vill() ||
-+      !matrix_state->configured()) {
-+    TrapIllegalInstruction(state, inst);
-+    return;
-+  }
-+  vector_state->MarkDirty();
-+  const uint64_t kBase = GetInstructionSource<uint64_t>(inst, 0);  // rs1
-+  const Tss kTss = DecodeTss(GetInstructionSource<uint32_t>(inst, 1), eew_bits,
-+                             matrix_state);  // rs2
-   const int kElementSize = eew_bits / 8;
-   const int kCount = TileSubsetCount(matrix_state, vector_state, eew_bits);
--  DataBuffer* db = matrix_state->GetScratchDb(kCount * kElementSize);
-+  const int kVstart = vector_state->vstart();
-+  vector_state->clear_vstart();
-+  if (kVstart >= kCount) {
-+    return;
-+  }
-+  const int kNumElems = kCount - kVstart;
-+  DataBuffer* db = matrix_state->GetScratchDb(kNumElems * kElementSize);
-   absl::Span<uint8_t> bytes = db->Get<uint8_t>();
--  for (int kE = 0; kE < kCount; kE++) {
-+  for (int i = 0; i < kNumElems; i++) {
-+    const int kE = kVstart + i;
-     const uint64_t kVal =
-         (kTss.pattern == kTssPatternCol)
-             ? LoadTileBits(matrix_state, kTss.kTile, kE, kTss.index, eew_bits)
-             : LoadTileBits(matrix_state, kTss.kTile, kTss.index, kE, eew_bits);
--    std::memcpy(&bytes[kE * kElementSize], &kVal, kElementSize);
-+    std::memcpy(&bytes[i * kElementSize], &kVal, kElementSize);
+@@ -728,17 +1205,23 @@ void RiscVZvtVtle(int eew_bits, const Instruction* inst) {
+     return;
    }
--  state->memory()->Store(kBase, db);
-+  state->memory()->Store(kBase + static_cast<uint64_t>(kVstart) * kElementSize,
-+                         db);
+   auto* matrix_state = *m_result;
+-  if (TrapIfMatrixStateOff(matrix_state, inst)) return;
+-
+-  if (!matrix_state->configured()) {
+-    matrix_state->riscv_state()->Trap(
+-        /*is_interrupt=*/false, /*trap_value=*/0,
+-        *ExceptionCode::kIllegalInstruction, inst->address(), inst);
++  auto* state = matrix_state->riscv_state();
++  auto* vector_state = state->rv_vector();
++  if (eew_bits > vector_state->max_elen() ||
++      TrapIfVectorStateOff(state, inst) ||
++      TrapIfMatrixStateOff(matrix_state, inst)) {
++    if (eew_bits > vector_state->max_elen()) {
++      TrapIllegalInstruction(state, inst);
++    }
++    return;
++  }
++  if (vector_state->is_vill() || !matrix_state->configured()) {
++    TrapIllegalInstruction(state, inst);
+     return;
+   }
+ 
+-  auto* state = matrix_state->riscv_state();
+-  auto* vector_state = state->rv_vector();
++  SetMatrixStateDirty(matrix_state);
++  SetVectorStateDirty(matrix_state);
+   const uint64_t base = GetInstructionSource<uint64_t>(inst, 0);  // rs1
+   const int element_size = eew_bits / 8;
+   const int tew = eew_bits;
+@@ -747,16 +1230,8 @@ void RiscVZvtVtle(int eew_bits, const Instruction* inst) {
+   if (TrapIfTssInvalid(matrix_state, tss, tew, inst)) return;
+   const int count = TileSubsetCount(matrix_state, vector_state, tew);
+   const int start_element = vector_state->vstart();
++  vector_state->clear_vstart();
+   if (start_element >= count) {
+-    vector_state->clear_vstart();
+-    SetVectorStateDirty(matrix_state);
+-    return;
+-  }
+-  if (element_size > 1 &&
+-      ((base + vector_state->vstart() * element_size) % element_size) != 0) {
+-    state->Trap(/*is_interrupt=*/false,
+-                /*trap_value=*/base + vector_state->vstart() * element_size,
+-                *ExceptionCode::kLoadAddressMisaligned, inst->address(), inst);
+     return;
+   }
+   const int elements_to_load = count - start_element;
+@@ -774,18 +1249,6 @@ void RiscVZvtVtle(int eew_bits, const Instruction* inst) {
+       StoreTileBits(matrix_state, tss.tile, tss.index, e, eew_bits, val);
+     }
+   }
+-  if (vector_state->vector_tail_agnostic()) {
+-    const int effective_tile_edge = matrix_state->effective_tile_edge(eew_bits);
+-    for (int e = count; e < effective_tile_edge; e++) {
+-      if (tss.pattern == kTssPatternCol) {
+-        StoreTileBits(matrix_state, tss.tile, e, tss.index, eew_bits, ~0ULL);
+-      } else {
+-        StoreTileBits(matrix_state, tss.tile, tss.index, e, eew_bits, ~0ULL);
+-      }
+-    }
+-  }
+-  vector_state->clear_vstart();
+-  SetMatrixStateDirty(matrix_state);
+ }
+ 
+ void RiscVZvtVtse(int eew_bits, const Instruction* inst) {
+@@ -801,17 +1264,22 @@ void RiscVZvtVtse(int eew_bits, const Instruction* inst) {
+     return;
+   }
+   auto* matrix_state = *m_result;
+-  if (TrapIfMatrixStateOff(matrix_state, inst)) return;
+-
+-  if (!matrix_state->configured()) {
+-    matrix_state->riscv_state()->Trap(
+-        /*is_interrupt=*/false, /*trap_value=*/0,
+-        *ExceptionCode::kIllegalInstruction, inst->address(), inst);
++  auto* state = matrix_state->riscv_state();
++  auto* vector_state = state->rv_vector();
++  if (eew_bits > vector_state->max_elen() ||
++      TrapIfVectorStateOff(state, inst) ||
++      TrapIfMatrixStateOff(matrix_state, inst)) {
++    if (eew_bits > vector_state->max_elen()) {
++      TrapIllegalInstruction(state, inst);
++    }
++    return;
++  }
++  if (vector_state->is_vill() || !matrix_state->configured()) {
++    TrapIllegalInstruction(state, inst);
+     return;
+   }
+ 
+-  auto* state = matrix_state->riscv_state();
+-  auto* vector_state = state->rv_vector();
++  SetVectorStateDirty(matrix_state);
+   const uint64_t base = GetInstructionSource<uint64_t>(inst, 0);  // rs1
+   const int element_size = eew_bits / 8;
+   const int tew = eew_bits;
+@@ -820,16 +1288,8 @@ void RiscVZvtVtse(int eew_bits, const Instruction* inst) {
+   if (TrapIfTssInvalid(matrix_state, tss, tew, inst)) return;
+   const int count = TileSubsetCount(matrix_state, vector_state, tew);
+   const int start_element = vector_state->vstart();
++  vector_state->clear_vstart();
+   if (start_element >= count) {
+-    vector_state->clear_vstart();
+-    SetVectorStateDirty(matrix_state);
+-    return;
+-  }
+-  if (element_size > 1 &&
+-      ((base + vector_state->vstart() * element_size) % element_size) != 0) {
+-    state->Trap(/*is_interrupt=*/false,
+-                /*trap_value=*/base + vector_state->vstart() * element_size,
+-                *ExceptionCode::kStoreAddressMisaligned, inst->address(), inst);
+     return;
+   }
+   const int elements_to_store = count - start_element;
+@@ -844,8 +1304,6 @@ void RiscVZvtVtse(int eew_bits, const Instruction* inst) {
+   }
+   state->memory()->Store(base + start_element * element_size, db);
+   if (state->branch()) return;
+-  vector_state->clear_vstart();
+-  SetVectorStateDirty(matrix_state);
  }
  
  // ----------------------------------------------------------------------------
-@@ -382,90 +1071,217 @@ void RiscVZvtVtse(int eew_bits, const Instruction* inst) {
- void RiscVZvtMatmul(RiscVZvtMatmulKind kind, const Instruction* inst) {
-   auto m_result = GetMatrixState(inst);
+@@ -858,75 +1316,79 @@ void RiscVZvtMatmul(RiscVZvtMatmulKind kind, const Instruction* inst) {
+     LOG(ERROR) << "No matrix state found while executing Zvt instruction: "
+                << m_result.status().message();
+     auto* rv_state = static_cast<RiscVState*>(inst->state());
+-    rv_state->Trap(/*is_interrupt=*/false, /*trap_value=*/0,
+-                   *ExceptionCode::kIllegalInstruction, inst->address(), inst);
++    TrapIllegalInstruction(rv_state, inst);
+     return;
+   }
    auto* matrix_state = *m_result;
+-  if (TrapIfMatrixStateOff(matrix_state, inst)) return;
 -  auto* vector_state = matrix_state->riscv_state()->rv_vector();
+-  if (vector_state->vstart() > 0) {
+-    matrix_state->riscv_state()->Trap(
+-        /*is_interrupt=*/false, /*trap_value=*/0,
+-        *ExceptionCode::kIllegalInstruction, inst->address(), inst);
 +  auto* state = matrix_state->riscv_state();
 +  auto* vector_state = state->rv_vector();
-+  if (IsVectorStatusOff(state) || matrix_state->IsMatrixStatusOff() ||
-+      vector_state->is_vill() || !matrix_state->configured() ||
++  if (TrapIfVectorStateOff(state, inst) ||
++      TrapIfMatrixStateOff(matrix_state, inst)) {
+     return;
+   }
+-  if (!matrix_state->configured()) {
+-    matrix_state->riscv_state()->Trap(
+-        /*is_interrupt=*/false, /*trap_value=*/0,
+-        *ExceptionCode::kIllegalInstruction, inst->address(), inst);
++  if (vector_state->is_vill() || !matrix_state->configured() ||
 +      vector_state->vstart() != 0) {
 +    TrapIllegalInstruction(state, inst);
-+    return;
-+  }
+     return;
+   }
 +
-+  const bool kIsFp =
++  const bool is_fp =
 +      (kind == RiscVZvtMatmulKind::kFp32 || kind == RiscVZvtMatmulKind::kBf16);
-+  uint32_t kFrm = kFpRoundNearEven;
-+  if (kIsFp) {
-+    if (state->mstatus() != nullptr &&
-+        state->mstatus()->fs() == RiscVMStatus::kStatusOff) {
-+      TrapIllegalInstruction(state, inst);
-+      return;
-+    }
++  uint32_t frm = kFpRoundNearEven;
++  if (is_fp) {
++    if (TrapIfFpStateOff(inst)) return;
 +    if (auto frm_csr =
 +            state->csr_set()->GetCsr(static_cast<uint64_t>(RiscVCsrEnum::kFrm));
 +        frm_csr.ok()) {
-+      kFrm = (*frm_csr)->AsUint32();
-+      if (kFrm >= 5) {
++      frm = (*frm_csr)->AsUint32();
++      if (frm >= 5) {
 +        TrapIllegalInstruction(state, inst);
 +        return;
 +      }
 +    }
 +  }
 +
-   const int kSewBytes = vector_state->selected_element_width();
-   const int kSewBits = kSewBytes * 8;
--  const int kElementsPerVector =
--      vector_state->vector_register_byte_length() / kSewBytes;  // elems/kReg.
-+  const int kTwiden = matrix_state->twiden();
-+  const bool kAltfmt = ((vector_state->vtype() & 0x100u) != 0);
-+  const int kTileElementWidth = matrix_state->tile_element_width_bits();
-+
-+  // Check mode legality per Zvt v0.4 §12.1.1.8 (plus custom Zvti16i32mm).
-+  bool mode_valid = false;
-+  switch (kind) {
-+    case RiscVZvtMatmulKind::kInt8Unsigned:
-+    case RiscVZvtMatmulKind::kInt8Signed:
-+      mode_valid =
-+          (kSewBits == 8 && kTwiden == 4) || (kSewBits == 16 && kTwiden == 2);
-+      break;
-+    case RiscVZvtMatmulKind::kFp32:
-+      mode_valid = (kSewBits == 32 && kTwiden == 1 && !kAltfmt);
-+      break;
-+    case RiscVZvtMatmulKind::kBf16:
-+      mode_valid = (kSewBits == 16 && kTwiden == 2 && kAltfmt);
-+      break;
-+  }
-+  if (!mode_valid) {
+   const int sew_bytes = vector_state->selected_element_width();
+   const int sew_bits = sew_bytes * 8;
+-
+-  const int elements_per_vector =
+-      vector_state->vector_register_byte_length() / sew_bytes;  // elems/reg.
+-  const int stride = 8 / RiscVZvtKmax(sew_bits);  // regs between rows.
+-  const int tile_k =
+-      matrix_state->tile_k();  // K: the inner dimension of the dot product.
+-  const int tile_m =
+-      matrix_state->tile_m();  // M: the number of rows of the accumulator tile.
+-  const uint32_t raw_mtile = GetInstructionSource<uint32_t>(inst, 2);
+-  const int dest_tile = raw_mtile;
+   const int tew = matrix_state->sew_bits() * matrix_state->twiden();
+-  const int effective_tile_edge = matrix_state->effective_tile_edge(tew);
+-  // N: the number of columns of the accumulator tile (derived from vector
+-  // length).
+-  const int tile_n =
+-      std::min(vector_state->vector_length(), effective_tile_edge);
+-
+-  auto* a = static_cast<RV32VectorSourceOperand*>(inst->Source(0));
+-  auto* b = static_cast<RV32VectorSourceOperand*>(inst->Source(1));
+-
++  const int dest_tile = GetInstructionSource<uint32_t>(inst, 2);
+   const uint32_t reg_a = GetInstructionSource<uint32_t>(inst, 3);
+   const uint32_t reg_b = GetInstructionSource<uint32_t>(inst, 4);
+-
+-  int lmul = std::max(1, vector_state->vector_length_multiplier() / 8);
++  const int stride = 8 / RiscVZvtKmax(sew_bits);
++  const int lmul = std::max(1, vector_state->vector_length_multiplier() / 8);
+   if (!matrix_state->IsValidTile(dest_tile, tew) || (reg_a % lmul != 0) ||
+       (reg_b % lmul != 0) || (reg_a % 8 >= stride) || (reg_b % 8 >= stride)) {
+-    matrix_state->riscv_state()->Trap(
+-        /*is_interrupt=*/false, /*trap_value=*/0,
+-        *ExceptionCode::kIllegalInstruction, inst->address(), inst);
 +    TrapIllegalInstruction(state, inst);
-+    return;
-+  }
-+
-+  // Check destination tile alignment and vector register alignment (§12.1.1.3,
-+  // §12.1.1.8).
-+  const int kDestTile = GetInstructionSource<uint32_t>(inst, 2);  // mtd
-+  const int kTileAlign = TileAlign(kTileElementWidth);
-+  if ((kDestTile & (kTileAlign - 1)) != 0) {
-+    TrapIllegalInstruction(state, inst);
-+    return;
-+  }
-+
-+  auto* a = static_cast<RV32VectorSourceOperand*>(inst->Source(0));
-+  auto* b = static_cast<RV32VectorSourceOperand*>(inst->Source(1));
-+  const int kVs2Reg = GetVectorRegIndex(a->AsString());
-+  const int kVs1Reg = GetVectorRegIndex(b->AsString());
-+  const int kLmulRegs = std::max(1, vector_state->vector_length_multiplier() / 8);
-   const int kStride = 8 / RiscVZvtKmax(kSewBits);  // regs between rows.
-+  if (kVs2Reg < 0 || (kVs2Reg % kLmulRegs) != 0 || (kVs2Reg % 8) >= kStride ||
-+      kVs1Reg < 0 || (kVs1Reg % kLmulRegs) != 0 || (kVs1Reg % 8) >= kStride) {
-+    TrapIllegalInstruction(state, inst);
-+    return;
-+  }
-+
-+  // Dirty context status per §12.1.1.10.
-+  matrix_state->MarkDirty();
-+  vector_state->MarkDirty();
+     return;
+   }
+ 
++  // Dirty context status per Zvt spec and CoralNPU RTL dispatch semantics.
++  SetMatrixStateDirty(matrix_state);
++  SetVectorStateDirty(matrix_state);
 +  vector_state->clear_vstart();
-+  if (kIsFp && state->mstatus() != nullptr &&
++  if (is_fp && state->mstatus() != nullptr &&
 +      state->mstatus()->fs() != RiscVMStatus::kStatusOff &&
 +      state->mstatus()->fs() != RiscVMStatus::kStatusDirty) {
 +    state->mstatus()->set_fs(RiscVMStatus::kStatusDirty);
 +    state->mstatus()->Submit();
 +  }
 +
-   const int kTileK =
-       matrix_state->tile_k();  // K: the inner dimension of the dot product.
-   const int kTileM =
--      matrix_state
--          ->tile_m();  // M: the number of rows of the accumulator kTile.
--  const int kDestTile = GetInstructionSource<uint32_t>(inst, 2);  // mtd
--  const int kTileElementWidth =
--      matrix_state
--          ->tile_element_width_bits();  // == 32 for the supported datatypes.
--  const int kEffectiveTileEdge = kTileElementWidth < 64
--                                     ? matrix_state->tile_elements()
--                                     : matrix_state->tile_elements() / 2;
--  // N: the number of columns of the accumulator kTile (derived from vector
--  // length).
-+      matrix_state->tile_m();  // M: the number of rows of the accumulator tile.
-+  const int kEffectiveTileEdge =
-+      EffectiveTileEdge(matrix_state, kTileElementWidth);
-   const int kTileN =
-       std::min(vector_state->vector_length(), kEffectiveTileEdge);
++  const int tile_k = matrix_state->tile_k();
++  const int tile_m = matrix_state->tile_m();
++  const int effective_tile_edge = matrix_state->effective_tile_edge(tew);
++  const int tile_n =
++      std::min(vector_state->vector_length(), effective_tile_edge);
+   if (tile_m == 0 || tile_n == 0 || tile_k == 0) {
+     return;
+   }
  
--  auto* a = static_cast<RV32VectorSourceOperand*>(inst->Source(0));
--  auto* b = static_cast<RV32VectorSourceOperand*>(inst->Source(1));
-+  // Spec §12.1.1.8: If any of tm, tn, or tk are zero, no computation is
-+  // performed and no state is updated.
-+  if (kTileM == 0 || kTileN == 0 || kTileK == 0) {
-+    return;
-+  }
- 
-+  const int kElementsPerVector =
-+      vector_state->vector_register_byte_length() / kSewBytes;  // elems/reg.
++  auto* a = static_cast<RV32VectorSourceOperand*>(inst->Source(0));
++  auto* b = static_cast<RV32VectorSourceOperand*>(inst->Source(1));
++  const int elements_per_vector =
++      vector_state->vector_register_byte_length() / sew_bytes;
    absl::Span<uint8_t> a_spans[32] = {};
    absl::Span<uint8_t> b_spans[32] = {};
  
--  const bool kIsFp =
--      (kind == RiscVZvtMatmulKind::kFp32 || kind == RiscVZvtMatmulKind::kBf16);
-+  auto get_reg_span = [&](RV32VectorSourceOperand* op,
-+                          absl::Span<uint8_t>* spans,
-+                          int reg_offset) -> absl::Span<uint8_t> {
-+    if (spans[reg_offset].empty()) {
-+      spans[reg_offset] =
-+          op->GetRegister(reg_offset)->data_buffer()->Get<uint8_t>();
-+    }
-+    return spans[reg_offset];
-+  };
+-  const bool is_fp =
+-      (kind == RiscVZvtMatmulKind::kFp32 || kind == RiscVZvtMatmulKind::kBf16 ||
+-       kind == RiscVZvtMatmulKind::kFp16 ||
+-       kind == RiscVZvtMatmulKind::kFp8E4M3 ||
+-       kind == RiscVZvtMatmulKind::kFp8E4M3E5M2 ||
+-       kind == RiscVZvtMatmulKind::kFp8E5M2E4M3 ||
+-       kind == RiscVZvtMatmulKind::kFp8E5M2 ||
+-       kind == RiscVZvtMatmulKind::kFp64);
+-
+   auto get_span = [](absl::Span<uint8_t>* spans, int reg,
+                      RV32VectorSourceOperand* op) {
+     if (spans[reg].empty()) {
+@@ -938,212 +1400,104 @@ void RiscVZvtMatmul(RiscVZvtMatmulKind kind, const Instruction* inst) {
+     return spans[reg];
+   };
  
--  // Reads element `col` of row `kk` from a vector-group operand.
--  auto read_fp = [&](RV32VectorSourceOperand* op, absl::Span<uint8_t>* spans,
--                     int kk, int col) -> float {
+-  // Reads element `col` of row `kk` from a vector-group operand for matrix A.
+-  auto read_fp_a = [&get_span, kind, stride, elements_per_vector, sew_bytes](
+-                       RV32VectorSourceOperand* op, absl::Span<uint8_t>* spans,
+-                       int kk, int col) -> float {
 +  auto read_u16 = [&](RV32VectorSourceOperand* op, absl::Span<uint8_t>* spans,
 +                      int kk, int col) -> uint16_t {
-     const int kReg = kk * kStride + col / kElementsPerVector;
-     const int kE = col % kElementsPerVector;
--    if (spans[kReg].empty()) {
--      spans[kReg] = op->GetRegister(kReg)->data_buffer()->Get<uint8_t>();
--    }
--    absl::Span<uint8_t> span = spans[kReg];
+     const int reg = kk * stride + col / elements_per_vector;
+     const int e = col % elements_per_vector;
+     absl::Span<uint8_t> span = get_span(spans, reg, op);
 -    if (kind == RiscVZvtMatmulKind::kBf16) {
 -      uint16_t u;
--      std::memcpy(&u, &span[kE * kSewBytes], sizeof(u));
--      return Bf16ToF32(u);
+-      std::memcpy(&u, &span[e * sew_bytes], sizeof(u));
+-      return ConvertBf16ToSingle(Bfloat16{u});
+-    }
+-    if (kind == RiscVZvtMatmulKind::kFp16) {
+-      uint16_t u;
+-      std::memcpy(&u, &span[e * sew_bytes], sizeof(u));
+-      return ConvertHalfToSingle(HalfFP{u});
+-    }
+-    if (kind == RiscVZvtMatmulKind::kFp8E4M3 ||
+-        kind == RiscVZvtMatmulKind::kFp8E4M3E5M2) {
+-      uint8_t u;
+-      std::memcpy(&u, &span[e * sew_bytes], sizeof(u));
+-      return ConvertFp8E4m3ToSingle(Fp8E4m3{u});
+-    }
+-    if (kind == RiscVZvtMatmulKind::kFp8E5M2E4M3 ||
+-        kind == RiscVZvtMatmulKind::kFp8E5M2) {
+-      uint8_t u;
+-      std::memcpy(&u, &span[e * sew_bytes], sizeof(u));
+-      return ConvertFp8E5m2ToSingle(Fp8E5m2{u});
 -    }
 -    float f;
--    std::memcpy(&f, &span[kE * kSewBytes], sizeof(f));
+-    std::memcpy(&f, &span[e * sew_bytes], sizeof(f));
 -    return f;
-+    absl::Span<uint8_t> span = get_reg_span(op, spans, kReg);
 +    uint16_t u;
-+    std::memcpy(&u, &span[kE * sizeof(uint16_t)], sizeof(u));
-+    return u;
-+  };
-+
-+  auto read_u32 = [&](RV32VectorSourceOperand* op, absl::Span<uint8_t>* spans,
-+                      int kk, int col) -> uint32_t {
-+    const int kReg = kk * kStride + col / kElementsPerVector;
-+    const int kE = col % kElementsPerVector;
-+    absl::Span<uint8_t> span = get_reg_span(op, spans, kReg);
-+    uint32_t u;
-+    std::memcpy(&u, &span[kE * sizeof(uint32_t)], sizeof(u));
++    std::memcpy(&u, &span[e * sizeof(uint16_t)], sizeof(u));
 +    return u;
    };
+ 
+-  // Reads element `col` of row `kk` from a vector-group operand for matrix B.
+-  auto read_fp_b = [&get_span, kind, stride, elements_per_vector, sew_bytes](
+-                       RV32VectorSourceOperand* op, absl::Span<uint8_t>* spans,
+-                       int kk, int col) -> float {
++  auto read_u32 = [&](RV32VectorSourceOperand* op, absl::Span<uint8_t>* spans,
++                      int kk, int col) -> uint32_t {
+     const int reg = kk * stride + col / elements_per_vector;
+     const int e = col % elements_per_vector;
+     absl::Span<uint8_t> span = get_span(spans, reg, op);
+-    if (kind == RiscVZvtMatmulKind::kBf16) {
+-      uint16_t u;
+-      std::memcpy(&u, &span[e * sew_bytes], sizeof(u));
+-      return ConvertBf16ToSingle(Bfloat16{u});
+-    }
+-    if (kind == RiscVZvtMatmulKind::kFp16) {
+-      uint16_t u;
+-      std::memcpy(&u, &span[e * sew_bytes], sizeof(u));
+-      return ConvertHalfToSingle(HalfFP{u});
+-    }
+-    if (kind == RiscVZvtMatmulKind::kFp8E4M3 ||
+-        kind == RiscVZvtMatmulKind::kFp8E5M2E4M3) {
+-      uint8_t u;
+-      std::memcpy(&u, &span[e * sew_bytes], sizeof(u));
+-      return ConvertFp8E4m3ToSingle(Fp8E4m3{u});
+-    }
+-    if (kind == RiscVZvtMatmulKind::kFp8E4M3E5M2 ||
+-        kind == RiscVZvtMatmulKind::kFp8E5M2) {
+-      uint8_t u;
+-      std::memcpy(&u, &span[e * sew_bytes], sizeof(u));
+-      return ConvertFp8E5m2ToSingle(Fp8E5m2{u});
+-    }
+-    float f;
+-    std::memcpy(&f, &span[e * sew_bytes], sizeof(f));
+-    return f;
++    uint32_t u;
++    std::memcpy(&u, &span[e * sizeof(uint32_t)], sizeof(u));
++    return u;
+   };
+-  auto read_fp64 = [&get_span, stride, elements_per_vector, sew_bytes](
+-                       RV32VectorSourceOperand* op, absl::Span<uint8_t>* spans,
+-                       int kk, int col) -> double {
+-    const int reg = kk * stride + col / elements_per_vector;
+-    const int e = col % elements_per_vector;
+-    absl::Span<uint8_t> span = get_span(spans, reg, op);
+-    double d;
+-    std::memcpy(&d, &span[e * sew_bytes], sizeof(d));
+-    return d;
+-  };
+-  auto read_int_a = [&get_span, kind, stride, elements_per_vector](
+-                        RV32VectorSourceOperand* op, absl::Span<uint8_t>* spans,
+-                        int kk, int col) -> int32_t {
+-    const int reg = kk * stride + col / elements_per_vector;
+-    const int e = col % elements_per_vector;
+-    absl::Span<uint8_t> span = get_span(spans, reg, op);
+-    if (kind == RiscVZvtMatmulKind::kInt8Signed ||
+-        kind == RiscVZvtMatmulKind::kInt8SignedUnsigned) {
+-      return static_cast<int8_t>(span[e]);
 +
-+  const bool kVs2Signed = (kind == RiscVZvtMatmulKind::kInt8Signed);
-+  const bool kVs1Signed = kAltfmt;
-   auto read_int = [&](RV32VectorSourceOperand* op, absl::Span<uint8_t>* spans,
--                      int kk, int col) -> int32_t {
++  const bool vs2_signed =
++      (kind == RiscVZvtMatmulKind::kInt8Signed ||
++       kind == RiscVZvtMatmulKind::kInt8SignedUnsigned);
++  const bool vs1_signed =
++      (kind == RiscVZvtMatmulKind::kInt8Signed ||
++       kind == RiscVZvtMatmulKind::kInt8UnsignedSigned);
++  auto read_int = [&](RV32VectorSourceOperand* op, absl::Span<uint8_t>* spans,
 +                      int kk, int col, bool is_signed) -> int32_t {
-+    if (kSewBits == 16) {
++    if (sew_bits == 16) {
 +      const uint16_t u = read_u16(op, spans, kk, col);
 +      return is_signed ? static_cast<int32_t>(static_cast<int16_t>(u))
 +                       : static_cast<int32_t>(u);
-+    }
-     const int kReg = kk * kStride + col / kElementsPerVector;
-     const int kE = col % kElementsPerVector;
--    if (spans[kReg].empty()) {
--      spans[kReg] = op->GetRegister(kReg)->data_buffer()->Get<uint8_t>();
--    }
--    absl::Span<uint8_t> span = spans[kReg];
--    if (kind == RiscVZvtMatmulKind::kInt8Signed) {
-+    absl::Span<uint8_t> span = get_reg_span(op, spans, kReg);
-+    if (is_signed) {
-       return static_cast<int8_t>(span[kE]);
      }
-     return static_cast<uint8_t>(span[kE]);
+-    return static_cast<uint8_t>(span[e]);
+-  };
+-  auto read_int_b = [&get_span, kind, stride, elements_per_vector](
+-                        RV32VectorSourceOperand* op, absl::Span<uint8_t>* spans,
+-                        int kk, int col) -> int32_t {
+     const int reg = kk * stride + col / elements_per_vector;
+     const int e = col % elements_per_vector;
+     absl::Span<uint8_t> span = get_span(spans, reg, op);
+-    if (kind == RiscVZvtMatmulKind::kInt8Signed ||
+-        kind == RiscVZvtMatmulKind::kInt8UnsignedSigned) {
++    if (is_signed) {
+       return static_cast<int8_t>(span[e]);
+     }
+     return static_cast<uint8_t>(span[e]);
    };
  
+-  auto* fp_state = matrix_state->riscv_state()->rv_fp();
+-  uint32_t orig_fcsr = 0;
+-  if (is_fp && fp_state) {
+-    orig_fcsr = fp_state->fcsr()->AsUint32();
+-  }
 +  uint32_t accumulated_fp_flags = 0;
-+
-   for (int mm = 0; mm < kTileM; mm++) {
-     for (int nn = 0; nn < kTileN; nn++) {
--      if (kIsFp) {
--        float acc =
--            matrix_state->GetElem<float>(kDestTile, mm, nn, kTileElementWidth);
+ 
+-  {
+-    std::optional<ScopedFPStatus> fp_status;
+-    if (is_fp && fp_state) {
+-      fp_status.emplace(fp_state->host_fp_interface());
+-    }
+-
+-    for (int mm = 0; mm < tile_m; mm++) {
+-      for (int nn = 0; nn < tile_n; nn++) {
+-        if (is_fp) {
+-          if (kind == RiscVZvtMatmulKind::kFp64) {
+-            double acc = matrix_state->GetElem<double>(dest_tile, mm, nn, tew)
+-                             .value_or(0.0);
+-            for (int kk = 0; kk < tile_k; kk++) {
+-              double product =
+-                  read_fp64(a, a_spans, kk, mm) * read_fp64(b, b_spans, kk, nn);
+-              // For Fp64 (SEW=64, TWIDEN=1), TEW=64. The product is implicitly
+-              // rounded to Fp64.
+-              acc += product;
+-            }
+-            matrix_state->SetElem<double>(dest_tile, mm, nn, tew, acc)
+-                .IgnoreError();
+-          } else {
+-            double sum_products = 0.0;
+-            for (int kk = 0; kk < tile_k; kk++) {
+-              double product =
+-                  static_cast<double>(read_fp_a(a, a_spans, kk, mm)) *
+-                  static_cast<double>(read_fp_b(b, b_spans, kk, nn));
+-
+-              if (kind == RiscVZvtMatmulKind::kFp32) {
+-                // For Fp32 (SEW=32, TWIDEN=1), TEW=32. Implement TEW-bit
+-                // intermediate rounding.
+-                product = static_cast<double>(static_cast<float>(product));
+-              }
+-              sum_products += product;
+-            }
+-
+-            float sum_products_f;
+-            if (kind != RiscVZvtMatmulKind::kFp32) {
+-              sum_products_f = DoubleToFloatROD(sum_products, fp_state);
+-            } else {
+-              sum_products_f = static_cast<float>(sum_products);
+-            }
+-
+-            float initial_acc =
+-                matrix_state->GetElem<float>(dest_tile, mm, nn, tew)
+-                    .value_or(0.0f);
+-            double final_acc_d = static_cast<double>(initial_acc) +
+-                                 static_cast<double>(sum_products_f);
+-
+-            float final_acc;
+-            if (kind != RiscVZvtMatmulKind::kFp32) {
+-              final_acc = DoubleToFloatROD(final_acc_d, fp_state);
+-            } else {
+-              final_acc = static_cast<float>(final_acc_d);
+-            }
+-
+-            matrix_state->SetElem<float>(dest_tile, mm, nn, tew, final_acc)
+-                .IgnoreError();
+-          }
+-        } else {
+-          int32_t acc = matrix_state->GetElem<int32_t>(dest_tile, mm, nn, tew)
+-                            .value_or(0);
+-          for (int kk = 0; kk < tile_k; kk++) {
+-            auto av = read_int_a(a, a_spans, kk, mm);
+-            auto bv = read_int_b(b, b_spans, kk, nn);
+-            acc += av * bv;
+-          }
+-          matrix_state->SetElem<int32_t>(dest_tile, mm, nn, tew, acc)
+-              .IgnoreError();
++  for (int mm = 0; mm < tile_m; mm++) {
++    for (int nn = 0; nn < tile_n; nn++) {
 +      if (kind == RiscVZvtMatmulKind::kFp32) {
-+        uint32_t acc = matrix_state->GetElem<uint32_t>(kDestTile, mm, nn,
-+                                                       kTileElementWidth);
-+        for (int kk = 0; kk < kTileK; kk++) {
++        uint32_t acc =
++            matrix_state->GetElem<uint32_t>(dest_tile, mm, nn, tew).value_or(0);
++        for (int kk = 0; kk < tile_k; kk++) {
 +          const uint32_t a_val = read_u32(a, a_spans, kk, mm);
 +          const uint32_t b_val = read_u32(b, b_spans, kk, nn);
 +          const uint32_t prod =
-+              F32Mul(a_val, b_val, kFrm, &accumulated_fp_flags);
-+          acc = F32Add(acc, prod, kFrm, &accumulated_fp_flags);
-+        }
-+        matrix_state->SetElem<uint32_t>(kDestTile, mm, nn, kTileElementWidth,
-+                                        acc);
++              F32Mul(a_val, b_val, frm, &accumulated_fp_flags);
++          acc = F32Add(acc, prod, frm, &accumulated_fp_flags);
+         }
++        matrix_state->SetElem<uint32_t>(dest_tile, mm, nn, tew, acc)
++            .IgnoreError();
 +      } else if (kind == RiscVZvtMatmulKind::kBf16) {
-+        uint32_t acc = matrix_state->GetElem<uint32_t>(kDestTile, mm, nn,
-+                                                       kTileElementWidth);
++        uint32_t acc =
++            matrix_state->GetElem<uint32_t>(dest_tile, mm, nn, tew).value_or(0);
 +        uint16_t in_a[2] = {0, 0};
 +        uint16_t in_b[2] = {0, 0};
-         for (int kk = 0; kk < kTileK; kk++) {
--          acc += read_fp(a, a_spans, kk, mm) * read_fp(b, b_spans, kk, nn);
++        for (int kk = 0; kk < tile_k; kk++) {
 +          in_a[kk] = read_u16(a, a_spans, kk, mm);
 +          in_b[kk] = read_u16(b, b_spans, kk, nn);
-         }
--        matrix_state->SetElem<float>(kDestTile, mm, nn, kTileElementWidth, acc);
++        }
 +        const uint32_t dot =
 +            BulkNormDotBf16(in_a, in_b, &accumulated_fp_flags);
 +        acc = F32AddOdd(acc, dot, &accumulated_fp_flags);
-+        matrix_state->SetElem<uint32_t>(kDestTile, mm, nn, kTileElementWidth,
-+                                        acc);
-       } else {
-         int32_t acc = matrix_state->GetElem<int32_t>(kDestTile, mm, nn,
-                                                      kTileElementWidth);
-         for (int kk = 0; kk < kTileK; kk++) {
--          acc += read_int(a, a_spans, kk, mm) * read_int(b, b_spans, kk, nn);
++        matrix_state->SetElem<uint32_t>(dest_tile, mm, nn, tew, acc)
++            .IgnoreError();
++      } else {
++        int32_t acc =
++            matrix_state->GetElem<int32_t>(dest_tile, mm, nn, tew).value_or(0);
++        for (int kk = 0; kk < tile_k; kk++) {
 +          const uint32_t lhs =
-+              static_cast<uint32_t>(read_int(a, a_spans, kk, mm, kVs2Signed));
++              static_cast<uint32_t>(read_int(a, a_spans, kk, mm, vs2_signed));
 +          const uint32_t rhs =
-+              static_cast<uint32_t>(read_int(b, b_spans, kk, nn, kVs1Signed));
++              static_cast<uint32_t>(read_int(b, b_spans, kk, nn, vs1_signed));
 +          acc = static_cast<int32_t>(static_cast<uint32_t>(acc) + lhs * rhs);
-         }
-         matrix_state->SetElem<int32_t>(kDestTile, mm, nn, kTileElementWidth,
-                                        acc);
++        }
++        matrix_state->SetElem<int32_t>(dest_tile, mm, nn, tew, acc)
++            .IgnoreError();
        }
      }
    }
-+
-+  if (kIsFp) {
-+    // Spec §12.1.1.8: Only NV and OF flags are updated by floating-point matrix
+ 
+-  if (is_fp && fp_state) {
+-    uint32_t current_fcsr = fp_state->fcsr()->AsUint32();
+-    constexpr uint32_t kFcsrDzBit = 1 << 3;
+-    constexpr uint32_t kFcsrUfBit = 1 << 1;
+-    constexpr uint32_t kFcsrNxBit = 1 << 0;
+-    uint32_t preservation_mask = kFcsrDzBit | kFcsrUfBit | kFcsrNxBit;
+-    uint32_t intended_fcsr =
+-        (current_fcsr & ~preservation_mask) | (orig_fcsr & preservation_mask);
+-
+-    if (intended_fcsr != current_fcsr) {
+-      fp_state->fcsr()->Write(intended_fcsr);
+-    }
+-
+-    if (intended_fcsr != orig_fcsr ||
+-        (tile_m > 0 && tile_n > 0 && tile_k > 0)) {
+-      auto* mstatus = matrix_state->riscv_state()->mstatus();
+-      if (mstatus != nullptr) {
+-        mstatus->set_fs(kMstatusStateDirty);
+-        mstatus->Submit();
+-      }
++  if (is_fp) {
++    // Spec 12.1.1.8: Only NV and OF flags are updated by floating-point matrix
 +    // operations; NX, UF, and DZ are not updated.
-+    const uint32_t kZvtFpFlags =
++    const uint32_t zvt_fp_flags =
 +        accumulated_fp_flags & (kFpFlagInvalid | kFpFlagOverflow);
-+    if (kZvtFpFlags != 0 && inst->DestinationsSize() > 0 &&
++    if (zvt_fp_flags != 0 && inst->DestinationsSize() > 0 &&
 +        inst->Destination(0) != nullptr) {
-+      WriteScalar(inst, 0, kZvtFpFlags);
-+    }
++      WriteScalar(inst, 0, zvt_fp_flags);
+     }
+   }
+-
+-  SetMatrixStateDirty(matrix_state);
+ }
+ 
+ void RiscVZvtVtmms(const Instruction* inst) {
+@@ -1151,18 +1505,25 @@ void RiscVZvtVtmms(const Instruction* inst) {
+   if (!m_result.ok()) {
+     LOG(ERROR) << "No matrix state found while executing Zvt instruction: "
+                << m_result.status().message();
+-    auto* rv_state = static_cast<RiscVState*>(inst->state());
+-    rv_state->Trap(/*is_interrupt=*/false, /*trap_value=*/0,
+-                   *ExceptionCode::kIllegalInstruction, inst->address(), inst);
++    TrapIllegalInstruction(static_cast<RiscVState*>(inst->state()), inst);
+     return;
+   }
+   auto* matrix_state = *m_result;
+-  auto* vector_state = matrix_state->riscv_state()->rv_vector();
++  auto* state = matrix_state->riscv_state();
++  auto* vector_state = state->rv_vector();
++  if (TrapIfVectorStateOff(state, inst) ||
++      TrapIfMatrixStateOff(matrix_state, inst)) {
++    return;
 +  }
++  if (vector_state->is_vill() || !matrix_state->configured() ||
++      vector_state->vstart() != 0) {
++    TrapIllegalInstruction(state, inst);
++    return;
++  }
+   const int sew_bits = GetSewBits(vector_state);
+-  if (sew_bits != 8 || matrix_state->twiden() != 4) {
+-    matrix_state->riscv_state()->Trap(
+-        /*is_interrupt=*/false, /*trap_value=*/0,
+-        *ExceptionCode::kIllegalInstruction, inst->address(), inst);
++  const int twiden = matrix_state->twiden();
++  if (!((sew_bits == 8 && twiden == 4) || (sew_bits == 16 && twiden == 2))) {
++    TrapIllegalInstruction(state, inst);
+     return;
+   }
+   const uint32_t altfmt = GetVtypeAltfmt(vector_state);
+@@ -1176,18 +1537,25 @@ void RiscVZvtVtmmu(const Instruction* inst) {
+   if (!m_result.ok()) {
+     LOG(ERROR) << "No matrix state found while executing Zvt instruction: "
+                << m_result.status().message();
+-    auto* rv_state = static_cast<RiscVState*>(inst->state());
+-    rv_state->Trap(/*is_interrupt=*/false, /*trap_value=*/0,
+-                   *ExceptionCode::kIllegalInstruction, inst->address(), inst);
++    TrapIllegalInstruction(static_cast<RiscVState*>(inst->state()), inst);
+     return;
+   }
+   auto* matrix_state = *m_result;
+-  auto* vector_state = matrix_state->riscv_state()->rv_vector();
++  auto* state = matrix_state->riscv_state();
++  auto* vector_state = state->rv_vector();
++  if (TrapIfVectorStateOff(state, inst) ||
++      TrapIfMatrixStateOff(matrix_state, inst)) {
++    return;
++  }
++  if (vector_state->is_vill() || !matrix_state->configured() ||
++      vector_state->vstart() != 0) {
++    TrapIllegalInstruction(state, inst);
++    return;
++  }
+   const int sew_bits = GetSewBits(vector_state);
+-  if (sew_bits != 8 || matrix_state->twiden() != 4) {
+-    matrix_state->riscv_state()->Trap(
+-        /*is_interrupt=*/false, /*trap_value=*/0,
+-        *ExceptionCode::kIllegalInstruction, inst->address(), inst);
++  const int twiden = matrix_state->twiden();
++  if (!((sew_bits == 8 && twiden == 4) || (sew_bits == 16 && twiden == 2))) {
++    TrapIllegalInstruction(state, inst);
+     return;
+   }
+   const uint32_t altfmt = GetVtypeAltfmt(vector_state);
+@@ -1197,73 +1565,63 @@ void RiscVZvtVtmmu(const Instruction* inst) {
+ }
+ 
+ void RiscVZvtVtfmm(const Instruction* inst) {
+-  if (TrapIfFpStateOff(inst)) return;
+-
+   auto m_result = GetMatrixState(inst);
+   if (!m_result.ok()) {
+     LOG(ERROR) << "No matrix state found while executing Zvt instruction: "
+                << m_result.status().message();
+-    auto* rv_state = static_cast<RiscVState*>(inst->state());
+-    rv_state->Trap(/*is_interrupt=*/false, /*trap_value=*/0,
+-                   *ExceptionCode::kIllegalInstruction, inst->address(), inst);
++    TrapIllegalInstruction(static_cast<RiscVState*>(inst->state()), inst);
+     return;
+   }
+   auto* matrix_state = *m_result;
+-  auto* vector_state = matrix_state->riscv_state()->rv_vector();
++  auto* state = matrix_state->riscv_state();
++  auto* vector_state = state->rv_vector();
++  if (TrapIfVectorStateOff(state, inst) ||
++      TrapIfMatrixStateOff(matrix_state, inst) || TrapIfFpStateOff(inst)) {
++    return;
++  }
++  if (vector_state->is_vill() || !matrix_state->configured() ||
++      vector_state->vstart() != 0) {
++    TrapIllegalInstruction(state, inst);
++    return;
++  }
+   const uint32_t altfmt = GetVtypeAltfmt(vector_state);
+   const int sew_bits = GetSewBits(vector_state);
+   const uint32_t twiden = matrix_state->twiden();
+-
+-  RiscVZvtMatmulKind kind = RiscVZvtMatmulKind::kFp32;
+-  if (sew_bits == 8 && twiden == 4) {
+-    kind = altfmt ? RiscVZvtMatmulKind::kFp8E4M3E5M2
+-                  : RiscVZvtMatmulKind::kFp8E4M3;
+-  } else if (sew_bits == 16 && twiden == 2 && altfmt == 0) {
+-    kind = RiscVZvtMatmulKind::kFp16;
+-  } else if (sew_bits == 32 && twiden == 1 && altfmt == 0) {
+-    kind = RiscVZvtMatmulKind::kFp32;
+-  } else if (sew_bits == 64 && twiden == 1 && altfmt == 0) {
+-    kind = RiscVZvtMatmulKind::kFp64;
+-  } else {
+-    auto* rv_state = matrix_state->riscv_state();
+-    rv_state->Trap(/*is_interrupt=*/false, /*trap_value=*/0,
+-                   *ExceptionCode::kIllegalInstruction, inst->address(), inst);
++  if (sew_bits == 32 && twiden == 1 && altfmt == 0) {
++    RiscVZvtMatmul(RiscVZvtMatmulKind::kFp32, inst);
+     return;
+   }
+-  RiscVZvtMatmul(kind, inst);
++  TrapIllegalInstruction(state, inst);
+ }
+ 
+ void RiscVZvtVtfmmAlt(const Instruction* inst) {
+-  if (TrapIfFpStateOff(inst)) return;
+-
+   auto m_result = GetMatrixState(inst);
+   if (!m_result.ok()) {
+     LOG(ERROR) << "No matrix state found while executing Zvt instruction: "
+                << m_result.status().message();
+-    auto* rv_state = static_cast<RiscVState*>(inst->state());
+-    rv_state->Trap(/*is_interrupt=*/false, /*trap_value=*/0,
+-                   *ExceptionCode::kIllegalInstruction, inst->address(), inst);
++    TrapIllegalInstruction(static_cast<RiscVState*>(inst->state()), inst);
+     return;
+   }
+   auto* matrix_state = *m_result;
+-  auto* vector_state = matrix_state->riscv_state()->rv_vector();
++  auto* state = matrix_state->riscv_state();
++  auto* vector_state = state->rv_vector();
++  if (TrapIfVectorStateOff(state, inst) ||
++      TrapIfMatrixStateOff(matrix_state, inst) || TrapIfFpStateOff(inst)) {
++    return;
++  }
++  if (vector_state->is_vill() || !matrix_state->configured() ||
++      vector_state->vstart() != 0) {
++    TrapIllegalInstruction(state, inst);
++    return;
++  }
+   const uint32_t altfmt = GetVtypeAltfmt(vector_state);
+   const int sew_bits = GetSewBits(vector_state);
+   const uint32_t twiden = matrix_state->twiden();
+-
+-  RiscVZvtMatmulKind kind = RiscVZvtMatmulKind::kBf16;
+-  if (sew_bits == 8 && twiden == 4) {
+-    kind = altfmt ? RiscVZvtMatmulKind::kFp8E5M2
+-                  : RiscVZvtMatmulKind::kFp8E5M2E4M3;
+-  } else if (sew_bits == 16 && twiden == 2) {
+-    kind = RiscVZvtMatmulKind::kBf16;
+-  } else {
+-    auto* rv_state = matrix_state->riscv_state();
+-    rv_state->Trap(/*is_interrupt=*/false, /*trap_value=*/0,
+-                   *ExceptionCode::kIllegalInstruction, inst->address(), inst);
++  if (sew_bits == 16 && twiden == 2 && altfmt == 1) {
++    RiscVZvtMatmul(RiscVZvtMatmulKind::kBf16, inst);
+     return;
+   }
+-  RiscVZvtMatmul(kind, inst);
++  TrapIllegalInstruction(state, inst);
  }
  
  }  // namespace mpact::sim::riscv
-diff --git a/riscv/riscv_zvt_instructions.h b/riscv/riscv_zvt_instructions.h
-index 94779de..6f85c42 100644
---- a/riscv/riscv_zvt_instructions.h
-+++ b/riscv/riscv_zvt_instructions.h
-@@ -13,8 +13,8 @@
- // limitations under the License.
- 
- // Semantic functions for the RISC-V Vector Matrix Extension (Zvt / "VME",
--// spec v0.3). This header declares the matrix configuration instructions
--// (Zvtbase, spec 15.1.1.4). Tile move/load/store and the matrix-multiply
-+// spec). This header declares the matrix configuration instructions
-+// (Zvtbase, spec 12.1.1.4). Tile move/load/store and the matrix-multiply
- // instructions are added in their respective translation units.
- 
- #ifndef THIRD_PARTY_MPACT_RISCV_RISCV_ZVT_INSTRUCTIONS_H_
-@@ -27,9 +27,9 @@ namespace mpact::sim::riscv {
- using ::mpact::sim::generic::Instruction;
- 
- // KMAX (max inner dot-product depth) as a function of SEW in bits.
--// Per spec 15.1.1.4: KMAX = max(1, 32 / SEW). int8->4, bf16(16)->2, fp32->1.
-+// Per spec 12.1.1.4: KMAX = max(1, 32 / SEW). int8->4, bf16(16)->2, fp32->1.
- inline int RiscVZvtKmax(int sew_bits) {
--  return sew_bits >= 32 ? 1 : (32 / sew_bits);
-+  return sew_bits <= 0 ? 0 : (sew_bits >= 32 ? 1 : (32 / sew_bits));
- }
- 
- // Matrix configuration instructions (Zvtbase). All write the constrained
-@@ -48,6 +48,7 @@ void RiscVZvtMsetTn(const Instruction* inst);
- void RiscVZvtMsetTm(const Instruction* inst);
- //   msettk rd, rs1     : sets mtype.tk. (K is inner dimension)
- void RiscVZvtMsetTk(const Instruction* inst);
-+void RiscVZvtMsetMtypei(const Instruction* inst);
- 
- // Tile manipulation instructions (Zvtbase).
- //   vtzero mtd         : zeroes the tm x tn submatrix of tile mtd.
-@@ -64,7 +65,7 @@ void RiscVZvtVtle(int eew_bits, const Instruction* inst);
- void RiscVZvtVtse(int eew_bits, const Instruction* inst);
- 
- // Matrix-multiply instructions: C[m,n] += sum_k A[k,m] * B[k,n], with C in a
--// tile and A/B sourced from vector register groups (spec 15.1.1.8).
-+// tile and A/B sourced from vector register groups (spec 12.1.1.8).
- // M is the number of rows of C, N is the number of columns of C, and
- // K is the inner dimension of the dot product.
- enum class RiscVZvtMatmulKind {
 diff --git a/riscv/riscv_zvt_state.cc b/riscv/riscv_zvt_state.cc
-index a00168d..4720d93 100644
+index d4a7b0b..eb36393 100644
 --- a/riscv/riscv_zvt_state.cc
 +++ b/riscv/riscv_zvt_state.cc
-@@ -31,6 +31,7 @@ namespace mpact::sim::riscv {
- 
- uint32_t RiscVMtypeCsr::AsUint32() { return matrix_state_->mtype(); }
- uint64_t RiscVMtypeCsr::AsUint64() { return matrix_state_->mtype(); }
-+void RiscVMtypeCsr::Set(uint32_t value) { matrix_state_->set_mtype(value); }
- 
- absl::StatusOr<std::unique_ptr<RiscVZvtMatrixState>>
- RiscVZvtMatrixState::Create(
-@@ -79,7 +80,7 @@ int RiscVZvtMatrixState::sew_bytes() const {
-   return rv_vector == nullptr ? 1 : rv_vector->selected_element_width();
+@@ -59,6 +59,9 @@ uint64_t RiscVMtypeCsr::AsUint64() {
+   return matrix_state_->mtype();
  }
  
--// Transcribed verbatim from the Zvt v0.3 spec (15.1.1.1, "Tile Punning").
-+// Transcribed verbatim from the Zvt spec (12.1.1.1, "Tile Punning").
- int RiscVZvtMatrixState::Punning(int tile, int row, int col,
-                                  int tile_element_width) const {
-   const int kTileElements = tile_elements_;
++uint32_t RiscVMtypeCsr::GetUint32() { return matrix_state_->mtype(); }
++uint64_t RiscVMtypeCsr::GetUint64() { return matrix_state_->mtype(); }
++
+ void RiscVMtypeCsr::Write(uint32_t /*value*/) {
+   matrix_state_->riscv_state()->Trap(
+       /*is_interrupt=*/false, 0,
 diff --git a/riscv/riscv_zvt_state.h b/riscv/riscv_zvt_state.h
-index 40a1007..8f9d604 100644
+index af76568..401ef83 100644
 --- a/riscv/riscv_zvt_state.h
 +++ b/riscv/riscv_zvt_state.h
-@@ -13,12 +13,12 @@
- // limitations under the License.
- 
- // Architectural state for the RISC-V Vector Matrix Extension (Zvt / "VME",
--// spec v0.3, chapter 15.1). This is layered on top of the existing RISC-V
-+// spec, chapter 12.1). This is layered on top of the existing RISC-V
- // vector state: the matrix unit sources its A/B operands from vector registers
- // and accumulates results into the new square matrix "tile" state modeled here.
- //
--// NOTE: Zvt is a draft (v0.3) extension. The mtype CSR field positions below
--// follow the v0.3 manual (15.1.1.2). They are isolated as named constants so
-+// NOTE: Zvt is a draft extension. The mtype CSR field positions below
-+// follow the manual (12.1.1.2). They are isolated as named constants so
- // they can be adjusted if the encoding firms up.
- 
- #ifndef THIRD_PARTY_MPACT_RISCV_RISCV_ZVT_STATE_H_
-@@ -38,7 +38,7 @@
- 
- namespace mpact::sim::riscv {
- 
--// mtype CSR address (unprivileged, read-only). Spec 15.1.1.2.
-+// mtype CSR address (unprivileged, read-only). Spec 12.1.1.2.
- inline constexpr uint64_t kRiscVMtypeCsrIndex = 0xC23;
- 
- // mtype field layout (see note above re: draft status).
-@@ -53,10 +53,13 @@ inline constexpr uint32_t kMtypeTkShift = 5;
+@@ -54,6 +54,9 @@ inline constexpr uint32_t kMtypeTkShift = 5;
  inline constexpr uint32_t kMtypeTkMask = 0x7;
  inline constexpr uint32_t kMtypeTmShift = 10;
  inline constexpr uint32_t kMtypeTmMask = 0x3FFF;
@@ -1666,35 +1954,19 @@ index 40a1007..8f9d604 100644
  
  // Default tile-edge dimension (TE). The tile state is fixed at the
  // implementation maximum; the runtime-usable extents are bounded by tk/tm/tn.
--// Constraint (spec 15.1.1.1): TE a power of two, VLEN/4 >= TE >= 4. With
-+// Constraint (spec 12.1.1.1): TE a power of two, VLEN/4 >= TE >= 4. With
- // VLEN = 128 bits (kRiscVV2VectorByteLength = 16 bytes), VLEN/4 = 32.
- inline constexpr int kRiscVZvtDefaultTe = 32;
- 
-@@ -80,6 +83,10 @@ class RiscVMtypeCsr : public ::mpact::sim::riscv::RiscVSimpleCsr<uint32_t> {
+@@ -81,6 +84,8 @@ class RiscVMtypeCsr : public ::mpact::sim::riscv::RiscVSimpleCsr<uint32_t> {
    // Overrides: read the live value from the matrix state.
    uint32_t AsUint32() override;
    uint64_t AsUint64() override;
-+  uint32_t GetUint32() override { return AsUint32(); }
-+  uint64_t GetUint64() override { return AsUint64(); }
-+  void Set(uint32_t value) override;
-+  void Set(uint64_t value) override { Set(static_cast<uint32_t>(value)); }
++  uint32_t GetUint32() override;
++  uint64_t GetUint64() override;
  
-   [[nodiscard]] RiscVZvtMatrixState* matrix_state() const {
-     return matrix_state_;
-@@ -110,8 +117,22 @@ class RiscVZvtMatrixState {
+   // Software writes to mtype are illegal; they must trap.
+   void Write(uint32_t value) override;
+@@ -124,6 +129,11 @@ class RiscVZvtMatrixState {
      return state_;
    }
  
-+  void MarkDirty() {
-+    if (state_ != nullptr) state_->MarkMatrixDirty();
-+  }
-+  void MarkInitial() {
-+    if (state_ != nullptr) state_->MarkMatrixInitial();
-+  }
-+  bool IsMatrixStatusOff() const {
-+    return state_ != nullptr && state_->IsMatrixStatusOff();
-+  }
 +  const uint8_t* raw_tile_bytes(int ptile) const {
 +    auto span = tile_buffer_->Get<uint8_t>();
 +    return &span[ptile * tile_elements_ * tile_elements_];
@@ -1702,22 +1974,4 @@ index 40a1007..8f9d604 100644
 +
    // Byte offset into tile_buffer_ for element (tile,row,col) at the given tile
    // element width `tile_element_width` (in bits: 8/16/32/64). Transcribed
--  // verbatim from the Zvt v0.3 spec (15.1.1.1, "Tile Punning"). `tile` is the
-+  // verbatim from the Zvt spec (12.1.1.1, "Tile Punning"). `tile` is the
-   // named tile index (0..15); `tile_element_width` selects the aliasing scheme.
-   int Punning(int tile, int row, int col, int tile_element_width) const;
-@@ -134,7 +155,13 @@ class RiscVZvtMatrixState {
- 
-   // mtype accessors. The mtype value is held here; the CSR is a read-only view.
-   [[nodiscard]] uint32_t mtype() const { return mtype_; }
--  void set_mtype(uint32_t value) { mtype_ = value; }
-+  void set_mtype(uint32_t value) {
-+    if ((value & kMtypeMtwidenMask) == 0) {
-+      mtype_ = 0;
-+    } else {
-+      mtype_ = value & kMtypeValidMask;
-+    }
-+  }
- 
-   // Decoded mtype fields.
-   [[nodiscard]] int mtwiden() const {
+   // verbatim from the Zvt v0.4 spec ("Tile Punning"). `tile` is the

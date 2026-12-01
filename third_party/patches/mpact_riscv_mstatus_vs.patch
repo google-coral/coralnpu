@@ -1,5 +1,5 @@
 diff --git a/riscv/riscv_f_instructions.cc b/riscv/riscv_f_instructions.cc
-index 27d7726..3df3614 100644
+index 1d718f1..8de8b2a 100644
 --- a/riscv/riscv_f_instructions.cc
 +++ b/riscv/riscv_f_instructions.cc
 @@ -151,9 +151,13 @@ void RiscVIFlwChild(const Instruction* instruction) {
@@ -87,10 +87,10 @@ index 337d201..ed1a5bb 100644
  
    // FP CSRs.
 diff --git a/riscv/riscv_instruction_helpers.h b/riscv/riscv_instruction_helpers.h
-index 1e8813d..74a86cc 100644
+index 94193a4..d798caf 100644
 --- a/riscv/riscv_instruction_helpers.h
 +++ b/riscv/riscv_instruction_helpers.h
-@@ -451,9 +451,13 @@ inline void RiscVBinaryNaNBoxOp(
+@@ -453,9 +453,13 @@ inline void RiscVBinaryNaNBoxOp(
      int shift = 8 * (sizeof(RegValue) - sizeof(Result));
      reg_value = (reg_value << shift) | dest_u_value;
      reg->data_buffer()->template Set<RegValue>(0, reg_value);
@@ -106,7 +106,7 @@ index 1e8813d..74a86cc 100644
  }
  
  // Generic helper function for unary instructions with NaN boxing.
-@@ -477,9 +481,13 @@ inline void RiscVUnaryNaNBoxOp(const Instruction* instruction,
+@@ -479,9 +483,13 @@ inline void RiscVUnaryNaNBoxOp(const Instruction* instruction,
      int shift = 8 * (sizeof(DstRegValue) - sizeof(Result));
      reg_value = (reg_value << shift) | dest_u_value;
      reg->data_buffer()->template Set<DstRegValue>(0, reg_value);
@@ -122,7 +122,7 @@ index 1e8813d..74a86cc 100644
  }
  
  // Generic helper function for unary floating point instructions. The main
-@@ -528,9 +536,10 @@ inline void RiscVUnaryFloatNaNBoxOp(const Instruction* instruction,
+@@ -530,9 +538,10 @@ inline void RiscVUnaryFloatNaNBoxOp(const Instruction* instruction,
      int shift = 8 * (sizeof(DstRegValue) - sizeof(Result));
      reg_value = (reg_value << shift) | dest_u_value;
      reg->data_buffer()->template Set<DstRegValue>(0, reg_value);
@@ -135,7 +135,7 @@ index 1e8813d..74a86cc 100644
  }
  
  // Generic helper function for floating op instructions that do not require
-@@ -562,6 +571,7 @@ inline void RiscVUnaryFloatOp(const Instruction* instruction,
+@@ -564,6 +573,7 @@ inline void RiscVUnaryFloatOp(const Instruction* instruction,
        static_cast<generic::RegisterDestinationOperand<UInt>*>(dest);
    auto* reg = reg_dest->GetRegister();
    reg->data_buffer()->template Set<Result>(0, dest_value);
@@ -143,7 +143,7 @@ index 1e8813d..74a86cc 100644
  }
  
  // Generic helper function for floating op instructions that do not require
-@@ -598,6 +608,7 @@ inline void RiscVUnaryFloatWithFflagsOp(
+@@ -600,6 +610,7 @@ inline void RiscVUnaryFloatWithFflagsOp(
    auto* flag_db = instruction->Destination(1)->AllocateDataBuffer();
    flag_db->Set<uint32_t>(0, flag);
    flag_db->Submit();
@@ -151,7 +151,7 @@ index 1e8813d..74a86cc 100644
  }
  
  // Helper to correct RMM (Round to Nearest, Ties to Max Magnitude) rounding
-@@ -677,9 +688,10 @@ inline void RiscVBinaryFloatNaNBoxOp(const Instruction* instruction,
+@@ -679,9 +690,10 @@ inline void RiscVBinaryFloatNaNBoxOp(const Instruction* instruction,
      int shift = 8 * (sizeof(Register) - sizeof(Result));
      reg_value = (reg_value << shift) | dest_u_value;
      reg->data_buffer()->template Set<Register>(0, reg_value);
@@ -164,7 +164,7 @@ index 1e8813d..74a86cc 100644
  }
  
  // Generic helper function for ternary floating point instructions.
-@@ -730,9 +742,10 @@ inline void RiscVTernaryFloatNaNBoxOp(const Instruction* instruction,
+@@ -732,9 +744,10 @@ inline void RiscVTernaryFloatNaNBoxOp(const Instruction* instruction,
      int shift = 8 * (sizeof(Register) - sizeof(Result));
      reg_value = (reg_value << shift) | dest_u_value;
      reg->data_buffer()->template Set<Register>(0, reg_value);
@@ -178,10 +178,10 @@ index 1e8813d..74a86cc 100644
  
  // Helper function to classify floating point values.
 diff --git a/riscv/riscv_register.cc b/riscv/riscv_register.cc
-index 41ee74a..360fde6 100644
+index e760826..e542200 100644
 --- a/riscv/riscv_register.cc
 +++ b/riscv/riscv_register.cc
-@@ -20,10 +20,12 @@
+@@ -21,10 +21,12 @@
  #include <string>
  #include <vector>
  
@@ -196,7 +196,7 @@ index 41ee74a..360fde6 100644
  
  namespace mpact {
  namespace sim {
-@@ -66,7 +68,7 @@ RV32VectorSourceOperand::RV32VectorSourceOperand(generic::RegisterBase* reg,
+@@ -67,7 +69,7 @@ RV32VectorSourceOperand::RV32VectorSourceOperand(generic::RegisterBase* reg,
      : op_name_(op_name) {
    if (reg == nullptr) return;
  
@@ -205,7 +205,7 @@ index 41ee74a..360fde6 100644
    vector_byte_size_ = vector_size_ * reg->element_size();
    group_size_ = 1;
    registers_.push_back(reg);
-@@ -144,13 +146,14 @@ RV32VectorTrueOperand::RV32VectorTrueOperand(RiscVState* state)
+@@ -154,13 +156,14 @@ RV32VectorTrueOperand::RV32VectorTrueOperand(RiscVState* state)
  RV32VectorDestinationOperand::RV32VectorDestinationOperand(
      absl::Span<generic::RegisterBase*> reg_span, int latency,
      std::string op_name)
@@ -224,7 +224,7 @@ index 41ee74a..360fde6 100644
    vector_size_ = reg_span[0]->shape()[0];
    vector_byte_size_ = vector_size_ * reg_span[0]->element_size();
    group_size_ = reg_span.size();
-@@ -173,14 +176,20 @@ RV32VectorDestinationOperand::RV32VectorDestinationOperand(
+@@ -183,14 +186,20 @@ RV32VectorDestinationOperand::RV32VectorDestinationOperand(
  
  RV32VectorDestinationOperand::RV32VectorDestinationOperand(
      absl::Span<generic::RegisterBase*> reg_span, int latency)
@@ -248,7 +248,7 @@ index 41ee74a..360fde6 100644
    vector_byte_size_ = vector_size_ * reg->element_size();
    group_size_ = 1;
    registers_.push_back(reg);
-@@ -224,6 +233,13 @@ void RV32VectorDestinationOperand::InitializeDataBuffer(int i, DataBuffer* db) {
+@@ -234,6 +243,13 @@ void RV32VectorDestinationOperand::InitializeDataBuffer(int i, DataBuffer* db) {
    db->set_destination(registers_[i]);
    db->set_latency(latency_);
    db->set_delay_line(delay_line_);
@@ -262,7 +262,7 @@ index 41ee74a..360fde6 100644
  }
  
  DataBuffer* RV32VectorDestinationOperand::CopyDataBuffer(int i) {
-@@ -236,6 +252,34 @@ std::any RV32VectorDestinationOperand::GetObject(int i) const {
+@@ -246,6 +262,34 @@ std::any RV32VectorDestinationOperand::GetObject(int i) const {
    return std::any(registers_[i]);
  }
  
@@ -298,10 +298,10 @@ index 41ee74a..360fde6 100644
  }  // namespace sim
  }  // namespace mpact
 diff --git a/riscv/riscv_register.h b/riscv/riscv_register.h
-index 1048b19..feaac0e 100644
+index 7730d44..eed084e 100644
 --- a/riscv/riscv_register.h
 +++ b/riscv/riscv_register.h
-@@ -39,7 +39,6 @@ using RV32Register = generic::Register<uint32_t>;
+@@ -40,7 +40,6 @@ using RV32Register = generic::Register<uint32_t>;
  using RV64Register = generic::Register<uint64_t>;
  
  using RVXRegister = RV32Register;
@@ -309,7 +309,7 @@ index 1048b19..feaac0e 100644
  
  // The RiscV vector registers are treated like a long bit string that can
  // be divided into byte, half word, word or double word quantities. RiscV
-@@ -144,9 +143,30 @@ class RV32VectorDestinationOperand
+@@ -148,9 +147,30 @@ class RV32VectorDestinationOperand
    std::string op_name_;
  };
  
@@ -344,7 +344,7 @@ index 1048b19..feaac0e 100644
  }  // namespace riscv
  }  // namespace sim
 diff --git a/riscv/riscv_state.cc b/riscv/riscv_state.cc
-index c0b3b7a..cc16d46 100644
+index 8a05c34..1c0f7c3 100644
 --- a/riscv/riscv_state.cc
 +++ b/riscv/riscv_state.cc
 @@ -53,7 +53,7 @@ struct CsrInfo<uint32_t> {
@@ -378,7 +378,7 @@ index 692356e..a38bf6b 100644
    int vstart = rv_vector->vstart();
    int start_reg = vstart / num_elements_per_vector;
 diff --git a/riscv/riscv_vector_state.cc b/riscv/riscv_vector_state.cc
-index f30434e..41ca351 100644
+index 168eaaf..ecfeea9 100644
 --- a/riscv/riscv_vector_state.cc
 +++ b/riscv/riscv_vector_state.cc
 @@ -16,9 +16,10 @@
@@ -393,19 +393,15 @@ index f30434e..41ca351 100644
  
  namespace mpact {
  namespace sim {
-@@ -91,7 +92,10 @@ RiscVVstart::RiscVVstart(RiscVVectorState* vector_state)
- 
- uint32_t RiscVVstart::AsUint32() { return vector_state_->vstart(); }
- 
--void RiscVVstart::Write(uint32_t value) { vector_state_->set_vstart(value); }
-+void RiscVVstart::Write(uint32_t value) {
-+  vector_state_->set_vstart(value);
+@@ -95,6 +96,7 @@ void RiscVVstart::Write(uint32_t value) {
+   const uint32_t vlen =
+       static_cast<uint32_t>(vector_state_->vector_register_byte_length()) * 8;
+   vector_state_->set_vstart(value < vlen ? static_cast<int>(value) : 0);
 +  vector_state_->MarkDirty();
-+}
+ }
  
  RiscVVxsat::RiscVVxsat(RiscVVectorState* vector_state)
-     : RiscVSimpleCsr<uint32_t>(kVxsatName, RiscVCsrEnum::kVxsat, kVxsatInitial,
-@@ -101,7 +105,10 @@ RiscVVxsat::RiscVVxsat(RiscVVectorState* vector_state)
+@@ -105,7 +107,10 @@ RiscVVxsat::RiscVVxsat(RiscVVectorState* vector_state)
  
  uint32_t RiscVVxsat::AsUint32() { return vector_state_->vxsat() ? 1 : 0; }
  
@@ -417,7 +413,7 @@ index f30434e..41ca351 100644
  
  RiscVVxrm::RiscVVxrm(RiscVVectorState* vector_state)
      : RiscVSimpleCsr<uint32_t>(kVxrmName, RiscVCsrEnum::kVxrm, kVxrmInitial,
-@@ -113,6 +120,7 @@ uint32_t RiscVVxrm::AsUint32() { return vector_state_->vxrm(); }
+@@ -117,6 +122,7 @@ uint32_t RiscVVxrm::AsUint32() { return vector_state_->vxrm(); }
  
  void RiscVVxrm::Write(uint32_t value) {
    vector_state_->set_vxrm(value & kVxrmWriteMask);
@@ -425,7 +421,7 @@ index f30434e..41ca351 100644
  }
  
  RiscVVcsr::RiscVVcsr(RiscVVectorState* vector_state)
-@@ -132,12 +140,15 @@ void RiscVVcsr::Write(uint32_t value) {
+@@ -136,12 +142,15 @@ void RiscVVcsr::Write(uint32_t value) {
    const uint32_t vxsat = value & 1;
    vector_state_->set_vxrm(vxrm);
    vector_state_->set_vxsat(vxsat);
@@ -442,7 +438,7 @@ index f30434e..41ca351 100644
        vl_csr_(this),
        vtype_csr_(this),
        vlenb_csr_(kVlenbName, RiscVCsrEnum::kVlenb, vector_register_byte_length_,
-@@ -159,28 +170,66 @@ RiscVVectorState::RiscVVectorState(RiscVState* state, int byte_length)
+@@ -163,37 +172,66 @@ RiscVVectorState::RiscVVectorState(RiscVState* state, int byte_length)
    LogIfError(state->csr_set()->AddCsr(&vcsr_csr_));
  }
  
@@ -460,17 +456,7 @@ index f30434e..41ca351 100644
  void RiscVVectorState::SetVectorType(uint32_t vtype) {
 -  static const int lmul8_values[8] = {8, 16, 32, 64, 0, 1, 2, 4};
 -  static const int sew_values[8] = {8, 16, 32, 64, 0, 0, 0, 0};
--  set_vtype(vtype);
--  // The vtype field is divided into the following fields:
--  // [2..0]: vector length multiplier.
--  // [5..3]: element width specifier.
--  // [6]:    vector tail agnostic bit.
--  // [7]:    vector mask agnostic bit.
--  // Extract the lmul.
--  set_vector_length_multiplier(lmul8_values[(vtype & 0b111)]);
--  // Extract the sew and convert from bits to bytes.
--  set_selected_element_width(sew_values[(vtype >> 3) & 0b111] >> 3);
--  // Extract the tail and mask agnostic flags.
+-  if (vtype & kIllegalVectorType) {
 +  static constexpr int kLmul8Values[8] = {8, 16, 32, 64, 0, 1, 2, 4};
 +  static constexpr int kSewValues[8] = {8, 16, 32, 64, 0, 0, 0, 0};
 +  static constexpr int kLmulMulValues[8] = {1, 2, 4, 8, 1, 1, 1, 1};
@@ -481,8 +467,8 @@ index f30434e..41ca351 100644
 +  uint32_t sew_bits = kSewValues[vsew_enc];
 +
 +  constexpr uint32_t kReservedMask = 0xFFFFFE00U;
-+  bool is_illegal =
-+      (vlmul_enc == 4) || (sew_bits == 0) || ((vtype & kReservedMask) != 0);
++  bool is_illegal = (vtype & kIllegalVectorType) || (vlmul_enc == 4) ||
++                    (sew_bits == 0) || ((vtype & kReservedMask) != 0);
 +
 +  if (!is_illegal) {
 +    if (static_cast<int>(sew_bits) > max_elen_) {
@@ -498,19 +484,30 @@ index f30434e..41ca351 100644
 +  }
 +
 +  if (is_illegal) {
-+    set_vtype(kVillBitMask);
-+    set_vector_length_multiplier(0);
-+    set_selected_element_width(0);
-+    set_vector_tail_agnostic(false);
-+    set_vector_mask_agnostic(false);
-+    max_vector_length_ = 0;
+     set_vtype(kIllegalVectorType);
+     set_vector_length_multiplier(0);
+     set_selected_element_width(0);
+     set_vector_tail_agnostic(false);
+     set_vector_mask_agnostic(false);
+     max_vector_length_ = 0;
 +    vector_length_ = 0;
 +    vstart_ = 0;
 +    MarkDirty();
-+    return;
-+  }
+     return;
+   }
+-  set_vtype(vtype);
+-  // The vtype field is divided into the following fields:
+-  // [2..0]: vector length multiplier.
+-  // [5..3]: element width specifier.
+-  // [6]:    vector tail agnostic bit.
+-  // [7]:    vector mask agnostic bit.
+-  // Extract the lmul.
+-  set_vector_length_multiplier(lmul8_values[(vtype & 0b111)]);
+-  // Extract the sew and convert from bits to bytes.
+-  set_selected_element_width(sew_values[(vtype >> 3) & 0b111] >> 3);
+-  // Extract the tail and mask agnostic flags.
 +
-+  set_vtype(vtype & ~kVillBitMask);
++  set_vtype(vtype & ~kIllegalVectorType);
 +  set_vector_length_multiplier(kLmul8Values[vlmul_enc]);
 +  set_selected_element_width(sew_bits >> 3);
    set_vector_tail_agnostic(static_cast<bool>((vtype >> 6) & 0b1));
@@ -524,7 +521,7 @@ index f30434e..41ca351 100644
  
  }  // namespace riscv
 diff --git a/riscv/riscv_vector_state.h b/riscv/riscv_vector_state.h
-index 1e5ff69..ae1edc1 100644
+index 0058942..1f464b9 100644
 --- a/riscv/riscv_vector_state.h
 +++ b/riscv/riscv_vector_state.h
 @@ -15,7 +15,7 @@
@@ -607,10 +604,10 @@ index 1e5ff69..ae1edc1 100644
  
   private:
    RiscVVectorState* const vector_state_;
-@@ -123,16 +145,30 @@ class RiscVVcsr : public RiscVSimpleCsr<uint32_t> {
+@@ -126,16 +148,30 @@ class RiscVVectorState {
+   // Bit 31 of vtype is the vill (vector illegal) bit.
+   static constexpr uint32_t kIllegalVectorType = 1U << 31;
  
- class RiscVVectorState {
-  public:
 -  RiscVVectorState(RiscVState* state, int byte_length);
 +  RiscVVectorState(RiscVState* state, int byte_length, int max_elen = 64);
  
@@ -642,7 +639,7 @@ index 1e5ff69..ae1edc1 100644
    bool vector_tail_agnostic() const { return vector_tail_agnostic_; }
    bool vector_mask_agnostic() const { return vector_mask_agnostic_; }
    int vector_length_multiplier() const { return vector_length_multiplier_; }
-@@ -142,14 +178,35 @@ class RiscVVectorState {
+@@ -145,14 +181,35 @@ class RiscVVectorState {
    void set_vector_exception() { vector_exception_ = true; }
    uint32_t vtype() const { return vtype_; }
    void set_vtype(uint32_t value) { vtype_ = value; }
@@ -680,7 +677,7 @@ index 1e5ff69..ae1edc1 100644
  
    const RiscVState* riscv_state() const { return state_; }
    RiscVState* riscv_state() { return state_; }
-@@ -167,9 +224,10 @@ class RiscVVectorState {
+@@ -170,9 +227,10 @@ class RiscVVectorState {
    void set_vector_mask_agnostic(bool value) { vector_mask_agnostic_ = value; }
  
    RiscVState* state_ = nullptr;
@@ -692,7 +689,7 @@ index 1e5ff69..ae1edc1 100644
    int vstart_ = 0;
    int max_vector_length_ = 0;
    int vector_length_ = 0;
-@@ -178,6 +236,7 @@ class RiscVVectorState {
+@@ -181,6 +239,7 @@ class RiscVVectorState {
    int selected_element_width_ = 1;
    bool vector_tail_agnostic_ = false;
    bool vector_mask_agnostic_ = false;
@@ -900,11 +897,11 @@ index c6e7f7c..ea6cb49 100644
 -  if ((value == *PrivilegeMode::kSupervisor) && !misa_->HasSupervisorMode())
 +  if ((value == *PrivilegeMode::kUser) &&
 +      (misa_ != nullptr && !misa_->HasUserMode())) {
-+    return;
+     return;
 +  }
 +  if ((value == *PrivilegeMode::kSupervisor) &&
 +      (misa_ != nullptr && !misa_->HasSupervisorMode())) {
-     return;
++    return;
 +  }
    SetterHelper<11, 0b11>(value);
  }

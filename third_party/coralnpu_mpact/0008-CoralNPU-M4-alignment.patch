@@ -1,727 +1,9 @@
-diff --git a/sim/coralnpu_m4_instructions.cc b/sim/coralnpu_m4_instructions.cc
-index 8127db3..d6255c1 100755
---- a/sim/coralnpu_m4_instructions.cc
-+++ b/sim/coralnpu_m4_instructions.cc
-@@ -52,16 +52,37 @@ void CoralNPUM4Vtle(int eew_bits,
-   auto* state = static_cast<::coralnpu::sim::CoralNPUM4State*>(
-       matrix_state->riscv_state());
-   auto* vector_state = state->rv_vector();
-+  if (eew_bits > vector_state->max_elen() || vector_state->is_vill() ||
-+      (state->mstatus() != nullptr &&
-+       state->mstatus()->vs() == ::mpact::sim::riscv::RiscVMStatus::kStatusOff) ||
-+      state->IsMatrixStatusOff() || !matrix_state->configured()) {
-+    ::mpact::sim::riscv::RiscVZvtVtle(eew_bits, inst);
-+    return;
-+  }
-   const uint64_t kBase =
-       ::mpact::sim::generic::GetInstructionSource<uint64_t>(inst, 0);
-   const int kElementSize = eew_bits / 8;
-   const int kCount = TileSubsetCount(matrix_state, vector_state, eew_bits);
--  if (!state->HasPermission(kBase, kCount * kElementSize,
--                            ::coralnpu::sim::MemoryPermission::kRead)) {
--    state->Trap(/*is_interrupt=*/false, kBase,
--                *::mpact::sim::riscv::ExceptionCode::kLoadAccessFault,
--                inst->address(), inst);
--    return;
-+  const int kVstart = vector_state->vstart();
-+  for (int i = kVstart; i < kCount; ++i) {
-+    const uint64_t kAddr =
-+        kBase + static_cast<uint64_t>(i) * kElementSize;
-+    if (!state->HasPermission(kAddr, kElementSize,
-+                              ::coralnpu::sim::MemoryPermission::kRead)) {
-+      uint64_t fault_addr = kAddr;
-+      for (int b = 0; b < kElementSize; ++b) {
-+        if (!state->HasPermission(kAddr + b, 1,
-+                                  ::coralnpu::sim::MemoryPermission::kRead)) {
-+          fault_addr = kAddr + b;
-+          break;
-+        }
-+      }
-+      vector_state->set_vstart(i);
-+      state->Trap(/*is_interrupt=*/false, fault_addr & ~0xFULL,
-+                  *::mpact::sim::riscv::ExceptionCode::kLoadAccessFault,
-+                  inst->address(), inst);
-+      return;
-+    }
-   }
- 
-   ::mpact::sim::riscv::RiscVZvtVtle(eew_bits, inst);
-@@ -75,16 +96,37 @@ void CoralNPUM4Vtse(int eew_bits,
-   auto* state = static_cast<::coralnpu::sim::CoralNPUM4State*>(
-       matrix_state->riscv_state());
-   auto* vector_state = state->rv_vector();
-+  if (eew_bits > vector_state->max_elen() || vector_state->is_vill() ||
-+      (state->mstatus() != nullptr &&
-+       state->mstatus()->vs() == ::mpact::sim::riscv::RiscVMStatus::kStatusOff) ||
-+      state->IsMatrixStatusOff() || !matrix_state->configured()) {
-+    ::mpact::sim::riscv::RiscVZvtVtse(eew_bits, inst);
-+    return;
-+  }
-   const uint64_t kBase =
-       ::mpact::sim::generic::GetInstructionSource<uint64_t>(inst, 0);
-   const int kElementSize = eew_bits / 8;
-   const int kCount = TileSubsetCount(matrix_state, vector_state, eew_bits);
--  if (!state->HasPermission(kBase, kCount * kElementSize,
--                            ::coralnpu::sim::MemoryPermission::kWrite)) {
--    state->Trap(/*is_interrupt=*/false, kBase,
--                *::mpact::sim::riscv::ExceptionCode::kStoreAccessFault,
--                inst->address(), inst);
--    return;
-+  const int kVstart = vector_state->vstart();
-+  for (int i = kVstart; i < kCount; ++i) {
-+    const uint64_t kAddr =
-+        kBase + static_cast<uint64_t>(i) * kElementSize;
-+    if (!state->HasPermission(kAddr, kElementSize,
-+                              ::coralnpu::sim::MemoryPermission::kWrite)) {
-+      uint64_t fault_addr = kAddr;
-+      for (int b = 0; b < kElementSize; ++b) {
-+        if (!state->HasPermission(kAddr + b, 1,
-+                                  ::coralnpu::sim::MemoryPermission::kWrite)) {
-+          fault_addr = kAddr + b;
-+          break;
-+        }
-+      }
-+      vector_state->set_vstart(i);
-+      state->Trap(/*is_interrupt=*/false, fault_addr & ~0xFULL,
-+                  *::mpact::sim::riscv::ExceptionCode::kStoreAccessFault,
-+                  inst->address(), inst);
-+      return;
-+    }
-   }
- 
-   ::mpact::sim::riscv::RiscVZvtVtse(eew_bits, inst);
-diff --git a/sim/coralnpu_m4_state.cc b/sim/coralnpu_m4_state.cc
-index 3ba9bbb..7cadb0b 100755
---- a/sim/coralnpu_m4_state.cc
-+++ b/sim/coralnpu_m4_state.cc
-@@ -23,6 +23,7 @@
- #include "sim/coralnpu_xstatus.h"
- #include "riscv/riscv_csr.h"
- #include "riscv/riscv_state.h"
-+#include "riscv/riscv_vector_state.h"
- #include "mpact/sim/util/memory/memory_interface.h"
- 
- namespace coralnpu::sim {
-@@ -39,7 +40,11 @@ CoralNPUM4State::CoralNPUM4State(
-           static_cast<uint64_t>(::mpact::sim::riscv::RiscVCsrEnum::kMStatus))
-       .IgnoreError();
- 
--  auto* new_mstatus = new CoralNPUMStatus(old_mstatus_val, this, misa());
-+  constexpr uint64_t kMsInitial =
-+      static_cast<uint64_t>(::mpact::sim::riscv::RiscVMStatus::kStatusInitial)
-+      << 29;
-+  auto* new_mstatus =
-+      new CoralNPUMStatus(old_mstatus_val | kMsInitial, this, misa());
-   csr_set()->AddCsr(new_mstatus).IgnoreError();
-   mstatus_ = new_mstatus;
- }
-@@ -49,6 +54,34 @@ CoralNPUM4State::~CoralNPUM4State() {
-   delete mstatus_;
- }
- 
-+void CoralNPUM4State::MarkMatrixDirty() {
-+  auto* ms = static_cast<CoralNPUMStatus*>(mstatus());
-+  if (ms != nullptr && ms->ms() != ::mpact::sim::riscv::RiscVMStatus::kStatusOff &&
-+      ms->ms() != ::mpact::sim::riscv::RiscVMStatus::kStatusDirty) {
-+    ms->set_ms(::mpact::sim::riscv::RiscVMStatus::kStatusDirty);
-+    ms->Submit();
-+  }
-+  if (rv_vector() != nullptr) {
-+    rv_vector()->MarkDirty();
-+  }
-+}
-+
-+void CoralNPUM4State::MarkMatrixInitial() {
-+  auto* ms = static_cast<CoralNPUMStatus*>(mstatus());
-+  if (ms != nullptr && ms->ms() != ::mpact::sim::riscv::RiscVMStatus::kStatusOff &&
-+      ms->ms() != ::mpact::sim::riscv::RiscVMStatus::kStatusInitial) {
-+    ms->set_ms(::mpact::sim::riscv::RiscVMStatus::kStatusInitial);
-+    ms->Submit();
-+  }
-+}
-+
-+bool CoralNPUM4State::IsMatrixStatusOff() const {
-+  auto* ms = static_cast<CoralNPUMStatus*>(
-+      const_cast<CoralNPUM4State*>(this)->mstatus());
-+  return ms != nullptr &&
-+         ms->ms() == ::mpact::sim::riscv::RiscVMStatus::kStatusOff;
-+}
-+
- namespace {
- inline uint64_t StretchMisa32(uint32_t value) {
-   uint64_t value64 = static_cast<uint64_t>(value);
-diff --git a/sim/coralnpu_m4_state.h b/sim/coralnpu_m4_state.h
-index b086035..6ff9b92 100755
---- a/sim/coralnpu_m4_state.h
-+++ b/sim/coralnpu_m4_state.h
-@@ -31,6 +31,10 @@ class CoralNPUM4State : public CoralNPUV2State {
-       ::mpact::sim::util::MemoryInterface* memory,
-       ::mpact::sim::util::AtomicMemoryOpInterface* atomic_memory = nullptr);
-   ~CoralNPUM4State() override;
-+
-+  void MarkMatrixDirty() override;
-+  void MarkMatrixInitial() override;
-+  bool IsMatrixStatusOff() const override;
- };
- 
- std::unique_ptr<CoralNPUM4State> CreateCoralNPUM4State(
-diff --git a/sim/coralnpu_simulator.cc b/sim/coralnpu_simulator.cc
-index 4fb59c6..6f032e6 100755
---- a/sim/coralnpu_simulator.cc
-+++ b/sim/coralnpu_simulator.cc
-@@ -148,13 +148,20 @@ CoralNPUSimulator::CoralNPUSimulator(const CoralNPUSimulatorOptions& options)
-       std::make_unique<RiscVFPState>(state_->csr_set(), state_.get());
-   state_->set_rv_fp(rv_fp_state_.get());
-   rvv_state_ = std::make_unique<RiscVVectorState>(state_.get(),
--                                                  kCoralNPUV2VectorByteLength);
-+                                                  kCoralNPUV2VectorByteLength,
-+                                                  /*max_elen=*/32);
-+  rvv_state_->SetVectorType(::mpact::sim::riscv::kVillBitMask);
-+  if (state_->mstatus() != nullptr) {
-+    state_->mstatus()->set_vs(::mpact::sim::riscv::RiscVMStatus::kStatusInitial);
-+    state_->mstatus()->Submit();
-+  }
- 
-   if (options_.architecture == Architecture::kM4) {
-     // The M4 generation adds the matrix tile state (and the mtype CSR, which
-     // the matrix state registers into the CSR set).
-     auto matrix_status =
--        ::mpact::sim::riscv::RiscVZvtMatrixState::Create(state_.get());
-+        ::mpact::sim::riscv::RiscVZvtMatrixState::Create(
-+            state_.get(), kCoralNPUV2VectorByteLength);
-     CHECK(matrix_status.ok())
-         << "Failed to create matrix state: " << matrix_status.status();
-     matrix_state_ = std::move(*matrix_status);
-diff --git a/sim/coralnpu_v2_instructions.cc b/sim/coralnpu_v2_instructions.cc
-index 1234567..89abcdef 100755
---- a/sim/coralnpu_v2_instructions.cc
-+++ b/sim/coralnpu_v2_instructions.cc
-@@ -110,10 +110,17 @@ bool CheckVectorAccess(CoralNPUV2State* state,
-                        uint32_t address, int size,
-                        MemoryPermission permission) {
-   if (!state->HasPermission(address, size, permission)) {
-+    uint32_t fault_addr = address;
-+    for (int b = 0; b < size; ++b) {
-+      if (!state->HasPermission(address + b, 1, permission)) {
-+        fault_addr = address + b;
-+        break;
-+      }
-+    }
-     ExceptionCode fault_exception_code = (permission == MemoryPermission::kRead)
-                                              ? ExceptionCode::kLoadAccessFault
-                                              : ExceptionCode::kStoreAccessFault;
--    state->Trap(/*is_interrupt=*/false, /*trap_value=*/address,
-+    state->Trap(/*is_interrupt=*/false, /*trap_value=*/fault_addr & ~0xFU,
-                 *fault_exception_code,
-                 /*epc=*/instruction->address(), instruction);
-     return false;
-@@ -172,7 +179,12 @@ bool ValidateVectorAccess(const Instruction* /*absl_nonnull*/ instruction,
-     if (src_masks != nullptr && !CheckVectorMask(src_masks, i)) {
-       continue;
-     }
--    if (!validator(state, i)) return false;
-+    if (!validator(state, i)) {
-+      if (!ignore_vstart) {
-+        rv_vector->set_vstart(i);
-+      }
-+      return false;
-+    }
-   }
-   return true;
- }
-diff --git a/sim/coralnpu_v2.bin_fmt b/sim/coralnpu_v2.bin_fmt
-index 45d29f7..9dd2ecc 100755
---- a/sim/coralnpu_v2.bin_fmt
-+++ b/sim/coralnpu_v2.bin_fmt
-@@ -261,6 +261,10 @@ format VConfig[32] : Inst32Format {
-     signed zimm10[10] = top12[9..0];
-     unsigned uimm5[5] = rs1;
-     unsigned rs2[5] = top12[4..0];
-+    unsigned mseti_hi[3] = top12[11..9];
-+    unsigned mseti_mid[3] = top12[7..5];
-+    unsigned subfunc[3] = top12[2..0];
-+    unsigned mseti_rs1_hi[3] = rs1[4..2];
- };
- 
- instruction group RiscVIInstBase32[32] : Inst32Format {
-diff --git a/sim/coralnpu_xstatus.h b/sim/coralnpu_xstatus.h
-index 5009c5b..2e3cfad 100755
---- a/sim/coralnpu_xstatus.h
-+++ b/sim/coralnpu_xstatus.h
-@@ -18,6 +18,7 @@
- #include <cstdint>
- 
- #include "riscv/riscv_misa.h"
-+#include "riscv/riscv_state.h"
- #include "riscv/riscv_xstatus.h"
- #include "mpact/sim/generic/arch_state.h"
- 
-@@ -44,6 +45,27 @@ class CoralNPUMStatus : public ::mpact::sim::riscv::RiscVMStatus {
-                   ::mpact::sim::riscv::RiscVMIsa* misa);
-   ~CoralNPUMStatus() override = default;
- 
-+  uint32_t GetUint32() override {
-+    uint32_t val = RiscVMStatus::GetUint32();
-+    if (((val >> 29) & 0b11) == kStatusDirty) {
-+      val |= static_cast<uint32_t>(kMstatusSdMaskRv32);
-+    }
-+    return val;
-+  }
-+
-+  uint64_t GetUint64() override {
-+    if (state() != nullptr &&
-+        static_cast<::mpact::sim::riscv::RiscVState*>(state())->xlen() ==
-+            ::mpact::sim::riscv::RiscVXlen::RV32) {
-+      return static_cast<uint64_t>(GetUint32());
-+    }
-+    uint64_t val = RiscVMStatus::GetUint64();
-+    if (((val >> 29) & 0b11) == kStatusDirty) {
-+      val |= kMstatusSdMaskRv64;
-+    }
-+    return val;
-+  }
-+
-   bool sd() {
-     return RiscVMStatus::sd() || ms() == 0b11 || vs() == 0b11 || fs() == 0b11 ||
-            xs() == 0b11;
-diff --git a/sim/test/coralnpu_m4_config_test.cc b/sim/test/coralnpu_m4_config_test.cc
-index be642b2..9133df8 100755
---- a/sim/test/coralnpu_m4_config_test.cc
-+++ b/sim/test/coralnpu_m4_config_test.cc
-@@ -123,7 +123,7 @@ TEST_F(CoralNPUM4ConfigTest, MsetMtypeInt8ConfigClampsTkTm) {
-   SetXReg(1, kMtype);  // rs1 = mtype
-   SetXReg(2, 0x0);     // rs2 = vtype: SEW=8, LMUL=1.
- 
--  Execute(MakeVConfig(0b100'0001, /*rs2=*/2, /*rs1=*/1, 0b111, /*rd=*/0));
-+  Execute(MakeVConfig(0b100'0010, /*rs2=*/2, /*rs1=*/1, 0b111, /*rd=*/0));
- 
-   // vl must be 0 after msetmtype.
-   EXPECT_EQ(rvv_->vector_length(), 0);
-@@ -140,7 +140,7 @@ TEST_F(CoralNPUM4ConfigTest, MsetMtypeInt8ConfigClampsTkTm) {
- TEST_F(CoralNPUM4ConfigTest, MsetMtypeUnconfiguredZeroesMtype) {
-   SetXReg(1, 0x0);  // mtwiden = 0.
-   SetXReg(2, 0x0);
--  Execute(MakeVConfig(0b100'0001, /*rs2=*/2, /*rs1=*/1, 0b111, /*rd=*/0));
-+  Execute(MakeVConfig(0b100'0010, /*rs2=*/2, /*rs1=*/1, 0b111, /*rd=*/0));
-   EXPECT_EQ(matrix_->mtype(), 0u);
-   EXPECT_FALSE(matrix_->configured());
- }
-@@ -151,12 +151,12 @@ TEST_F(CoralNPUM4ConfigTest, MsetTnSetsVlAndWritesRd) {
-   const uint32_t kMtype = 0x3 | (4u << 5) | (8u << 10);
-   SetXReg(1, kMtype);
-   SetXReg(2, 0x0);
--  Execute(MakeVConfig(0b100'0001, /*rs2=*/2, /*rs1=*/1, 0b111, /*rd=*/0));
-+  Execute(MakeVConfig(0b100'0010, /*rs2=*/2, /*rs1=*/1, 0b111, /*rd=*/0));
- 
-   // msettn x3, x4 with x4 = 10. Bound = min(10, VLMAX=16,
-   // EFFECTIVE_TILE_EDGE=32) = 10.
-   SetXReg(4, 10);
--  Execute(MakeVConfig(0b100'0010, /*rs2=*/0, /*rs1=*/4, 0b111, /*rd=*/3));
-+  Execute(MakeVConfig(0b100'0100, /*rs2=*/0, /*rs1=*/4, 0b111, /*rd=*/3));
-   EXPECT_EQ(rvv_->vector_length(), 10u);
-   EXPECT_EQ(GetXReg(3), 10u);
- }
-@@ -166,11 +166,11 @@ TEST_F(CoralNPUM4ConfigTest, MsetTkClampsToKmax) {
-   const uint32_t kMtype = 0x3 | (1u << 5) | (8u << 10);  // tk starts at 1.
-   SetXReg(1, kMtype);
-   SetXReg(2, 0x0);
--  Execute(MakeVConfig(0b100'0001, /*rs2=*/2, /*rs1=*/1, 0b111, /*rd=*/0));
-+  Execute(MakeVConfig(0b100'0010, /*rs2=*/2, /*rs1=*/1, 0b111, /*rd=*/0));
- 
-   // msettk x3, x4 with x4 = 7 -> clamped to KMAX = 4.
-   SetXReg(4, 7);
--  Execute(MakeVConfig(0b100'0010, /*rs2=*/2, /*rs1=*/4, 0b111, /*rd=*/3));
-+  Execute(MakeVConfig(0b100'0100, /*rs2=*/2, /*rs1=*/4, 0b111, /*rd=*/3));
-   EXPECT_EQ(matrix_->tile_k(), 4);
-   EXPECT_EQ(GetXReg(3), 4u);
- }
-@@ -178,10 +178,10 @@ TEST_F(CoralNPUM4ConfigTest, MsetTkClampsToKmax) {
- TEST_F(CoralNPUM4ConfigTest, MsetTnWhenUnconfigured) {
-   SetXReg(1, 0x0);  // mtwiden = 0
-   SetXReg(2, 0x0);
--  Execute(MakeVConfig(0b100'0001, /*rs2=*/2, /*rs1=*/1, 0b111, /*rd=*/0));
-+  Execute(MakeVConfig(0b100'0010, /*rs2=*/2, /*rs1=*/1, 0b111, /*rd=*/0));
- 
-   SetXReg(4, 10);
--  Execute(MakeVConfig(0b100'0010, /*rs2=*/0, /*rs1=*/4, 0b111,
-+  Execute(MakeVConfig(0b100'0100, /*rs2=*/0, /*rs1=*/4, 0b111,
-                       /*rd=*/3));  // msettn
-   EXPECT_EQ(rvv_->vector_length(), 10u);
-   EXPECT_EQ(GetXReg(3), 10u);
-@@ -190,10 +190,11 @@ TEST_F(CoralNPUM4ConfigTest, MsetTnWhenUnconfigured) {
- TEST_F(CoralNPUM4ConfigTest, MsetTmWhenUnconfigured) {
-   SetXReg(1, 0x0);  // mtwiden = 0
-   SetXReg(2, 0x0);
--  Execute(MakeVConfig(0b100'0001, /*rs2=*/2, /*rs1=*/1, 0b111, /*rd=*/0));
-+  Execute(MakeVConfig(0b100'0010, /*rs2=*/2, /*rs1=*/1, 0b111, /*rd=*/0));
- 
-+  SetXReg(3, 0x1357'9bdfu);
-   SetXReg(4, 10);
--  Execute(MakeVConfig(0b100'0010, /*rs2=*/1, /*rs1=*/4, 0b111,
-+  Execute(MakeVConfig(0b100'0100, /*rs2=*/1, /*rs1=*/4, 0b111,
-                       /*rd=*/3));  // msettm
-   EXPECT_EQ(matrix_->tile_m(), 0u);
--  EXPECT_EQ(GetXReg(3), 0u);
-+  EXPECT_EQ(GetXReg(3), 0x1357'9bdfu);
-@@ -202,13 +203,109 @@ TEST_F(CoralNPUM4ConfigTest, MsetTmWhenUnconfigured) {
- TEST_F(CoralNPUM4ConfigTest, MsetTkWhenUnconfigured) {
-   SetXReg(1, 0x0);  // mtwiden = 0
-   SetXReg(2, 0x0);
--  Execute(MakeVConfig(0b100'0001, /*rs2=*/2, /*rs1=*/1, 0b111, /*rd=*/0));
-+  Execute(MakeVConfig(0b100'0010, /*rs2=*/2, /*rs1=*/1, 0b111, /*rd=*/0));
- 
-+  SetXReg(3, 0x2468'ace0u);
-   SetXReg(4, 10);
--  Execute(MakeVConfig(0b100'0010, /*rs2=*/2, /*rs1=*/4, 0b111,
-+  Execute(MakeVConfig(0b100'0100, /*rs2=*/2, /*rs1=*/4, 0b111,
-                       /*rd=*/3));  // msettk
-   EXPECT_EQ(matrix_->tile_k(), 0u);
--  EXPECT_EQ(GetXReg(3), 0u);
-+  EXPECT_EQ(GetXReg(3), 0x2468'ace0u);
- }
- 
-+TEST_F(CoralNPUM4ConfigTest, MsetMtypeiDerivesVtypeAndLmul) {
-+  state_->mstatus()->set_vs(::mpact::sim::riscv::RiscVMStatus::kStatusInitial);
-+  state_->mstatus()->Submit();
-+  // Default TE=32, VLEN=128:
-+  // msetmtypei with uimm=3 (mtwiden=3), vsew=0 (SEW8) -> LMUL2 (16/8).
-+  Execute(0x8841f057);
-+  EXPECT_EQ(state_->mstatus()->vs(),
-+            ::mpact::sim::riscv::RiscVMStatus::kStatusDirty);
-+  EXPECT_EQ(rvv_->vector_length(), 0u);
-+  EXPECT_EQ(matrix_->mtwiden(), 3);
-+  EXPECT_EQ(rvv_->selected_element_width(), 1);  // 8-bit SEW
-+  EXPECT_EQ(rvv_->vector_length_multiplier(), 16);  // LMUL 2 (16/8)
-+
-+  // msetmtypei with uimm=2 (mtwiden=2), vsew=1 (SEW16) -> LMUL4 (32/8).
-+  Execute(0x88c17057);
-+  EXPECT_EQ(matrix_->mtwiden(), 2);
-+  EXPECT_EQ(rvv_->selected_element_width(), 2);  // 16-bit SEW
-+  EXPECT_EQ(rvv_->vector_length_multiplier(), 32);  // LMUL 4 (32/8)
-+
-+  // msetmtypei with uimm=1 (mtwiden=1), vsew=2 (SEW32) -> LMUL8 (64/8).
-+  Execute(0x8940f057);
-+  EXPECT_EQ(matrix_->mtwiden(), 1);
-+  EXPECT_EQ(rvv_->selected_element_width(), 4);  // 32-bit SEW
-+  EXPECT_EQ(rvv_->vector_length_multiplier(), 64);  // LMUL 8 (64/8)
-+
-+  // msetmtypei with uimm=0 (mtwiden=0, unconfigured) -> mtype=0.
-+  Execute(0x88407057);
-+  EXPECT_EQ(matrix_->mtype(), 0u);
-+  EXPECT_FALSE(matrix_->configured());
-+}
-+
-+TEST_F(CoralNPUM4ConfigTest, MtypeMasksReservedBitsAndValidatesAltfmt) {
-+  // Non-zero reserved bits (31:24, 9:8, 4:2) in rs1 when mtwiden != 0
-+  // set vtype.vill = 1 and mtype = 0 per Zvt v0.4 §12.1.1.4.
-+  const uint32_t kReservedMtype =
-+      0xFF00031Cu | 0x3u | (2u << 5) | (4u << 10);
-+  SetXReg(1, kReservedMtype);
-+  SetXReg(2, 1u << 8);
-+  Execute(MakeVConfig(0b100'0010, /*rs2=*/2, /*rs1=*/1, 0b111, /*rd=*/0));
-+  EXPECT_TRUE(rvv_->is_vill());
-+  EXPECT_EQ(Mtype(), 0u);
-+
-+  // Valid mtype (mtwiden=3, tk=2, tm=4) with SEW=8 (vsew=0), altfmt=1 -> valid,
-+  // and marks mstatus.vs Dirty.
-+  state_->mstatus()->set_vs(::mpact::sim::riscv::RiscVMStatus::kStatusInitial);
-+  state_->mstatus()->Submit();
-+  SetXReg(1, 0x3u | (2u << 5) | (4u << 10));
-+  SetXReg(2, 1u << 8);
-+  Execute(MakeVConfig(0b100'0010, /*rs2=*/2, /*rs1=*/1, 0b111, /*rd=*/0));
-+  EXPECT_FALSE(rvv_->is_vill());
-+  EXPECT_EQ(Mtype(), 0x3u | (2u << 5) | (4u << 10));
-+  EXPECT_EQ(state_->mstatus()->vs(),
-+            ::mpact::sim::riscv::RiscVMStatus::kStatusDirty);
-+
-+  // Unconfigured (mtwiden=0) ignores upper rs1 bits, zeroes mtype, and
-+  // preserves valid altfmt=1 (SEW=16) per v0.4.
-+  SetXReg(1, 0xFF00031Cu);
-+  SetXReg(2, (1u << 8) | (1u << 3));
-+  Execute(MakeVConfig(0b100'0010, /*rs2=*/2, /*rs1=*/1, 0b111, /*rd=*/0));
-+  EXPECT_FALSE(rvv_->is_vill());
-+  EXPECT_EQ(rvv_->vtype() & (1u << 8), 1u << 8);
-+  EXPECT_EQ(Mtype(), 0u);
-+
-+  // SEW=32 (vsew=2) with altfmt=1 is illegal -> sets vill=1 and mtype=0.
-+  SetXReg(1, 0x1u | (1u << 5) | (4u << 10));
-+  SetXReg(2, (1u << 8) | (2u << 3));
-+  Execute(MakeVConfig(0b100'0010, /*rs2=*/2, /*rs1=*/1, 0b111, /*rd=*/0));
-+  EXPECT_TRUE(rvv_->is_vill());
-+  EXPECT_EQ(Mtype(), 0u);
-+
-+  // msettn when vill == 1 writes 0 to vl and rd, and clears vstart.
-+  rvv_->set_vstart(5);
-+  SetXReg(4, 8);
-+  Execute(MakeVConfig(0b100'0100, /*rs2=*/0, /*rs1=*/4, 0b111, /*rd=*/3));
-+  EXPECT_EQ(rvv_->vector_length(), 0u);
-+  EXPECT_EQ(GetXReg(3), 0u);
-+  EXPECT_EQ(rvv_->vstart(), 0u);
-+
-+  // When mstatus.vs == Off, msetmtype and msetmtypei trap with illegal inst.
-+  bool trapped = false;
-+  state_->set_on_trap(
-+      [&trapped](bool, uint64_t, uint64_t, uint64_t,
-+                 const ::mpact::sim::generic::Instruction*) -> bool {
-+        trapped = true;
-+        return true;
-+      });
-+  state_->mstatus()->set_vs(::mpact::sim::riscv::RiscVMStatus::kStatusOff);
-+  state_->mstatus()->Submit();
-+  Execute(MakeVConfig(0b100'0010, /*rs2=*/2, /*rs1=*/1, 0b111, /*rd=*/0));
-+  EXPECT_TRUE(trapped);
-+  trapped = false;
-+  Execute(0x8841f057);
-+  EXPECT_TRUE(trapped);
-+}
-+
- }  // namespace
-diff --git a/sim/test/coralnpu_m4_encoding_test.cc b/sim/test/coralnpu_m4_encoding_test.cc
-index f84e0f7..0a4a03e 100755
---- a/sim/test/coralnpu_m4_encoding_test.cc
-+++ b/sim/test/coralnpu_m4_encoding_test.cc
-@@ -60,29 +60,29 @@ class CoralNPUM4EncodingTest : public ::testing::Test {
- };
- 
- TEST_F(CoralNPUM4EncodingTest, DecodesMsetmtype) {
--  // func7 == 0b100'0001, func3 == 0b111.
--  EXPECT_EQ(Decode(MakeVConfig(0b100'0001, /*rs2=*/2, /*rs1=*/1, 0b111,
-+  // func7 == 0b100'0010, func3 == 0b111.
-+  EXPECT_EQ(Decode(MakeVConfig(0b100'0010, /*rs2=*/2, /*rs1=*/1, 0b111,
-                                /*rd=*/0)),
-             OpcodeEnum::kMsetmtype);
- }
- 
- TEST_F(CoralNPUM4EncodingTest, DecodesMsettn) {
--  // func7 == 0b100'0010, rs2 == 0.
--  EXPECT_EQ(Decode(MakeVConfig(0b100'0010, /*rs2=*/0, /*rs1=*/1, 0b111,
-+  // func7 == 0b100'0100, rs2 == 0.
-+  EXPECT_EQ(Decode(MakeVConfig(0b100'0100, /*rs2=*/0, /*rs1=*/1, 0b111,
-                                /*rd=*/2)),
-             OpcodeEnum::kMsettn);
- }
- 
- TEST_F(CoralNPUM4EncodingTest, DecodesMsettm) {
--  // func7 == 0b100'0010, rs2 == 1.
--  EXPECT_EQ(Decode(MakeVConfig(0b100'0010, /*rs2=*/1, /*rs1=*/1, 0b111,
-+  // func7 == 0b100'0100, rs2 == 1.
-+  EXPECT_EQ(Decode(MakeVConfig(0b100'0100, /*rs2=*/1, /*rs1=*/1, 0b111,
-                                /*rd=*/2)),
-             OpcodeEnum::kMsettm);
- }
- 
- TEST_F(CoralNPUM4EncodingTest, DecodesMsettk) {
--  // func7 == 0b100'0010, rs2 == 2.
--  EXPECT_EQ(Decode(MakeVConfig(0b100'0010, /*rs2=*/2, /*rs1=*/1, 0b111,
-+  // func7 == 0b100'0100, rs2 == 2.
-+  EXPECT_EQ(Decode(MakeVConfig(0b100'0100, /*rs2=*/2, /*rs1=*/1, 0b111,
-                                /*rd=*/2)),
-             OpcodeEnum::kMsettk);
- }
-diff --git a/sim/test/coralnpu_m4_ops_test.cc b/sim/test/coralnpu_m4_ops_test.cc
-index 3a22b12..5ff4789 100755
---- a/sim/test/coralnpu_m4_ops_test.cc
-+++ b/sim/test/coralnpu_m4_ops_test.cc
-@@ -148,7 +148,7 @@ class CoralNPUM4OpsTest : public ::testing::Test {
-   void Configure(uint32_t mtype, uint32_t vtype, int tn) {
-     SetXReg(1, mtype);
-     SetXReg(2, vtype);
--    Execute(MakeVConfig(0b100'0001, /*rs2=*/2, /*rs1=*/1, 0b111, /*rd=*/0));
-+    Execute(MakeVConfig(0b100'0010, /*rs2=*/2, /*rs1=*/1, 0b111, /*rd=*/0));
-     rvv_->set_vector_length(tn);
-   }
- 
-@@ -206,8 +206,9 @@ TEST_F(CoralNPUM4OpsTest, Vtfmm_Fp32Matmul) {
- 
- // bf16 x bf16 -> fp32, K=2.
- TEST_F(CoralNPUM4OpsTest, VtfmmAlt_Bf16Matmul) {
--  // mtype: mtwiden=2 (TWIDEN=2), tk=2, tm=2. vtype: SEW=16 (vsew=001).
--  Configure(/*mtype=*/0x2 | (2u << 5) | (2u << 10), /*vtype=*/(0b001u << 3),
-+  // mtype: mtwiden=2 (TWIDEN=2), tk=2, tm=2. vtype: SEW=16 (vsew=001), altfmt=1.
-+  Configure(/*mtype=*/0x2 | (2u << 5) | (2u << 10),
-+            /*vtype=*/(1u << 8) | (0b001u << 3),
-             /*tn=*/2);
-   ASSERT_EQ(matrix_->tile_k(), 2);
- 
-@@ -444,4 +445,101 @@ TEST_F(CoralNPUM4OpsTest, VtseVtle64RoundTrip) {
-             static_cast<int64_t>(0x3333333344444444ll));
- }
- 
-+TEST_F(CoralNPUM4OpsTest, VstartPrestartUndisturbedAndMatmulTraps) {
-+  Configure(/*mtype=*/0x3 | (2u << 5) | (2u << 10), /*vtype=*/0, /*tn=*/4);
-+  for (int i = 0; i < 4; i++) {
-+    matrix_->SetElem<uint8_t>(0, 0, i, 8, static_cast<uint8_t>(100 + i));
-+  }
-+  SetVreg<uint8_t>(8, {1, 2, 3, 4});
-+  SetXReg(3, MakeTss(/*tile=*/0, /*pattern=*/0, /*index=*/0));
-+
-+  // vtmv.t.v with vstart=2 updates only elements [2, 3] and resets vstart=0.
-+  rvv_->set_vstart(2);
-+  Execute(MakeVArith(0b010'111, /*vs2=*/8, /*vs1=*/3, 0b110, /*vd=*/0));
-+  EXPECT_EQ(rvv_->vstart(), 0u);
-+  EXPECT_EQ((matrix_->GetElem<uint8_t>(0, 0, 0, 8)), 100);
-+  EXPECT_EQ((matrix_->GetElem<uint8_t>(0, 0, 1, 8)), 101);
-+  EXPECT_EQ((matrix_->GetElem<uint8_t>(0, 0, 2, 8)), 3);
-+  EXPECT_EQ((matrix_->GetElem<uint8_t>(0, 0, 3, 8)), 4);
-+
-+  // vtmv.v.t with vstart=2 leaves prestart elements [0, 1] in v24 undisturbed.
-+  SetVreg<uint8_t>(24, {55, 66, 77, 88});
-+  rvv_->set_vstart(2);
-+  Execute(MakeVArith(0b010'000, /*vs2=*/0b11111, /*vs1=*/3, 0b110, /*vd=*/24));
-+  EXPECT_EQ(rvv_->vstart(), 0u);
-+  auto [reg, unused] = state_->GetRegister<RVVectorRegister>("v24");
-+  auto* v24 = reg->data_buffer();
-+  EXPECT_EQ(v24->Get<uint8_t>(0), 55);
-+  EXPECT_EQ(v24->Get<uint8_t>(1), 66);
-+  EXPECT_EQ(v24->Get<uint8_t>(2), 3);
-+  EXPECT_EQ(v24->Get<uint8_t>(3), 4);
-+
-+  // Non-zero vstart on matmul traps.
-+  was_trap_handler_called_ = false;
-+  rvv_->set_vstart(1);
-+  Execute(MakeVMatrix(0b111'100, /*vs2=*/8, /*vs1=*/16, 0b000, /*mtd=*/1));
-+  EXPECT_TRUE(was_trap_handler_called_);
-+}
-+
-+TEST_F(CoralNPUM4OpsTest, AlignmentAndModeLegalityChecks) {
-+  Configure(/*mtype=*/0x3 | (2u << 5) | (2u << 10), /*vtype=*/0, /*tn=*/2);
-+
-+  // Unaligned destination tile (mt1 -> mtd = 0b00011) on TEW=32 matmul traps.
-+  was_trap_handler_called_ = false;
-+  Execute(MakeVMatrix(0b111'100, /*vs2=*/8, /*vs1=*/16, 0b000, /*mtd=*/3));
-+  EXPECT_TRUE(was_trap_handler_called_);
-+
-+  // vs2 % 8 >= 8/KMAX (for SEW=8, KMAX=4, 8/KMAX=2 -> vs2=10 has 10%8=2) traps.
-+  was_trap_handler_called_ = false;
-+  Execute(MakeVMatrix(0b111'100, /*vs2=*/10, /*vs1=*/16, 0b000, /*mtd=*/1));
-+  EXPECT_TRUE(was_trap_handler_called_);
-+
-+  // Executing vtfmm.tvv when configured for int8 (SEW=8, TWIDEN=4) traps.
-+  was_trap_handler_called_ = false;
-+  Execute(MakeVMatrix(0b111'100, /*vs2=*/8, /*vs1=*/16, 0b001, /*mtd=*/0));
-+  EXPECT_TRUE(was_trap_handler_called_);
-+}
-+
-+TEST_F(CoralNPUM4OpsTest, Vtmmu_Vtmms_Int16Matmul) {
-+  // 1. vtmmu.tvv (uint16 x uint16 -> int32) on mt0, including 0xFFFF*0xFFFF wrap.
-+  Configure(/*mtype=*/0x2 | (2u << 5) | (2u << 10), /*vtype=*/(0b001u << 3),
-+            /*tn=*/2);
-+  SetVreg<uint16_t>(8, {0xFFFFu, 2u});
-+  SetVreg<uint16_t>(12, {0xFFFFu, 4u});
-+  SetVreg<uint16_t>(16, {0xFFFFu, 6u});
-+  SetVreg<uint16_t>(20, {0xFFFFu, 8u});
-+  Execute(MakeVMatrix(0b111'100, /*vs2=*/8, /*vs1=*/16, 0b000, /*mtd=*/0));
-+  EXPECT_EQ((matrix_->GetElem<uint32_t>(0, 0, 0, 32)), 0xFFFC0002u);
-+  EXPECT_EQ((matrix_->GetElem<int32_t>(0, 1, 1, 32)), 2 * 6 + 4 * 8);
-+
-+  // 2. vtmms.tvv (int16 x int16 -> int32, altfmt=1) with TE=16 (LMUL=2) and
-+  // Half-Hi bases v2, v18.
-+  state_->csr_set()
-+      ->RemoveCsr(::mpact::sim::riscv::kRiscVMtypeCsrIndex)
-+      .IgnoreError();
-+  matrix_.reset();
-+  auto m16 = RiscVZvtMatrixState::Create(state_.get(), /*tile_elements=*/16);
-+  CHECK_OK(m16);
-+  matrix_ = std::move(*m16);
-+  Configure(/*mtype=*/0x2 | (2u << 5) | (2u << 10),
-+            /*vtype=*/(1u << 8) | (0b001u << 3), /*tn=*/2);
-+  SetVreg<int16_t>(2, {-3, 5});
-+  SetVreg<int16_t>(6, {7, -11});
-+  SetVreg<int16_t>(18, {13, -17});
-+  SetVreg<int16_t>(22, {-19, 23});
-+  Execute(MakeVMatrix(0b111'100, /*vs2=*/2, /*vs1=*/18, 0b000, /*mtd=*/9));
-+  EXPECT_EQ((matrix_->GetElem<int32_t>(4, 0, 0, 32)), (-3) * 13 + 7 * (-19));
-+  EXPECT_EQ((matrix_->GetElem<int32_t>(4, 0, 1, 32)), (-3) * (-17) + 7 * 23);
-+  EXPECT_EQ((matrix_->GetElem<int32_t>(4, 1, 0, 32)), 5 * 13 + (-11) * (-19));
-+  EXPECT_EQ((matrix_->GetElem<int32_t>(4, 1, 1, 32)), 5 * (-17) + (-11) * 23);
-+
-+  // Odd LMUL=2 base (vs2=3) and out-of-half-group base (vs2=4) trap at SEW=16.
-+  was_trap_handler_called_ = false;
-+  Execute(MakeVMatrix(0b111'100, /*vs2=*/3, /*vs1=*/18, 0b000, /*mtd=*/0));
-+  EXPECT_TRUE(was_trap_handler_called_);
-+  was_trap_handler_called_ = false;
-+  Execute(MakeVMatrix(0b111'100, /*vs2=*/4, /*vs1=*/18, 0b000, /*mtd=*/0));
-+  EXPECT_TRUE(was_trap_handler_called_);
-+}
-+
- }  // namespace
-diff --git a/sim/test/coralnpu_xstatus_test.cc b/sim/test/coralnpu_xstatus_test.cc
-index 697bd21..198bd14 100755
---- a/sim/test/coralnpu_xstatus_test.cc
-+++ b/sim/test/coralnpu_xstatus_test.cc
-@@ -96,28 +96,29 @@ TEST_F(CoralNPUXStatusTest, UpdateVsUpdatesSd) {
- }
- 
- TEST_F(CoralNPUXStatusTest, WriteMaskHonored) {
--  // Try writing all 1s via 32-bit Write. Only bits in coralnpu_write_mask_32_
--  // (0x607fffbb) should stick.
-+  // Try writing all 1s via 32-bit Write. Bits in coralnpu_write_mask_32_
-+  // stick, and setting VS to dirty dynamically reflects in SD (bit 31).
-   constexpr uint32_t kExpectedWriteMask32 = 0x607fffbbU;
-+  constexpr uint32_t kExpectedReadValue32 = kExpectedWriteMask32 | 0x8000'0000U;
-   mstatus_->Write(0xffff'ffffU);
- 
-   EXPECT_EQ(mstatus_->ms(), kMsDirty);
--  EXPECT_EQ(mstatus_->GetUint32(), kExpectedWriteMask32);
--  EXPECT_EQ(mstatus_->AsUint32(), kExpectedWriteMask32);
-+  EXPECT_EQ(mstatus_->GetUint32(), kExpectedReadValue32);
-+  EXPECT_EQ(mstatus_->AsUint32(), kExpectedReadValue32);
- }
- 
- TEST_F(CoralNPUXStatusTest, BaseSdTrueWhenMsOff) {
--  // Setting bit 31 via Set(uint32_t) stretches it to bit 63 in the 64-bit
--  // representation, making RiscVMStatus::sd() true while ms() remains kMsOff.
--  mstatus_->Set(0x8000'0000U);
-+  // Setting VS to dirty makes RiscVMStatus::sd() true while ms() remains kMsOff.
-+  mstatus_->set_vs(kMsDirty);
-+  mstatus_->Submit();
-   EXPECT_EQ(mstatus_->ms(), kMsOff);
-   EXPECT_TRUE(mstatus_->sd());
--  EXPECT_EQ(mstatus_->GetUint32(), 0x8000'0000U);
--  EXPECT_EQ(mstatus_->AsUint32(), 0x8000'0000U);
-+  EXPECT_NE(mstatus_->GetUint32() & 0x8000'0000U, 0U);
-+  EXPECT_NE(mstatus_->AsUint32() & 0x8000'0000U, 0U);
- }
- 
- TEST_F(CoralNPUXStatusTest, Uint32Constructor) {
--  constexpr uint32_t kInitialVal = (kMsDirty << 29) | 0x8000'0000U;
-+  constexpr uint32_t kInitialVal = (kMsDirty << 29);
-   CoralNPUMStatus mstatus32(kInitialVal, state_.get(), misa_.get());
-   EXPECT_EQ(mstatus32.ms(), kMsDirty);
-   EXPECT_TRUE(mstatus32.sd());
-@@ -129,11 +130,11 @@ TEST_F(CoralNPUXStatusTest, Uint32Constructor) {
- 
- TEST_F(CoralNPUXStatusTest, SetAndClearBits32) {
-   constexpr uint32_t kMsMask32 = 0b11U << 29;
--  // Attempt to set MS bits plus a read-only bit (bit 31). Only MS bits should
--  // be set because SetBits honors coralnpu_write_mask_32_.
-+  // Attempt to set MS bits plus a read-only bit (bit 31). MS=Dirty dynamically
-+  // reflects in SD (bit 31), and clearing MS to Clean clears SD.
-   mstatus_->SetBits((kMsDirty << 29) | 0x8000'0000U);
-   EXPECT_EQ(mstatus_->ms(), kMsDirty);
--  EXPECT_EQ(mstatus_->GetUint32() & 0x8000'0000U, 0U);
-+  EXPECT_EQ(mstatus_->GetUint32() & 0x8000'0000U, 0x8000'0000U);
-   EXPECT_EQ(mstatus_->GetUint32() & kMsMask32, kMsDirty << 29);
-   EXPECT_EQ(mstatus_->AsUint32() & kMsMask32, kMsDirty << 29);
- 
-diff --git a/sim/test/coralnpu_m4_state_test.cc b/sim/test/coralnpu_m4_state_test.cc
-index 1234567..89abcdef 100755
---- a/sim/test/coralnpu_m4_state_test.cc
-+++ b/sim/test/coralnpu_m4_state_test.cc
-@@ -33,7 +33,7 @@ using ::mpact::sim::util::FlatDemandMemory;
- 
- // The set of named tiles that exist for each TILE_ELEMENT_WIDTH, and the
- // effective tile edge (EFFECTIVE_TILE_EDGE) over which row/col indices are
--// valid. These come straight from the spec's tile-count table (15.1.1.1).
-+// valid. These come straight from the spec's tile-count table (12.1.1.1).
- struct TileElementWidthConfig {
-   int tile_element_width;
-   std::vector<int> tiles;
 diff --git a/sim/BUILD b/sim/BUILD
-index 1234567..89abcdef 100755
+index 163c110..6ddd0c7 100644
 --- a/sim/BUILD
 +++ b/sim/BUILD
-@@ -382,6 +382,9 @@ cc_library(
+@@ -381,9 +381,12 @@ cc_library(
+     copts = ["-O3"],
      deps = [
          "@abseil-cpp//absl/base",
 +        "@abseil-cpp//absl/strings",
@@ -731,7 +13,9 @@ index 1234567..89abcdef 100755
          "@com_google_mpact-riscv//riscv:riscv_state",
 +        "@com_google_mpact-riscv//riscv:riscv_v",
          "@mpact-sim//mpact/sim/generic:arch_state",
-@@ -469,6 +472,7 @@ mpact_isa_decoder(
+         "@mpact-sim//mpact/sim/generic:core",
+         "@mpact-sim//mpact/sim/generic:instruction",
+@@ -467,6 +470,7 @@ mpact_isa_decoder(
          "@com_google_mpact-riscv//riscv:riscv_bitmanip_instructions",
          "@com_google_mpact-riscv//riscv:riscv_g",
          "@com_google_mpact-riscv//riscv:riscv_v",
@@ -739,7 +23,7 @@ index 1234567..89abcdef 100755
      ],
  )
  
-@@ -556,6 +560,7 @@ mpact_isa_decoder(
+@@ -554,6 +558,7 @@ mpact_isa_decoder(
          "@com_google_mpact-riscv//riscv:riscv_bitmanip_instructions",
          "@com_google_mpact-riscv//riscv:riscv_g",
          "@com_google_mpact-riscv//riscv:riscv_v",
@@ -748,10 +32,10 @@ index 1234567..89abcdef 100755
      ],
  )
 diff --git a/sim/coralnpu_m3.bin_fmt b/sim/coralnpu_m3.bin_fmt
-index 1234567..89abcdef 100755
+index 8684512..a861a6c 100644
 --- a/sim/coralnpu_m3.bin_fmt
 +++ b/sim/coralnpu_m3.bin_fmt
-@@ -160,4 +160,13 @@
+@@ -160,4 +160,13 @@ instruction group RiscVZve32fInst32[32] : Inst32Format {
  
  instruction group RiscVZvfbfminInst32_M3[32] : Inst32Format {
    fcvt_bf16_s : RType : func7 == 0b010'0010, rs2 == 0b01000, opcode == 0b101'0011;
@@ -766,7 +50,7 @@ index 1234567..89abcdef 100755
 +  vfwmaccbf16_vf   : VArith : func6 == 0b111'011, func3 == 0b101, opcode == 0b101'0111;
  }
 diff --git a/sim/coralnpu_m3.isa b/sim/coralnpu_m3.isa
-index 1234567..89abcdef 100755
+index f7d0182..92470fa 100644
 --- a/sim/coralnpu_m3.isa
 +++ b/sim/coralnpu_m3.isa
 @@ -13,10 +13,12 @@
@@ -782,9 +66,7 @@ index 1234567..89abcdef 100755
    #include "sim/coralnpu_m3_instructions.h"
  }
  
-@@ -350,6 +352,33 @@ slot riscv_zvfbfmin {
-   default size = 4;
-   opcodes {
+@@ -352,6 +354,33 @@ slot riscv_zvfbfmin {
      fcvt_bf16_s{: frs1, rm : frd, fflags},
        disasm: "fcvt.bf16.s", "%frd, %frs1",
        semfunc: "&::coralnpu::sim::CoralNPUFcvtBf16S";
@@ -816,29 +98,14 @@ index 1234567..89abcdef 100755
 +      disasm: "vfwmaccbf16.vf", "%vd, %vs2, %frs1, %vmask",
 +      semfunc: "&::coralnpu::sim::CoralNPUVfwmaccbf16vf";
    }
-diff --git a/sim/coralnpu_m3_instructions.h b/sim/coralnpu_m3_instructions.h
-index 1234567..89abcdef 100755
---- a/sim/coralnpu_m3_instructions.h
-+++ b/sim/coralnpu_m3_instructions.h
-@@ -33,6 +33,13 @@ using ::mpact::sim::generic::Instruction;
- // Destination operand 0: floating point destination register.
- // Destination operand 1: fflags/fcsr destination register.
- void CoralNPUFcvtBf16S(Instruction* inst);
-+void CoralNPUFcvtSBf16(Instruction* inst);
-+void CoralNPUFmvXH(Instruction* inst);
-+void CoralNPUFmvHX(Instruction* inst);
-+void CoralNPUVfwcvtbf16(Instruction* inst);
-+void CoralNPUVfncvtbf16(Instruction* inst);
-+void CoralNPUVfwmaccbf16vv(Instruction* inst);
-+void CoralNPUVfwmaccbf16vf(Instruction* inst);
- 
- }  // namespace coralnpu::sim
+ }
  
 diff --git a/sim/coralnpu_m3_instructions.cc b/sim/coralnpu_m3_instructions.cc
-index 1234567..89abcdef 100755
+index 469b7c8..c6edb0b 100644
 --- a/sim/coralnpu_m3_instructions.cc
 +++ b/sim/coralnpu_m3_instructions.cc
-@@ -19,11 +19,24 @@
+@@ -18,13 +18,26 @@
+ 
  #include "sim/coralnpu_m3_instructions.h"
  
 +#include <algorithm>
@@ -862,9 +129,9 @@ index 1234567..89abcdef 100755
  #include "riscv/riscv_state.h"
 +#include "riscv/riscv_vector_state.h"
  #include "mpact/sim/generic/data_buffer.h"
-@@ -188,6 +201,695 @@ void CoralNPUFcvtBf16S(Instruction* inst) {
-   auto* fflags_db = inst->Destination(1)->AllocateDataBuffer();
-   fflags_db->Set<uint32_t>(0, fflags);
+ #include "mpact/sim/generic/register.h"
+ #include "mpact/sim/generic/type_helpers.h"
+@@ -190,4 +203,694 @@ void CoralNPUFcvtBf16S(Instruction* inst) {
    fflags_db->Submit();
  }
  
@@ -1557,12 +824,31 @@ index 1234567..89abcdef 100755
 +  CoralNPUVfwmaccbf16(Vfwmaccbf16OperandType::kScalar, inst);
 +}
 +
++
  }  // namespace coralnpu::sim
+diff --git a/sim/coralnpu_m3_instructions.h b/sim/coralnpu_m3_instructions.h
+index de3ab62..20fa602 100644
+--- a/sim/coralnpu_m3_instructions.h
++++ b/sim/coralnpu_m3_instructions.h
+@@ -33,6 +33,13 @@ using ::mpact::sim::generic::Instruction;
+ // Destination operand 0: floating point destination register.
+ // Destination operand 1: fflags/fcsr destination register.
+ void CoralNPUFcvtBf16S(Instruction* inst);
++void CoralNPUFcvtSBf16(Instruction* inst);
++void CoralNPUFmvXH(Instruction* inst);
++void CoralNPUFmvHX(Instruction* inst);
++void CoralNPUVfwcvtbf16(Instruction* inst);
++void CoralNPUVfncvtbf16(Instruction* inst);
++void CoralNPUVfwmaccbf16vv(Instruction* inst);
++void CoralNPUVfwmaccbf16vf(Instruction* inst);
+ 
+ }  // namespace coralnpu::sim
+ 
 diff --git a/sim/coralnpu_m4.bin_fmt b/sim/coralnpu_m4.bin_fmt
-index 1234567..89abcdef 100755
+index e3c5757..413120a 100644
 --- a/sim/coralnpu_m4.bin_fmt
 +++ b/sim/coralnpu_m4.bin_fmt
-@@ -52,6 +52,7 @@ decoder CoralNPUM4 {
+@@ -69,6 +69,7 @@ decoder CoralNPUM4 {
      RiscVZbbImmInst32,
      RiscVPrivInst32,
      CoralNPUV2CustomInst32,
@@ -1570,18 +856,309 @@ index 1234567..89abcdef 100755
      RiscVZvtInst32,
    };
  };
-diff --git a/sim/coralnpu_m3.isa b/sim/coralnpu_m3.isa
-index 1234567..89abcdef 100755
---- a/sim/coralnpu_m3.isa
-+++ b/sim/coralnpu_m3.isa
-@@ -99,8 +99,8 @@ slot coralnpu_vfp {
-     vfmv_vf{: frs1, vmask : vd},
-       disasm: "vfmv.vf", "%vd, %frs1, %vmask",
-       semfunc: "&::mpact::sim::riscv::Vfmvvf";
--    vfmerge_vf{: vs2, vs1, vmask : vd},
--      disasm: "vfmerge.vf", "%vd, %vs2, %vs1, %vmask",
-+    vfmerge_vf{: vs2, frs1, vmask : vd},
-+      disasm: "vfmerge.vf", "%vd, %vs2, %frs1, %vmask",
-       semfunc: "&::mpact::sim::riscv::Vfmerge";
-     vmfeq_vv{: vs2, vs1, vmask : vd},
-
+diff --git a/sim/coralnpu_m4_instructions.cc b/sim/coralnpu_m4_instructions.cc
+index 4b1cdd3..9cdff9c 100644
+--- a/sim/coralnpu_m4_instructions.cc
++++ b/sim/coralnpu_m4_instructions.cc
+@@ -30,14 +30,6 @@ using ::mpact::sim::generic::operator*;  // NOLINT(misc-unused-using-decls)
+ 
+ namespace {
+ 
+-// Bit field extraction constants for Tile Subset Specifier (TSS).
+-// Zvt v0.4 TSS layout: tile[30:27], pattern[26:24], index[23:0].
+-constexpr int kTssPatternShift = 24;
+-constexpr uint32_t kTssPatternMask = 0x7;
+-constexpr uint32_t kTssIndexMask = 0xFFFFFF;
+-// Pattern encodings > 1 (0 = row, 1 = col) are reserved in Zvt v0.4.
+-constexpr int kMaxValidTssPattern = 1;
+-
+ int TileSubsetCount(RiscVZvtMatrixState* matrix_state,
+                     RiscVVectorState* vector_state, int tile_element_width) {
+   const int effective_tile_elements = tile_element_width < 64
+@@ -47,42 +39,22 @@ int TileSubsetCount(RiscVZvtMatrixState* matrix_state,
+   return (vl < effective_tile_elements) ? vl : effective_tile_elements;
+ }
+ 
+-// Validates that the memory access specified by the tile subset specifier
+-// (TSS) and vector execution state falls within CoralNPU TCM boundaries and
+-// satisfies memory alignment and permission requirements. Traps on the
+-// instruction and returns false if validation fails; returns true otherwise.
++// Validates that the memory access specified by the vector execution state
++// falls within CoralNPU TCM boundaries and satisfies memory permissions.
++// Traps with per-element vstart and 16-byte aligned mtval on access fault.
+ bool CheckMemoryAccessBoundaryAndAlignment(
+     coralnpu::sim::CoralNPUM4State* state, RiscVZvtMatrixState* matrix_state,
+     const ::mpact::sim::generic::Instruction* inst, int eew_bits,
+     coralnpu::sim::MemoryPermission perm) {
+-  // TODO(b/582423748): Deduplicate TSS decoding, vstart bounds, and alignment
+-  // checks with generic RiscVZvtVtle and RiscVZvtVtse in
+-  // third_party/mpact_riscv/riscv_zvt_instructions.cc in a follow-up CL (e.g.,
+-  // by sharing helpers or introducing a memory-permission callback).
+-  // TSS decoding
+-  uint32_t tss_enc =
+-      ::mpact::sim::generic::GetInstructionSource<uint32_t>(inst, 1);
+-  int pattern = (tss_enc >> kTssPatternShift) & kTssPatternMask;
+-  uint32_t index = tss_enc & kTssIndexMask;
+-  const int effective_tile_elements = eew_bits < 64
+-                                          ? matrix_state->tile_elements()
+-                                          : matrix_state->tile_elements() / 2;
+-  // 1: Reserved TSS verification
+-  // TODO(b/582423729): Decide whether to mask reserved TSS bits (pattern mod 2,
+-  // index mod ETE) to match CoralNPU RTL (zvt_ctrl.sv) or retain the
+-  // illegal-instruction trap during RTL co-simulation bringup.
+-  if (pattern > kMaxValidTssPattern || index >= effective_tile_elements) {
+-    state->Trap(
+-        /*is_interrupt=*/false, /*trap_value=*/0,
+-        *ExceptionCode::kIllegalInstruction, inst->address(), inst);
+-    return false;
++  auto* vector_state = state->rv_vector();
++  if (eew_bits > vector_state->max_elen() || vector_state->is_vill() ||
++      (state->mstatus() != nullptr &&
++       state->mstatus()->vs() == RiscVMStatus::kStatusOff)) {
++    return true;
+   }
+ 
+-  auto* vector_state = state->rv_vector();
+   const int count = TileSubsetCount(matrix_state, vector_state, eew_bits);
+   const int vstart = vector_state->vstart();
+-
+-  // 2: Zero-length (vstart >= count) check
+   if (vstart >= count) {
+     return true;
+   }
+@@ -90,33 +62,26 @@ bool CheckMemoryAccessBoundaryAndAlignment(
+   const uint64_t base =
+       ::mpact::sim::generic::GetInstructionSource<uint64_t>(inst, 0);
+   const int element_size = eew_bits / 8;
+-  const uint64_t vstart_addr = base + vstart * element_size;
+ 
+-  // 3: Alignment checks
+-  if (element_size > 1 && (vstart_addr % element_size) != 0) {
+-    state->Trap(
+-        /*is_interrupt=*/false, vstart_addr,
+-        *(perm == coralnpu::sim::MemoryPermission::kRead
+-              ? ExceptionCode::kLoadAddressMisaligned
+-              : ExceptionCode::kStoreAddressMisaligned),
+-        inst->address(), inst);
+-    return false;
+-  }
+-
+-  // 4: Access boundaries
+-  // TODO(b/582423553): In a follow-up CL, replace this single-range check with
+-  // a per-element loop from vstart to count - 1 to report the exact faulting
+-  // element address (xtval) and index (vstart) on mid-transfer access faults
+-  // per Zvt v0.4 §12.1.1.6 and RVV §17.1.
+-  if (!state->HasPermission(vstart_addr, (count - vstart) * element_size,
+-                            perm)) {
+-    state->Trap(
+-        /*is_interrupt=*/false, vstart_addr,
+-        *(perm == coralnpu::sim::MemoryPermission::kRead
+-              ? ExceptionCode::kLoadAccessFault
+-              : ExceptionCode::kStoreAccessFault),
+-        inst->address(), inst);
+-    return false;
++  for (int i = vstart; i < count; ++i) {
++    const uint64_t addr = base + static_cast<uint64_t>(i) * element_size;
++    if (!state->HasPermission(addr, element_size, perm)) {
++      uint64_t fault_addr = addr;
++      for (int b = 0; b < element_size; ++b) {
++        if (!state->HasPermission(addr + b, 1, perm)) {
++          fault_addr = addr + b;
++          break;
++        }
++      }
++      vector_state->set_vstart(i);
++      state->Trap(
++          /*is_interrupt=*/false, fault_addr & ~0xFULL,
++          *(perm == coralnpu::sim::MemoryPermission::kRead
++                ? ExceptionCode::kLoadAccessFault
++                : ExceptionCode::kStoreAccessFault),
++          inst->address(), inst);
++      return false;
++    }
+   }
+   return true;
+ }
+diff --git a/sim/coralnpu_m4_state.cc b/sim/coralnpu_m4_state.cc
+index 3ba9bbb..fb63c28 100644
+--- a/sim/coralnpu_m4_state.cc
++++ b/sim/coralnpu_m4_state.cc
+@@ -39,7 +39,11 @@ CoralNPUM4State::CoralNPUM4State(
+           static_cast<uint64_t>(::mpact::sim::riscv::RiscVCsrEnum::kMStatus))
+       .IgnoreError();
+ 
+-  auto* new_mstatus = new CoralNPUMStatus(old_mstatus_val, this, misa());
++  constexpr uint64_t kMsInitial =
++      static_cast<uint64_t>(::mpact::sim::riscv::RiscVMStatus::kStatusInitial)
++      << 29;
++  auto* new_mstatus =
++      new CoralNPUMStatus(old_mstatus_val | kMsInitial, this, misa());
+   csr_set()->AddCsr(new_mstatus).IgnoreError();
+   mstatus_ = new_mstatus;
+ }
+diff --git a/sim/coralnpu_simulator.cc b/sim/coralnpu_simulator.cc
+index 70245d7..1488091 100644
+--- a/sim/coralnpu_simulator.cc
++++ b/sim/coralnpu_simulator.cc
+@@ -148,13 +148,19 @@ CoralNPUSimulator::CoralNPUSimulator(const CoralNPUSimulatorOptions& options)
+       std::make_unique<RiscVFPState>(state_->csr_set(), state_.get());
+   state_->set_rv_fp(rv_fp_state_.get());
+   rvv_state_ = std::make_unique<RiscVVectorState>(state_.get(),
+-                                                  kCoralNPUV2VectorByteLength);
++                                                  kCoralNPUV2VectorByteLength,
++                                                  /*max_elen=*/32);
++  rvv_state_->SetVectorType(::mpact::sim::riscv::kVillBitMask);
++  if (state_->mstatus() != nullptr) {
++    state_->mstatus()->set_vs(::mpact::sim::riscv::RiscVMStatus::kStatusInitial);
++    state_->mstatus()->Submit();
++  }
+ 
+   if (options_.architecture == Architecture::kM4) {
+     // The M4 generation adds the matrix tile state (and the mtype CSR, which
+     // the matrix state registers into the CSR set).
+-    auto matrix_status =
+-        ::mpact::sim::riscv::RiscVZvtMatrixState::Create(state_.get());
++    auto matrix_status = ::mpact::sim::riscv::RiscVZvtMatrixState::Create(
++        state_.get(), kCoralNPUV2VectorByteLength);
+     CHECK(matrix_status.ok())
+         << "Failed to create matrix state: " << matrix_status.status();
+     matrix_state_ = std::move(*matrix_status);
+diff --git a/sim/coralnpu_v2_instructions.cc b/sim/coralnpu_v2_instructions.cc
+index cc9ba1e..ae4324e 100644
+--- a/sim/coralnpu_v2_instructions.cc
++++ b/sim/coralnpu_v2_instructions.cc
+@@ -110,10 +110,17 @@ bool CheckVectorAccess(CoralNPUV2State* state,
+                        uint32_t address, int size,
+                        MemoryPermission permission) {
+   if (!state->HasPermission(address, size, permission)) {
++    uint32_t fault_addr = address;
++    for (int b = 0; b < size; ++b) {
++      if (!state->HasPermission(address + b, 1, permission)) {
++        fault_addr = address + b;
++        break;
++      }
++    }
+     ExceptionCode fault_exception_code = (permission == MemoryPermission::kRead)
+                                              ? ExceptionCode::kLoadAccessFault
+                                              : ExceptionCode::kStoreAccessFault;
+-    state->Trap(/*is_interrupt=*/false, /*trap_value=*/address,
++    state->Trap(/*is_interrupt=*/false, /*trap_value=*/fault_addr & ~0xFU,
+                 *fault_exception_code,
+                 /*epc=*/instruction->address(), instruction);
+     return false;
+@@ -172,7 +179,12 @@ bool ValidateVectorAccess(const Instruction* /*absl_nonnull*/ instruction,
+     if (src_masks != nullptr && !CheckVectorMask(src_masks, i)) {
+       continue;
+     }
+-    if (!validator(state, i)) return false;
++    if (!validator(state, i)) {
++      if (!ignore_vstart) {
++        rv_vector->set_vstart(i);
++      }
++      return false;
++    }
+   }
+   return true;
+ }
+diff --git a/sim/coralnpu_xstatus.h b/sim/coralnpu_xstatus.h
+index 5009c5b..2e3cfad 100644
+--- a/sim/coralnpu_xstatus.h
++++ b/sim/coralnpu_xstatus.h
+@@ -18,6 +18,7 @@
+ #include <cstdint>
+ 
+ #include "riscv/riscv_misa.h"
++#include "riscv/riscv_state.h"
+ #include "riscv/riscv_xstatus.h"
+ #include "mpact/sim/generic/arch_state.h"
+ 
+@@ -44,6 +45,27 @@ class CoralNPUMStatus : public ::mpact::sim::riscv::RiscVMStatus {
+                   ::mpact::sim::riscv::RiscVMIsa* misa);
+   ~CoralNPUMStatus() override = default;
+ 
++  uint32_t GetUint32() override {
++    uint32_t val = RiscVMStatus::GetUint32();
++    if (((val >> 29) & 0b11) == kStatusDirty) {
++      val |= static_cast<uint32_t>(kMstatusSdMaskRv32);
++    }
++    return val;
++  }
++
++  uint64_t GetUint64() override {
++    if (state() != nullptr &&
++        static_cast<::mpact::sim::riscv::RiscVState*>(state())->xlen() ==
++            ::mpact::sim::riscv::RiscVXlen::RV32) {
++      return static_cast<uint64_t>(GetUint32());
++    }
++    uint64_t val = RiscVMStatus::GetUint64();
++    if (((val >> 29) & 0b11) == kStatusDirty) {
++      val |= kMstatusSdMaskRv64;
++    }
++    return val;
++  }
++
+   bool sd() {
+     return RiscVMStatus::sd() || ms() == 0b11 || vs() == 0b11 || fs() == 0b11 ||
+            xs() == 0b11;
+diff --git a/sim/test/coralnpu_xstatus_test.cc b/sim/test/coralnpu_xstatus_test.cc
+index 697bd21..d61a87c 100644
+--- a/sim/test/coralnpu_xstatus_test.cc
++++ b/sim/test/coralnpu_xstatus_test.cc
+@@ -96,24 +96,25 @@ TEST_F(CoralNPUXStatusTest, UpdateVsUpdatesSd) {
+ }
+ 
+ TEST_F(CoralNPUXStatusTest, WriteMaskHonored) {
+-  // Try writing all 1s via 32-bit Write. Only bits in coralnpu_write_mask_32_
+-  // (0x607fffbb) should stick.
++  // Try writing all 1s via 32-bit Write. Bits in coralnpu_write_mask_32_
++  // stick, and setting VS to dirty dynamically reflects in SD (bit 31).
+   constexpr uint32_t kExpectedWriteMask32 = 0x607fffbbU;
++  constexpr uint32_t kExpectedReadValue32 = kExpectedWriteMask32 | 0x8000'0000U;
+   mstatus_->Write(0xffff'ffffU);
+ 
+   EXPECT_EQ(mstatus_->ms(), kMsDirty);
+-  EXPECT_EQ(mstatus_->GetUint32(), kExpectedWriteMask32);
+-  EXPECT_EQ(mstatus_->AsUint32(), kExpectedWriteMask32);
++  EXPECT_EQ(mstatus_->GetUint32(), kExpectedReadValue32);
++  EXPECT_EQ(mstatus_->AsUint32(), kExpectedReadValue32);
+ }
+ 
+ TEST_F(CoralNPUXStatusTest, BaseSdTrueWhenMsOff) {
+-  // Setting bit 31 via Set(uint32_t) stretches it to bit 63 in the 64-bit
+-  // representation, making RiscVMStatus::sd() true while ms() remains kMsOff.
+-  mstatus_->Set(0x8000'0000U);
++  // Setting VS to dirty makes RiscVMStatus::sd() true while ms() remains kMsOff.
++  mstatus_->set_vs(kMsDirty);
++  mstatus_->Submit();
+   EXPECT_EQ(mstatus_->ms(), kMsOff);
+   EXPECT_TRUE(mstatus_->sd());
+-  EXPECT_EQ(mstatus_->GetUint32(), 0x8000'0000U);
+-  EXPECT_EQ(mstatus_->AsUint32(), 0x8000'0000U);
++  EXPECT_EQ(mstatus_->GetUint32() & 0x8000'0000U, 0x8000'0000U);
++  EXPECT_EQ(mstatus_->AsUint32() & 0x8000'0000U, 0x8000'0000U);
+ }
+ 
+ TEST_F(CoralNPUXStatusTest, Uint32Constructor) {
+@@ -129,11 +130,11 @@ TEST_F(CoralNPUXStatusTest, Uint32Constructor) {
+ 
+ TEST_F(CoralNPUXStatusTest, SetAndClearBits32) {
+   constexpr uint32_t kMsMask32 = 0b11U << 29;
+-  // Attempt to set MS bits plus a read-only bit (bit 31). Only MS bits should
+-  // be set because SetBits honors coralnpu_write_mask_32_.
++  // Attempt to set MS bits plus a read-only bit (bit 31). MS bits stick and
++  // SD dynamically reflects MS == Dirty.
+   mstatus_->SetBits((kMsDirty << 29) | 0x8000'0000U);
+   EXPECT_EQ(mstatus_->ms(), kMsDirty);
+-  EXPECT_EQ(mstatus_->GetUint32() & 0x8000'0000U, 0U);
++  EXPECT_EQ(mstatus_->GetUint32() & 0x8000'0000U, 0x8000'0000U);
+   EXPECT_EQ(mstatus_->GetUint32() & kMsMask32, kMsDirty << 29);
+   EXPECT_EQ(mstatus_->AsUint32() & kMsMask32, kMsDirty << 29);
+ 
+@@ -141,6 +142,7 @@ TEST_F(CoralNPUXStatusTest, SetAndClearBits32) {
+   // kMsClean (2).
+   mstatus_->ClearBits(0b01U << 29);
+   EXPECT_EQ(mstatus_->ms(), kMsClean);
++  EXPECT_EQ(mstatus_->GetUint32() & 0x8000'0000U, 0U);
+   EXPECT_FALSE(mstatus_->sd());
+ 
+   // Clear remaining MS bit (bit 30), transitioning to kMsOff (0).

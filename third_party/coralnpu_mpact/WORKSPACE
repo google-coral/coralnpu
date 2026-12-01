@@ -133,17 +133,17 @@ http_archive(
     repo_mapping = {
         "@abseil-cpp": "@com_google_absl",
     },
-    sha256 = "06d89e9604ea7cc743e0c32d5ab3cf798e22905da19ebb819143b3b4d0df676a",
-    strip_prefix = "mpact-riscv-e4f1e9c1b243954ff8388fd39019248b2ae7341a",
-    url = "https://github.com/google/mpact-riscv/archive/e4f1e9c1b243954ff8388fd39019248b2ae7341a.tar.gz",
+    sha256 = "52e3850c52439f8aa314265878ab12372416189bb2ce594d4259123efe087f80",
+    strip_prefix = "mpact-riscv-3351913edacf2d1d0255190b00b9902a9552debe",
+    url = "https://github.com/google/mpact-riscv/archive/3351913edacf2d1d0255190b00b9902a9552debe.tar.gz",
 )
 
 # MPACT-Sim repo
 http_archive(
     name = "mpact-sim",
-    sha256 = "2dc7e2463556f2e29bb6c2429833d9f672774dde79d4ced7f553703018c9e91c",
-    strip_prefix = "mpact-sim-9c43949f80bef9978654473d9703ac29de30bc34",
-    url = "https://github.com/google/mpact-sim/archive/9c43949f80bef9978654473d9703ac29de30bc34.tar.gz",
+    sha256 = "ec4485fecba6960c14419c7d2fe9e7b6bf837da5727f3ba57d6e886854c9beb0",
+    strip_prefix = "mpact-sim-11dfe5a8e841358b41e012bab1fc2fe18a229728",
+    url = "https://github.com/google/mpact-sim/archive/11dfe5a8e841358b41e012bab1fc2fe18a229728.tar.gz",
 )
 
 http_archive(
