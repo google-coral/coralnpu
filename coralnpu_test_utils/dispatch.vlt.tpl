@@ -11,5 +11,5 @@ public -module "{HDL_TOPLEVEL}" -var "reset"
 public -module "{HDL_TOPLEVEL}" -var "rst"
 public -module "{HDL_TOPLEVEL}" -var "rst_ni"
 
-// Expose only DispatchV2 io_* signals for DispatchMonitor
-public -module "DispatchV2" -var "io_*"
+// Expose DispatchV2 io_* as read-only for DispatchMonitor (not writable inputs).
+public_flat_rd -module "DispatchV2" -var "io_*"

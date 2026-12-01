@@ -74,9 +74,9 @@ Verilator VPI & Build Notes:
   (`dut.core.score.dispatch.io_inst_*`), Verilator requires VPI visibility on
   the `DispatchV2` module:
   - `coralnpu_test_utils/dispatch.vlt.tpl` adds
-    `public -module "DispatchV2" -var "io_*"` to selectively expose only
-    `DispatchV2`'s I/O ports to VPI without disabling Verilator optimizations
-    across the rest of the chip.
+    `public_flat_rd -module "DispatchV2" -var "io_*"` to expose `DispatchV2`
+    I/O ports as read-only to VPI so Verilator does not treat them as writable
+    external inputs.
   - `rvv_core_mini_axi_model` in `tests/cocotb/BUILD` sets
     `vlt_tpl = "//coralnpu_test_utils:dispatch.vlt.tpl"`, allowing all tests
     using `rvv_core_mini_axi_model` to access `DispatchMonitor` at full

@@ -16,12 +16,16 @@
 
 from collections import deque
 import unittest
+from unittest import mock
 
+import coralnpu_test_utils.core_mini_axi_interface as cmai
 from coralnpu_test_utils.core_mini_axi_interface import (
+    CoreMiniAxiInterface,
     _AxiHazardTracker,
     _AxiInFlightTracker,
     _HalfDuplexBusScheduler,
     _compute_beat_cycles,
+    _compute_elapsed_cycles,
     _validate_axi_bus_config,
 )
 
@@ -127,6 +131,20 @@ class BeatCyclesTest(unittest.TestCase):
         self.assertEqual(_compute_beat_cycles(1, 16), 1)
         self.assertEqual(_compute_beat_cycles(4, 8), 16)
         self.assertEqual(_compute_beat_cycles(0, 8), 1)
+
+
+class ElapsedCyclesTest(unittest.TestCase):
+    """Tests simulation-step to cycle-count conversion across idle parking."""
+
+    def test_exact_and_rounded_periods(self):
+        self.assertEqual(_compute_elapsed_cycles(1250, 1250), 1)
+        self.assertEqual(_compute_elapsed_cycles(1250 * 5001, 1250), 5001)
+        # Rounds to nearest integer cycle for non-exact step deltas.
+        self.assertEqual(_compute_elapsed_cycles(2501, 1250), 2)
+        self.assertEqual(_compute_elapsed_cycles(2499, 1250), 2)
+        # Clamps non-positive deltas or zero periods to at least 1 cycle.
+        self.assertEqual(_compute_elapsed_cycles(0, 1250), 1)
+        self.assertEqual(_compute_elapsed_cycles(5000, 0), 1)
 
 
 class InFlightTrackerTest(unittest.TestCase):
@@ -460,6 +478,263 @@ class HalfDuplexBusSchedulerTest(unittest.TestCase):
             self.assertEqual(completed_w, 4)
             self.assertEqual(inflight.inflight_tx, 0)
             self.assertFalse(sched.has_pending)
+
+
+class _AwaitableTrigger:
+    """Minimal awaitable that yields itself back to a manual coroutine driver."""
+
+    def __init__(self, kind, payload):
+        self.kind = kind
+        self.payload = payload
+
+    def __await__(self):
+        return (yield self)
+
+
+class _MockUnsignedValue(int):
+
+    def to_unsigned(self):
+        return int(self)
+
+
+class _MockSignal:
+
+    def __init__(self, name, value=0):
+        self.name = name
+        self.value = _MockUnsignedValue(value)
+
+
+class _MockQueue:
+
+    def __init__(self):
+        self.items = deque()
+
+    def empty(self):
+        return not self.items
+
+    def put_nowait(self, item):
+        self.items.append(item)
+
+    async def put(self, item):
+        self.items.append(item)
+
+
+class _MockDut:
+
+    def __init__(self):
+        self.io_aclk = _MockSignal("io_aclk", 0)
+        self.io_halted = _MockSignal("io_halted", 0)
+        self.io_fault = _MockSignal("io_fault", 0)
+        self.io_axi_slave_write_resp_ready = _MockSignal("slave_b_ready", 0)
+        self.io_axi_slave_read_data_ready = _MockSignal("slave_r_ready", 0)
+        self.io_axi_slave_write_resp_valid = _MockSignal("slave_b_valid", 0)
+        self.io_axi_slave_read_data_valid = _MockSignal("slave_r_valid", 0)
+        self.io_axi_master_read_addr_ready = _MockSignal("master_ar_ready", 0)
+        self.io_axi_master_write_addr_ready = _MockSignal("master_aw_ready", 0)
+        self.io_axi_master_write_data_ready = _MockSignal("master_w_ready", 0)
+        self.io_axi_master_read_addr_valid = _MockSignal("master_ar_valid", 0)
+        self.io_axi_master_write_addr_valid = _MockSignal("master_aw_valid", 0)
+        self.io_axi_master_write_data_valid = _MockSignal("master_w_valid", 0)
+        self.io_axi_master_read_addr_bits_id = _MockSignal("ar_id", 3)
+        self.io_axi_master_read_addr_bits_addr = _MockSignal(
+            "ar_addr", 0x20000000
+        )
+        self.io_axi_master_read_addr_bits_size = _MockSignal("ar_size", 4)
+        self.io_axi_master_read_addr_bits_len = _MockSignal("ar_len", 0)
+        self.io_axi_master_read_addr_bits_burst = _MockSignal("ar_burst", 1)
+
+
+def _make_stub_interface(max_tx=None, read_delay_cycles=0):
+    iface = CoreMiniAxiInterface.__new__(CoreMiniAxiInterface)
+    iface.dut = _MockDut()
+    iface.clock_ns = 1.25
+    iface.read_delay_cycles = read_delay_cycles
+    iface.write_delay_cycles = 0
+    iface.max_tx = max_tx
+    iface.ext_bus_width_bits = None
+    iface.check_hazards = True
+    iface._inflight = _AxiInFlightTracker(max_tx)
+    iface._hazard_tracker = _AxiHazardTracker(enabled=True)
+    iface._bus_scheduler = _HalfDuplexBusScheduler(
+        read_delay_cycles=read_delay_cycles
+    )
+    iface.master_rfifo = _MockQueue()
+    iface.master_bfifo = _MockQueue()
+    iface.slave_rfifo = _MockQueue()
+    iface.slave_bfifo = _MockQueue()
+    iface.emitted = []
+    iface._emit_read_beat = (
+        lambda ardata, beat_idx: iface.emitted.append((ardata, beat_idx))
+    )
+    iface._commit_write_tx = lambda write_tx: None
+    iface._reset_inflight_state()
+    return iface
+
+
+class MonitorIdleParkingAndWaitTest(unittest.TestCase):
+    """Tests _monitor_agent idle parking and event-driven signal waits."""
+
+    def _patch_cocotb(self, sim_time_box, period_steps=1250):
+        return mock.patch.multiple(
+            cmai,
+            RisingEdge=lambda sig: _AwaitableTrigger("rise", sig),
+            FallingEdge=lambda sig: _AwaitableTrigger("fall", sig),
+            First=lambda *trigs: _AwaitableTrigger("first", trigs),
+            Timer=lambda t, unit="step": _AwaitableTrigger("timer", t),
+            get_sim_steps=lambda val, unit: period_steps,
+            get_sim_time=lambda unit="step": sim_time_box[0],
+        )
+
+    def test_monitor_parks_and_advances_cycle_count_without_max_tx(self):
+        iface = _make_stub_interface(max_tx=None, read_delay_cycles=0)
+        sim_time = [0]
+        period = 1250
+        with self._patch_cocotb(sim_time, period):
+            coro = iface._monitor_agent()
+            trig = coro.send(None)
+            # Step 32 idle rising edges (cycles 0..31); should then park.
+            for cyc in range(32):
+                self.assertEqual(trig.kind, "rise")
+                self.assertIs(trig.payload, iface.dut.io_aclk)
+                sim_time[0] = cyc * period
+                iface.dut.io_aclk.value = _MockUnsignedValue(1)
+                trig = coro.send(None)
+
+            self.assertEqual(trig.kind, "first")
+            # Stay parked across 500 idle cycles; ARVALID rises at cycle 531.
+            sim_time[0] = (31 + 500) * period
+            iface.dut.io_aclk.value = _MockUnsignedValue(1)
+            iface.dut.io_axi_master_read_addr_valid.value = (
+                _MockUnsignedValue(1)
+            )
+            trig = coro.send(None)
+            self.assertEqual(trig.kind, "rise")
+            self.assertIs(trig.payload, iface.dut.io_aclk)
+
+            # Accept beat on the next RisingEdge (cycle 532).
+            sim_time[0] = (31 + 501) * period
+            trig = coro.send(None)
+            self.assertEqual(len(iface.emitted), 1)
+            ardata, beat_idx = iface.emitted[0]
+            self.assertEqual(ardata["accept_cycle"], 532)
+            self.assertEqual(beat_idx, 0)
+            self.assertEqual(iface._inflight.inflight_tx, 1)
+            coro.close()
+
+    def test_monitor_parks_and_grants_ready_with_max_tx_one(self):
+        iface = _make_stub_interface(max_tx=1, read_delay_cycles=0)
+        sim_time = [0]
+        period = 1250
+        with self._patch_cocotb(sim_time, period):
+            coro = iface._monitor_agent()
+            trig = coro.send(None)
+            # Step 32 idle cycles (each has RisingEdge + FallingEdge).
+            for cyc in range(32):
+                self.assertEqual(trig.kind, "rise")
+                sim_time[0] = cyc * period
+                iface.dut.io_aclk.value = _MockUnsignedValue(1)
+                trig = coro.send(None)
+                self.assertEqual(trig.kind, "fall")
+                sim_time[0] = cyc * period + period // 2
+                iface.dut.io_aclk.value = _MockUnsignedValue(0)
+                trig = coro.send(None)
+
+            self.assertEqual(trig.kind, "first")
+            self.assertEqual(
+                int(iface.dut.io_axi_master_read_addr_ready.value), 0
+            )
+
+            # ARVALID rises post-eval on cycle 531 while io_aclk == 1.
+            sim_time[0] = (31 + 500) * period
+            iface.dut.io_aclk.value = _MockUnsignedValue(1)
+            iface.dut.io_axi_master_read_addr_valid.value = (
+                _MockUnsignedValue(1)
+            )
+            trig = coro.send(None)
+            # Must await FallingEdge to assert ARREADY before next RisingEdge.
+            self.assertEqual(trig.kind, "fall")
+            sim_time[0] = (31 + 500) * period + period // 2
+            iface.dut.io_aclk.value = _MockUnsignedValue(0)
+            trig = coro.send(None)
+            self.assertEqual(
+                int(iface.dut.io_axi_master_read_addr_ready.value), 1
+            )
+            self.assertEqual(trig.kind, "rise")
+
+            # Accept beat on cycle 532.
+            sim_time[0] = (31 + 501) * period
+            iface.dut.io_aclk.value = _MockUnsignedValue(1)
+            trig = coro.send(None)
+            self.assertEqual(len(iface.emitted), 1)
+            self.assertEqual(iface.emitted[0][0]["accept_cycle"], 532)
+            self.assertEqual(iface._inflight.inflight_tx, 1)
+            coro.close()
+
+    def test_monitor_does_not_park_if_valid_rises_at_park_boundary(self):
+        iface = _make_stub_interface(max_tx=1, read_delay_cycles=0)
+        sim_time = [0]
+        period = 1250
+        with self._patch_cocotb(sim_time, period):
+            coro = iface._monitor_agent()
+            trig = coro.send(None)
+            for cyc in range(32):
+                self.assertEqual(trig.kind, "rise")
+                sim_time[0] = cyc * period
+                iface.dut.io_aclk.value = _MockUnsignedValue(1)
+                trig = coro.send(None)
+                self.assertEqual(trig.kind, "fall")
+                sim_time[0] = cyc * period + period // 2
+                iface.dut.io_aclk.value = _MockUnsignedValue(0)
+                if cyc == 31:
+                    # ARVALID rises on cycle 31 right as idle_cycles hits 32.
+                    iface.dut.io_axi_master_read_addr_valid.value = (
+                        _MockUnsignedValue(1)
+                    )
+                trig = coro.send(None)
+
+            # Must skip First() park and go straight to RisingEdge on cycle 32.
+            self.assertEqual(trig.kind, "rise")
+            self.assertEqual(
+                int(iface.dut.io_axi_master_read_addr_ready.value), 1
+            )
+            sim_time[0] = 32 * period
+            iface.dut.io_aclk.value = _MockUnsignedValue(1)
+            trig = coro.send(None)
+            self.assertEqual(len(iface.emitted), 1)
+            self.assertEqual(iface.emitted[0][0]["accept_cycle"], 32)
+            coro.close()
+
+    def test_wait_for_signal_high_events_and_timeout(self):
+        iface = _make_stub_interface()
+        sim_time = [1000]
+        period = 1250
+        with self._patch_cocotb(sim_time, period):
+            # Already high returns 0 without yielding.
+            iface.dut.io_halted.value = _MockUnsignedValue(1)
+            coro = iface.wait_for_halted(timeout_cycles=10)
+            with self.assertRaises(StopIteration) as ctx:
+                coro.send(None)
+            self.assertEqual(ctx.exception.value, 0)
+
+            # Wakes on RisingEdge after 7 cycles.
+            iface.dut.io_halted.value = _MockUnsignedValue(0)
+            coro = iface.wait_for_halted(timeout_cycles=10)
+            trig = coro.send(None)
+            self.assertEqual(trig.kind, "first")
+            sim_time[0] += 7 * period
+            iface.dut.io_halted.value = _MockUnsignedValue(1)
+            with self.assertRaises(StopIteration) as ctx:
+                coro.send(None)
+            self.assertEqual(ctx.exception.value, 7)
+
+            # Times out cleanly after deadline expires.
+            iface.dut.io_fault.value = _MockUnsignedValue(0)
+            coro = iface.wait_for_fault(timeout_cycles=5)
+            trig = coro.send(None)
+            self.assertEqual(trig.kind, "first")
+            sim_time[0] += 5 * period
+            with self.assertRaises(AssertionError):
+                coro.send(None)
 
 
 if __name__ == "__main__":

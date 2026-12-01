@@ -24,7 +24,8 @@ from coralnpu_test_utils.backdoor import backdoor_load
 from cocotb.clock import Clock
 from cocotb.handle import LogicObject, LogicArrayObject, Immediate
 from cocotb.queue import Queue
-from cocotb.triggers import Timer, ClockCycles, RisingEdge, FallingEdge
+from cocotb.triggers import Timer, ClockCycles, RisingEdge, FallingEdge, First
+from cocotb.utils import get_sim_steps, get_sim_time
 from elftools.elf.elffile import ELFFile
 
 
@@ -201,6 +202,13 @@ def _validate_axi_bus_config(
         max_tx,
         ext_bus_width_bits,
     )
+
+
+def _compute_elapsed_cycles(delta_steps: int, period_steps: int) -> int:
+    """Converts elapsed simulation steps between clock edges to cycle count."""
+    if period_steps <= 0:
+        return 1
+    return max(1, (delta_steps + period_steps // 2) // period_steps)
 
 
 def _compute_beat_cycles(
@@ -869,6 +877,16 @@ class CoreMiniAxiInterface:
         }
         self.master_bfifo.put_nowait(bdata)
 
+    def _update_master_ready(self) -> None:
+        ar_ready, aw_ready, w_ready = self._inflight.update_ready(
+            ar_valid=(self.dut.io_axi_master_read_addr_valid.value == 1),
+            aw_valid=(self.dut.io_axi_master_write_addr_valid.value == 1),
+            w_valid=(self.dut.io_axi_master_write_data_valid.value == 1),
+        )
+        self.dut.io_axi_master_read_addr_ready.value = int(ar_ready)
+        self.dut.io_axi_master_write_addr_ready.value = int(aw_ready)
+        self.dut.io_axi_master_write_data_ready.value = int(w_ready)
+
     async def _monitor_agent(self):
         self._reset_inflight_state()
         self.dut.io_axi_slave_write_resp_ready.value = 1
@@ -882,10 +900,44 @@ class CoreMiniAxiInterface:
         self.dut.io_axi_master_write_data_ready.value = int(
             self._inflight.w_ready
         )
+        valid_signals = (
+            self.dut.io_axi_slave_write_resp_valid,
+            self.dut.io_axi_slave_read_data_valid,
+            self.dut.io_axi_master_read_addr_valid,
+            self.dut.io_axi_master_write_addr_valid,
+            self.dut.io_axi_master_write_data_valid,
+        )
+        valid_edges = tuple(RisingEdge(sig) for sig in valid_signals)
+        clk_rising = RisingEdge(self.dut.io_aclk)
+        clk_falling = FallingEdge(self.dut.io_aclk)
+        period_steps = get_sim_steps(self.clock_ns, "ns")
+        idle_park_threshold = 32
+        idle_cycles = 0
+        park_rise_steps = 0
+        park_rise_cycle = 0
         while True:
-            await RisingEdge(self.dut.io_aclk)
-            cur_cycle = self._cycle
-            self._cycle += 1
+            if (idle_cycles >= idle_park_threshold
+                    and self._pending_r_complete == 0
+                    and self._pending_b_complete == 0
+                    and not any(sig.value == 1 for sig in valid_signals)):
+                await First(*valid_edges)
+                if self.max_tx is not None:
+                    if self.dut.io_aclk.value == 1:
+                        await clk_falling
+                    self._update_master_ready()
+                idle_cycles = 0
+                await clk_rising
+                cur_cycle = park_rise_cycle + _compute_elapsed_cycles(
+                    get_sim_time(unit="step") - park_rise_steps,
+                    period_steps,
+                )
+                self._cycle = cur_cycle + 1
+            else:
+                if idle_cycles >= idle_park_threshold:
+                    idle_cycles = 0
+                await clk_rising
+                cur_cycle = self._cycle
+                self._cycle += 1
 
             if self._pending_r_complete > 0:
                 self._inflight.on_r_complete(self._pending_r_complete)
@@ -896,8 +948,10 @@ class CoreMiniAxiInterface:
                 self._hazard_tracker.on_b_complete(self._pending_b_complete)
                 self._pending_b_complete = 0
 
+            any_valid = False
             # slave_bagent
             if self.dut.io_axi_slave_write_resp_valid.value == 1:
+                any_valid = True
                 try:
                     bdata = dict()
                     bdata["id"
@@ -910,6 +964,7 @@ class CoreMiniAxiInterface:
 
             # slave_ragent
             if self.dut.io_axi_slave_read_data_valid.value == 1:
+                any_valid = True
                 try:
                     rdata = dict()
                     val = self.dut.io_axi_slave_read_data_bits_data.value
@@ -935,89 +990,99 @@ class CoreMiniAxiInterface:
                     print("X seen in slave_ragent: " + str(e))
 
             # master_aragent
-            if (self.dut.io_axi_master_read_addr_valid.value == 1
-                    and self._inflight.ar_ready):
-                try:
-                    ardata = {
-                        "id":
-                        self.dut.io_axi_master_read_addr_bits_id.value.
-                        to_unsigned(),
-                        "addr":
-                        self.dut.io_axi_master_read_addr_bits_addr.value.
-                        to_unsigned(),
-                        "size":
-                        self.dut.io_axi_master_read_addr_bits_size.value.
-                        to_unsigned(),
-                        "len":
-                        self.dut.io_axi_master_read_addr_bits_len.value.
-                        to_unsigned(),
-                        "burst":
-                        self.dut.io_axi_master_read_addr_bits_burst.value.
-                        to_unsigned(),
-                        "accept_cycle":
-                        cur_cycle,
-                    }
-                except Exception as e:
-                    print("X seen in master_aragent: " + str(e))
-                    raise
-                self._hazard_tracker.on_ar_accept(
-                    ardata["id"], ardata["addr"], ardata["size"], ardata["len"]
-                )
-                self._inflight.on_ar_accept()
-                self._bus_scheduler.enqueue_read(ardata)
+            if self.dut.io_axi_master_read_addr_valid.value == 1:
+                any_valid = True
+                if self._inflight.ar_ready:
+                    try:
+                        ardata = {
+                            "id":
+                            self.dut.io_axi_master_read_addr_bits_id.value.
+                            to_unsigned(),
+                            "addr":
+                            self.dut.io_axi_master_read_addr_bits_addr.value.
+                            to_unsigned(),
+                            "size":
+                            self.dut.io_axi_master_read_addr_bits_size.value.
+                            to_unsigned(),
+                            "len":
+                            self.dut.io_axi_master_read_addr_bits_len.value.
+                            to_unsigned(),
+                            "burst":
+                            self.dut.io_axi_master_read_addr_bits_burst.value.
+                            to_unsigned(),
+                            "accept_cycle":
+                            cur_cycle,
+                        }
+                    except Exception as e:
+                        print("X seen in master_aragent: " + str(e))
+                        raise
+                    self._hazard_tracker.on_ar_accept(
+                        ardata["id"], ardata["addr"], ardata["size"],
+                        ardata["len"]
+                    )
+                    self._inflight.on_ar_accept()
+                    self._bus_scheduler.enqueue_read(ardata)
 
             # master_awagent
-            if (self.dut.io_axi_master_write_addr_valid.value == 1
-                    and self._inflight.aw_ready):
-                try:
-                    awdata = {
-                        "id":
-                        self.dut.io_axi_master_write_addr_bits_id.value.
-                        to_unsigned(),
-                        "addr":
-                        self.dut.io_axi_master_write_addr_bits_addr.value.
-                        to_unsigned(),
-                        "size":
-                        self.dut.io_axi_master_write_addr_bits_size.value.
-                        to_unsigned(),
-                        "len":
-                        self.dut.io_axi_master_write_addr_bits_len.value.
-                        to_unsigned(),
-                        "accept_cycle":
-                        cur_cycle,
-                    }
-                except Exception as e:
-                    print("X seen in master_awagent: " + str(e))
-                    raise
-                self._inflight.on_aw_accept()
-                self._hazard_tracker.on_aw_accept(awdata["id"], awdata["addr"])
-                self._bus_scheduler.enqueue_aw(awdata)
+            if self.dut.io_axi_master_write_addr_valid.value == 1:
+                any_valid = True
+                if self._inflight.aw_ready:
+                    try:
+                        awdata = {
+                            "id":
+                            self.dut.io_axi_master_write_addr_bits_id.value.
+                            to_unsigned(),
+                            "addr":
+                            self.dut.io_axi_master_write_addr_bits_addr.value.
+                            to_unsigned(),
+                            "size":
+                            self.dut.io_axi_master_write_addr_bits_size.value.
+                            to_unsigned(),
+                            "len":
+                            self.dut.io_axi_master_write_addr_bits_len.value.
+                            to_unsigned(),
+                            "accept_cycle":
+                            cur_cycle,
+                        }
+                    except Exception as e:
+                        print("X seen in master_awagent: " + str(e))
+                        raise
+                    self._inflight.on_aw_accept()
+                    self._hazard_tracker.on_aw_accept(
+                        awdata["id"], awdata["addr"]
+                    )
+                    self._bus_scheduler.enqueue_aw(awdata)
 
             # master_wagent
-            if (self.dut.io_axi_master_write_data_valid.value == 1
-                    and self._inflight.w_ready):
-                try:
-                    strb_val = self.dut.io_axi_master_write_data_bits_strb.value
-                    last_val = self.dut.io_axi_master_write_data_bits_last.value
-                    strb_mask = strb_val.to_unsigned()
-                    w_last = int(last_val)
-                    wdata = {
-                        "data":
-                        self.dut.io_axi_master_write_data_bits_data.value.
-                        to_bytes(byteorder="big"),
-                        "strb":
-                        strb_val,
-                        "last":
-                        w_last,
-                        "accept_cycle":
-                        cur_cycle,
-                    }
-                except Exception as e:
-                    print("X seen in master_wagent: " + str(e))
-                    raise
-                self._inflight.on_w_accept(w_last)
-                self._hazard_tracker.on_w_accept(strb_mask, w_last)
-                self._bus_scheduler.enqueue_w(wdata)
+            if self.dut.io_axi_master_write_data_valid.value == 1:
+                any_valid = True
+                if self._inflight.w_ready:
+                    try:
+                        strb_val = (
+                            self.dut.io_axi_master_write_data_bits_strb.value
+                        )
+                        last_val = (
+                            self.dut.io_axi_master_write_data_bits_last.value
+                        )
+                        strb_mask = strb_val.to_unsigned()
+                        w_last = int(last_val)
+                        wdata = {
+                            "data":
+                            self.dut.io_axi_master_write_data_bits_data.value.
+                            to_bytes(byteorder="big"),
+                            "strb":
+                            strb_val,
+                            "last":
+                            w_last,
+                            "accept_cycle":
+                            cur_cycle,
+                        }
+                    except Exception as e:
+                        print("X seen in master_wagent: " + str(e))
+                        raise
+                    self._inflight.on_w_accept(w_last)
+                    self._hazard_tracker.on_w_accept(strb_mask, w_last)
+                    self._bus_scheduler.enqueue_w(wdata)
 
             ready_reads, ready_writes = self._bus_scheduler.step(cur_cycle)
             for ardata, beat_idx in ready_reads:
@@ -1025,22 +1090,22 @@ class CoreMiniAxiInterface:
             for write_tx in ready_writes:
                 self._commit_write_tx(write_tx)
 
+            if (any_valid or self._bus_scheduler.has_pending
+                    or self._pending_r_complete > 0
+                    or self._pending_b_complete > 0
+                    or self._inflight.inflight_tx > 0
+                    or not self.master_rfifo.empty()
+                    or not self.master_bfifo.empty()):
+                idle_cycles = 0
+            else:
+                idle_cycles += 1
+                if idle_cycles >= idle_park_threshold:
+                    park_rise_steps = get_sim_time(unit="step")
+                    park_rise_cycle = cur_cycle
+
             if self.max_tx is not None:
-                await FallingEdge(self.dut.io_aclk)
-                ar_ready, aw_ready, w_ready = self._inflight.update_ready(
-                    ar_valid=(
-                        self.dut.io_axi_master_read_addr_valid.value == 1
-                    ),
-                    aw_valid=(
-                        self.dut.io_axi_master_write_addr_valid.value == 1
-                    ),
-                    w_valid=(
-                        self.dut.io_axi_master_write_data_valid.value == 1
-                    ),
-                )
-                self.dut.io_axi_master_read_addr_ready.value = int(ar_ready)
-                self.dut.io_axi_master_write_addr_ready.value = int(aw_ready)
-                self.dut.io_axi_master_write_data_ready.value = int(w_ready)
+                await clk_falling
+                self._update_master_ready()
 
     async def slave_aragent(self, timeout=4096):
         self.axi_slave_read_addr.clear_valid()
@@ -1688,15 +1753,35 @@ class CoreMiniAxiInterface:
         await ClockCycles(self.dut.io_aclk, cycles)
         self.dut.io_irq.value = 0
 
-    async def wait_for_halted(self, timeout_cycles=1000):
+    async def _wait_for_signal_high(
+        self, signal, name: str, timeout_cycles: int
+    ) -> int:
         timeout_cycles = self._get_timeout_cycles(timeout_cycles)
-        cycle_count = 0
-        while self.dut.io_halted.value != 1 and timeout_cycles > 0:
-            await ClockCycles(self.dut.io_aclk, 1)
-            timeout_cycles = timeout_cycles - 1
-            cycle_count += 1
-        assert timeout_cycles > 0, f"Simulation timed out waiting for halted after {cycle_count} cycles"
+        assert timeout_cycles > 0, (
+            f"Simulation timed out waiting for {name} after 0 cycles"
+        )
+        if signal.value == 1:
+            return 0
+        period_steps = get_sim_steps(self.clock_ns, "ns")
+        start_steps = get_sim_time(unit="step")
+        deadline_steps = start_steps + timeout_cycles * period_steps
+        while signal.value != 1:
+            remaining = deadline_steps - get_sim_time(unit="step")
+            if remaining <= 0:
+                break
+            await First(RisingEdge(signal), Timer(remaining, unit="step"))
+        elapsed_steps = get_sim_time(unit="step") - start_steps
+        cycle_count = ((elapsed_steps + period_steps - 1) //
+                       period_steps if period_steps > 0 else 0)
+        assert signal.value == 1, (
+            f"Simulation timed out waiting for {name} after {cycle_count} cycles"
+        )
         return cycle_count
+
+    async def wait_for_halted(self, timeout_cycles=1000):
+        return await self._wait_for_signal_high(
+            self.dut.io_halted, "halted", timeout_cycles
+        )
 
     async def wait_for_halted_semihost(self, elf, timeout_cycles=1000000):
         timeout_cycles = self._get_timeout_cycles(timeout_cycles)
@@ -1713,11 +1798,6 @@ class CoreMiniAxiInterface:
             assert timeout_cycles > 0, "Simulation timed out waiting for semihosting tohost"
 
     async def wait_for_fault(self, timeout_cycles=1000):
-        timeout_cycles = self._get_timeout_cycles(timeout_cycles)
-        cycle_count = 0
-        while self.dut.io_fault.value != 1 and timeout_cycles > 0:
-            await ClockCycles(self.dut.io_aclk, 1)
-            timeout_cycles = timeout_cycles - 1
-            cycle_count += 1
-        assert timeout_cycles > 0, f"Simulation timed out waiting for fault after {cycle_count} cycles"
-        return cycle_count
+        return await self._wait_for_signal_high(
+            self.dut.io_fault, "fault", timeout_cycles
+        )
