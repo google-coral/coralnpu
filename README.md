@@ -32,7 +32,7 @@ Coral NPU offers the following top-level feature set:
 
 ## System Requirements
 
-* Bazel 8.6.0
+* Bazel 9.1.0
 * Python 3.9-3.13
 
 See [coralnpu.dockerfile](utils/coralnpu.dockerfile) for a detailed list of
