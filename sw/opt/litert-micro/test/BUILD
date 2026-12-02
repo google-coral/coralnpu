@@ -502,6 +502,17 @@ coralflow_test(
     for variant in variants
 ]
 
+# Spot checks for the dot-product reference model (#8, step 1), run on the host. The golden tests
+# against the TFLite reference kernels are step 2.
+cc_test(
+    name = "dot4_ref_test",
+    srcs = ["dot4_ref_test.cc"],
+    deps = [
+        "//sw/opt/litert-micro:dot4_ref",
+        "@com_google_googletest//:gtest_main",
+    ],
+)
+
 # Golden tests for the requantization reference model (#9), run on the host.
 cc_test(
     name = "requant_ref_test",
