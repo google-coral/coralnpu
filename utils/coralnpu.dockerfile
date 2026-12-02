@@ -83,7 +83,7 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     mv /tmp/bazel-archive-keyring.gpg /usr/share/keyrings/
     echo "deb [arch=$(dpkg-architecture -q DEB_HOST_ARCH) signed-by=/usr/share/keyrings/bazel-archive-keyring.gpg] https://storage.googleapis.com/bazel-apt stable jdk1.8" | sudo tee /etc/apt/sources.list.d/bazel.list
     apt-get update
-    apt-get install bazel bazel-8.6.0 bazel-9.1.0
+    apt-get install bazel bazel-9.1.0
     # Install buildifier
     curl -fL -o buildifier https://github.com/bazelbuild/buildtools/releases/download/v7.3.1/buildifier-linux-amd64
     echo "5474cc5128a74e806783d54081f581662c4be8ae65022f557e9281ed5dc88009  buildifier" | sha256sum --check -
