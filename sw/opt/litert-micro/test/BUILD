@@ -513,6 +513,21 @@ cc_test(
     ],
 )
 
+# Golden tests for the dot-product reference model (#8, step 2), run on the host: a pointwise conv
+# computed the way the vdot4a kernel will (packed weights, folded input offset, four channels per
+# step), bit-exact against TFLite's ConvPerChannel on the MobileNet pointwise shapes.
+cc_test(
+    name = "dot4_golden_test",
+    srcs = ["dot4_golden_test.cc"],
+    deps = [
+        "//sw/opt/litert-micro:dot4_ref",
+        "@com_google_googletest//:gtest_main",
+        "@tflite_micro//tensorflow/lite/kernels/internal:common",
+        "@tflite_micro//tensorflow/lite/kernels/internal:reference_base",
+        "@tflite_micro//tensorflow/lite/kernels/internal:types",
+    ],
+)
+
 # Golden tests for the requantization reference model (#9), run on the host.
 cc_test(
     name = "requant_ref_test",
