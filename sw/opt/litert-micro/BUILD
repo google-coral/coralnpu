@@ -107,6 +107,13 @@ cc_library(
     hdrs = ["requant_ref.h"],
 )
 
+# Scalar reference model for the INT8 dot-product instructions (#8, Zvdot4a8i).
+# Portable: builds for the host (golden tests) and for CoralNPU (kernel tests).
+cc_library(
+    name = "dot4_ref",
+    hdrs = ["dot4_ref.h"],
+)
+
 # Tile planner for DMA-tiled pointwise conv (#11). Portable: builds for the host (unit tests) and
 # for CoralNPU.
 cc_library(
