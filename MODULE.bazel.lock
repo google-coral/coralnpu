@@ -236,7 +236,7 @@
   "moduleExtensions": {
     "//rules:extensions.bzl%coralnpu_deps_ext": {
       "os:linux,arch:amd64": {
-        "bzlTransitiveDigest": "OT4d2bS5v28lJsB5g3CUFcH7Zj/3ZkFlVCe5S7QrlX8=",
+        "bzlTransitiveDigest": "f34IhqBQnDqJJkYIeT2UWilJZ5/uXq0S0q4RrrIKneE=",
         "usagesDigest": "1CqV4EO7uDyVS9gQSAvjLugLlCTYAZrVJ16YUY5hgpI=",
         "recordedInputs": [
           "REPO_MAPPING:,bazel_tools bazel_tools",
@@ -463,7 +463,8 @@
                 "@@//third_party/coralnpu_mpact:0007-Add-matrix-tile-DPI-accessors.patch",
                 "@@//third_party/coralnpu_mpact:0008-CoralNPU-M4-alignment.patch",
                 "@@//third_party/coralnpu_mpact:0009-Validate-rvv-lsu-legality.patch",
-                "@@//third_party/coralnpu_mpact:0100-idea2-fused-requant.patch"
+                "@@//third_party/coralnpu_mpact:0100-idea2-fused-requant.patch",
+                "@@//third_party/coralnpu_mpact:0100-idea1-dot-product.patch"
               ],
               "patch_args": [
                 "-p1"
