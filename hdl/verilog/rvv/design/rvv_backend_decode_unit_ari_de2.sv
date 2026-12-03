@@ -353,6 +353,12 @@ module rvv_backend_decode_unit_ari_de2
 `ifdef REQUANT_ON
           VREQUANT,
 `endif
+`ifdef DOT4_ON
+          VDOT4AU,
+          VDOT4ASU,
+          VDOT4A,
+          VDOT4AUS,
+`endif
           VMACC,
           VNMSAC,
           VMADD,
@@ -671,6 +677,12 @@ module rvv_backend_decode_unit_ari_de2
 
 `ifdef REQUANT_ON
             VREQUANT,
+`endif
+`ifdef DOT4_ON
+            VDOT4AU,
+            VDOT4ASU,
+            VDOT4A,
+            VDOT4AUS,
 `endif
             VMACC,
             VNMSAC,
@@ -1235,6 +1247,12 @@ module rvv_backend_decode_unit_ari_de2
 `ifdef REQUANT_ON
             VREQUANT,
 `endif
+`ifdef DOT4_ON
+            VDOT4AU,
+            VDOT4ASU,
+            VDOT4A,
+            VDOT4AUS,
+`endif
             VMACC,
             VNMSAC,
             VMADD,
@@ -1461,6 +1479,12 @@ module rvv_backend_decode_unit_ari_de2
 `ifdef REQUANT_ON
             VREQUANT,
 `endif
+`ifdef DOT4_ON
+            VDOT4AU,
+            VDOT4ASU,
+            VDOT4A,
+            VDOT4AUS,
+`endif
             VMACC,
             VNMSAC,
             VMADD,
@@ -1642,6 +1666,12 @@ module rvv_backend_decode_unit_ari_de2
             VREM,
 `ifdef REQUANT_ON
             VREQUANT,
+`endif
+`ifdef DOT4_ON
+            VDOT4AU,
+            VDOT4ASU,
+            VDOT4A,
+            VDOT4AUS,
 `endif
             VMACC,
             VNMSAC,
@@ -1875,6 +1905,12 @@ module rvv_backend_decode_unit_ari_de2
             VREM,
 `ifdef REQUANT_ON
             VREQUANT,
+`endif
+`ifdef DOT4_ON
+            VDOT4AU,
+            VDOT4ASU,
+            VDOT4A,
+            VDOT4AUS,
 `endif
             VMACC,
             VNMSAC,
@@ -2270,6 +2306,12 @@ module rvv_backend_decode_unit_ari_de2
           VWMUL,
           VWMULU,
           VWMULSU,
+`ifdef DOT4_ON
+          VDOT4AU,
+          VDOT4ASU,
+          VDOT4A,
+          VDOT4AUS,
+`endif
           VMACC,
           VNMSAC,
           VMADD,

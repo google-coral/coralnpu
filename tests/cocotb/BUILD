@@ -189,6 +189,21 @@ verilator_cocotb_model(
     ],
 )
 
+# Idea 1 (#8): RVV core with the INT8 dot-product instructions.
+verilator_cocotb_model(
+    name = "rvv_core_mini_dot4_axi_model",
+    cflags = VERILATOR_BUILD_ARGS + [
+        "-DDOT4_ON",
+    ],
+    hdl_toplevel = "RvvCoreMiniDot4Axi",
+    trace = False,
+    verilog_source = "//hdl/chisel/src/coralnpu:RvvCoreMiniDot4Axi.sv",
+    vlt_tpl = "//coralnpu_test_utils:dispatch.vlt.tpl",
+    deps = [
+        "//hdl/verilog:sram_backdoor",
+    ],
+)
+
 # #59: cores with the memory stall counters.
 verilator_cocotb_model(
     name = "rvv_core_mini_perf_axi_model",
@@ -942,6 +957,26 @@ coralflow_test(
         "//tests/cocotb/rvv/arithmetics:rvv_arith_tests",
     ],
     hdl_toplevel = "RvvCoreMiniRequantAxi",
+    tags = ["manual"],
+    targets = [
+        "verilator",
+    ],
+    deps = [
+        "@bazel_tools//tools/python/runfiles",
+        requirement("tqdm"),
+    ],
+)
+
+# Idea 1 (#8): the whole arithmetic suite on the DOT4_ON core, whose MAC unit
+# also carries vdot4a*.
+coralflow_test(
+    name = "rvv_arithmetic_dot4_test",
+    size = "enormous",
+    srcs = ["rvv_arithmetic_cocotb_test.py"],
+    data = [
+        "//tests/cocotb/rvv/arithmetics:rvv_arith_tests",
+    ],
+    hdl_toplevel = "RvvCoreMiniDot4Axi",
     tags = ["manual"],
     targets = [
         "verilator",
