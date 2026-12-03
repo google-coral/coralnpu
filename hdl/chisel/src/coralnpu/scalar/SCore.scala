@@ -442,9 +442,9 @@ class SCore(p: Parameters) extends Module {
     floatCore.get.io.rs1 := regfile.io.readData(0)
     floatCore.get.io.rs2 := regfile.io.readData(1)
 
-    floatCore.get.io.lsu_rd.valid     := lsu.io.rd_flt.valid
-    floatCore.get.io.lsu_rd.bits.addr := lsu.io.rd_flt.bits.addr
-    floatCore.get.io.lsu_rd.bits.data := lsu.io.rd_flt.bits.data
+    floatCore.get.io.lsu_rd.valid     := lsu.io.rd_flt.get.valid
+    floatCore.get.io.lsu_rd.bits.addr := lsu.io.rd_flt.get.bits.addr
+    floatCore.get.io.lsu_rd.bits.data := lsu.io.rd_flt.get.bits.data
 
     rob_io.writeAddrFloat.get := dispatch.io.rdMark_flt.get
     (0 until 2).foreach(i => {

@@ -18,6 +18,7 @@ import chisel3._
 import chisel3.util._
 
 class IndexAllocator(capacity: Int) extends Module {
+  require(capacity >= 1, s"IndexAllocator capacity must be >= 1, got $capacity")
   val width    = log2Ceil(capacity)
   val ctrWidth = log2Ceil(capacity + 1)
 
@@ -62,16 +63,27 @@ class IndexAllocatorShifting(capacity: Int) extends IndexAllocator(capacity) {
 
     def free(bits: UInt): State = {
       val precondition = !valids(capacity - 1)
-
-      Mux(
-        precondition,
+      val nextState    = if (width > 0) {
         MakeWireBundle[State](
           new State,
           _                            -> this,
           _.regs(nAvail(width - 1, 0)) -> bits,
           _.nAvail                     -> (nAvail + 1.U),
           _.isNonEmpty                 -> true.B
-        ),
+        )
+      } else {
+        MakeWireBundle[State](
+          new State,
+          _            -> this,
+          _.regs(0)    -> bits,
+          _.nAvail     -> (nAvail + 1.U),
+          _.isNonEmpty -> true.B
+        )
+      }
+
+      Mux(
+        precondition,
+        nextState,
         State.unreachable()
       )
     }
@@ -94,7 +106,7 @@ class IndexAllocatorShifting(capacity: Int) extends IndexAllocator(capacity) {
   object State {
     def apply() = MakeWireBundle[State](
       new State,
-      _.regs       -> VecInit.tabulate(capacity)(_.U),
+      _.regs       -> VecInit.tabulate(capacity)(_.U(width.W)),
       _.nAvail     -> capacity.U(ctrWidth.W),
       _.isNonEmpty -> true.B
     )

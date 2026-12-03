@@ -344,6 +344,20 @@ chisel_test(
 )
 
 chisel_test(
+    name = "coralnpu_lsu_tests",
+    size = "medium",
+    srcs = [
+        "scalar/LsuTest.scala",
+    ],
+    deps = [
+        ":coralnpu_base",
+        ":coralnpu_scalar",
+        "//hdl/chisel/src/bus",
+        "//hdl/chisel/src/common:testing",
+    ],
+)
+
+chisel_test(
     name = "coralnpu_fetch_reorder_buffer_tests",
     size = "large",
     srcs = [

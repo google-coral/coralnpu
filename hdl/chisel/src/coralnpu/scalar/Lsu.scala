@@ -31,7 +31,7 @@ class Lsu(p: Parameters) extends Module {
 
     // Scalar register file writeback.
     val rd     = Valid(Flipped(new RegfileWriteDataIO(p)))
-    val rd_flt = Valid(Flipped(new FloatRegfileWriteDataIO(p)))
+    val rd_flt = Option.when(p.enableFloat)(Valid(Flipped(new FloatRegfileWriteDataIO(p))))
 
     // The memory bus.
     val tlul = new TLULHost2Device[NoUser, NoUser](p.tlParams)
@@ -177,7 +177,7 @@ class LsuCmd(p: Parameters) extends Bundle {
 }
 
 class LsuUOp(p: Parameters) extends Bundle {
-  val nCells   = if (p.enableRvv) 8 * p.rvvVlenb else 4
+  val nCells   = if (p.enableRvv) 8 * p.rvvVlenb else p.xlen / 8
   val ctrWidth = log2Ceil(nCells + 1)
 
   val store = Bool()
@@ -455,13 +455,13 @@ object LsuUOp {
   }
 }
 
-class FlushCmd extends Bundle {
-  val pcNext = UInt(32.W)
+class FlushCmd(p: Parameters) extends Bundle {
+  val pcNext = UInt(p.programCounterBits.W)
 }
 
 object FlushCmd {
-  def apply(cmd: LsuCmd): FlushCmd = {
-    val result = Wire(new FlushCmd)
+  def apply(p: Parameters, cmd: LsuCmd): FlushCmd = {
+    val result = Wire(new FlushCmd(p))
     result.pcNext := cmd.pc + 4.U
     result
   }
@@ -673,7 +673,7 @@ class LsuSuperSlot(p: Parameters) extends Module {
   // Max amount of bytes that a single instruction can operate on.
   // Elements are ordered logically (addr strictly ascending when unit-stride).
   // With RVV this is 8 vecs (seg8 or m8 and similar combinations)
-  val nCells                 = if (p.enableRvv) 8 * p.rvvVlenb else 4
+  val nCells                 = if (p.enableRvv) 8 * p.rvvVlenb else p.xlen / 8
   val indexWidth             = log2Ceil(nCells)
   val ctrWidth               = log2Ceil(nCells + 1)
   val maxConsecutiveRows     = (nCells + p.lsuDataBytes - 1) / p.lsuDataBytes + 1
@@ -929,7 +929,6 @@ class LsuSuperSlot(p: Parameters) extends Module {
       }
 
       val windowNormal = VecInit(leadWindow.take(windowSizeNormal))
-      val windowStrict = VecInit(leadWindow.take(windowSizeStrict))
 
       val (
         reqValidNormal,
@@ -938,13 +937,31 @@ class LsuSuperSlot(p: Parameters) extends Module {
         startedNormal,
         moveLeadOHNormal
       ) = maybeStartNormal(windowNormal)
-      val (
-        reqValidStrict,
-        wDataStrict,
-        wMaskStrict,
-        startedStrict,
-        moveLeadOHStrict
-      ) = maybeStartStrict(windowStrict)
+
+      // Strict bundling only applies to RVV operations whose elements can alias the same address
+      // in element order (ordered indexed vloxei/vsoxei, and zero-stride vlse/vsse with rs2 != x0).
+      // Scalar accesses always span distinct contiguous bytes, so strictMode is constant false.B
+      // when !p.enableRvv (see LsuUOp.strict and State.fromUop); skipping maybeStartStrict also
+      // avoids emitting dead MuxUpTo1H assertions inside it.
+      val (reqValid, wData, wMask, started, moveLeadOH) = if (p.enableRvv) {
+        val windowStrict = VecInit(leadWindow.take(windowSizeStrict))
+        val (
+          reqValidStrict,
+          wDataStrict,
+          wMaskStrict,
+          startedStrict,
+          moveLeadOHStrict
+        ) = maybeStartStrict(windowStrict)
+        (
+          Mux(strictMode, reqValidStrict, reqValidNormal),
+          Mux(strictMode, wDataStrict, wDataNormal),
+          Mux(strictMode, wMaskStrict, wMaskNormal),
+          Mux(strictMode, startedStrict, startedNormal),
+          Mux(strictMode, moveLeadOHStrict.pad(windowSizeNormal + 1), moveLeadOHNormal)
+        )
+      } else {
+        (reqValidNormal, wDataNormal, wMaskNormal, startedNormal, moveLeadOHNormal)
+      }
 
       val isFirstTx = cells(0).state === LsuCellState.W_START
 
@@ -954,17 +971,15 @@ class LsuSuperSlot(p: Parameters) extends Module {
 
       val tx = MakeWireBundle[ValidIO[BusReq]](
         Valid(new BusReq(p)),
-        _.valid        -> Mux(strictMode, reqValidStrict, reqValidNormal),
+        _.valid        -> reqValid,
         _.bits.rowAddr -> rowAddr,
         _.bits.offset  -> txOffset,
         _.bits.size    -> txSize,
         _.bits.write   -> write,
         // Write signals are junk when we're reading
-        _.bits.wdata -> Mux(strictMode, wDataStrict, wDataNormal),
-        _.bits.wmask -> Mux(strictMode, wMaskStrict, wMaskNormal)
+        _.bits.wdata -> wData,
+        _.bits.wmask -> wMask
       )
-      val started    = Mux(strictMode, startedStrict, startedNormal)
-      val moveLeadOH = Mux(strictMode, moveLeadOHStrict.pad(windowSizeNormal + 1), moveLeadOHNormal)
 
       (tx, Mux(tx.valid, started, 0.U), moveLeadOH)
     }
@@ -1404,6 +1419,8 @@ class LsuSuperSlot(p: Parameters) extends Module {
 
         val tx1SizeSameRow = if (bytes == 2) {
           2.U << PriorityEncoder(~offset)
+        } else if (p.dbusOffsetBits <= 2) { // bytes == 4, 32-bit bus: same-row implies aligned
+          4.U
         } else { // bytes == 4
           Mux(
             offset(1, 0) === 0.U,
@@ -1737,15 +1754,6 @@ class LsuSuperSlot(p: Parameters) extends Module {
   }
 
   object State {
-    def makeStridedOffsets(
-      structSize: Int, // Up to 32
-      stride: UInt
-    ): Vec[UInt] = {
-      VecInit.tabulate(nCells) { i =>
-        ((i / structSize).U(indexWidth.W) * stride)(31, 0) + (i % structSize).U
-      }
-    }
-
     def makeVectorStartingActiveCells(
       nfields: UInt,
       dataElemBytesShift: UInt
@@ -2085,7 +2093,7 @@ class LsuV3(p: Parameters) extends Lsu(p) {
   )
 
   // Flush state
-  val flushCmd = RegInit(MakeInvalid(new FlushCmd))
+  val flushCmd = RegInit(MakeInvalid(new FlushCmd(p)))
 
   // Accept instructions based on available space.
   val validSums = io.req.map(_.valid).scan(0.U(log2Ceil(p.instructionLanes + 1).W))(_ + _)
@@ -2137,9 +2145,10 @@ class LsuV3(p: Parameters) extends Lsu(p) {
       TLULOpcodesA.PutPartialData.asUInt,
       TLULOpcodesA.Get.asUInt
     ),
-    _.param   -> 0.U,
-    _.size    -> Ctz(req.size),
-    _.source  -> Cat(0.U(1.W), slot.io.busReq.bits.txid),
+    _.param  -> 0.U,
+    _.size   -> Ctz(req.size),
+    _.source -> (if (p.lsuSlotTxidWidth > 0) Cat(0.U(1.W), slot.io.busReq.bits.txid)
+                 else 0.U(1.W)),
     _.address -> addr,
     _.mask    -> req.wmask,
     _.data    -> req.wdata
@@ -2150,8 +2159,12 @@ class LsuV3(p: Parameters) extends Lsu(p) {
 
   val isSlot0Resp = io.tlul.d.bits.source(p.lsuSlotTxidWidth) === 0.U
 
-  slot.io.busResp.valid      := io.tlul.d.valid && isSlot0Resp
-  slot.io.busResp.bits.txid  := io.tlul.d.bits.source(p.lsuSlotTxidWidth - 1, 0)
+  slot.io.busResp.valid     := io.tlul.d.valid && isSlot0Resp
+  slot.io.busResp.bits.txid := (if (p.lsuSlotTxidWidth > 0) {
+                                  io.tlul.d.bits.source(p.lsuSlotTxidWidth - 1, 0)
+                                } else {
+                                  0.U(0.W)
+                                })
   slot.io.busResp.bits.rdata := io.tlul.d.bits.data
   slot.io.busResp.bits.fault := io.tlul.d.bits.error
 
@@ -2200,15 +2213,15 @@ class LsuV3(p: Parameters) extends Lsu(p) {
   flushCmd := MuxCase(
     flushCmd,
     Seq(
-      (io.pipelineFlush || fireNewFault) -> MakeInvalid(new FlushCmd),
-      io.flush.fire                      -> MakeInvalid(new FlushCmd),
+      (io.pipelineFlush || fireNewFault) -> MakeInvalid(new FlushCmd(p)),
+      io.flush.fire                      -> MakeInvalid(new FlushCmd(p)),
       (io.req(0).fire && (io.req(0).bits.op === LsuOp.FENCEI))
-        -> MakeValid(true.B, FlushCmd(io.req(0).bits))
+        -> MakeValid(true.B, FlushCmd(p, io.req(0).bits))
     )
   )
 
-  io.rd     := slot.io.intWriteback
-  io.rd_flt := slot.io.floatWriteback.getOrElse(MakeInvalid(new FloatRegfileWriteDataIO(p)))
+  io.rd := slot.io.intWriteback
+  io.rd_flt.zip(slot.io.floatWriteback).foreach { case (out, in) => out := in }
   if (p.enableRvv) {
     io.lsu2rvv.get(0) <> slot.io.vectorWriteback.get
     io.lsu2rvv.get(1).valid := false.B

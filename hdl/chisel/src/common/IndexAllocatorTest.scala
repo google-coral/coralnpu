@@ -128,4 +128,40 @@ trait IndexAllocatorSpec extends ChiselSim { this: AnyFreeSpec =>
 class IndexAllocatorShiftingSpec extends AnyFreeSpec with IndexAllocatorSpec {
   def makeDut() = new IndexAllocatorShifting(4)
   behave like spec(4)
+
+  "Capacity 1 operations" in {
+    simulate(new IndexAllocatorShifting(1)) { dut =>
+      dut.reset.poke(true.B)
+      dut.clock.step()
+      dut.reset.poke(false.B)
+      dut.io.alloc.ready.poke(false.B)
+      dut.io.free.valid.poke(false.B)
+
+      // Initial state: 1 entry available, cannot free.
+      dut.io.alloc.valid.expect(true.B)
+      dut.io.free.ready.expect(false.B)
+
+      // Allocate the sole entry.
+      dut.io.alloc.ready.poke(true.B)
+      dut.clock.step()
+      dut.io.alloc.valid.expect(false.B)
+      dut.io.free.ready.expect(true.B)
+
+      // Flow-through when empty: free + alloc in same cycle keeps it empty.
+      dut.io.free.valid.poke(true.B)
+      dut.io.alloc.valid.expect(true.B)
+      dut.clock.step()
+      dut.io.free.valid.poke(false.B)
+      dut.io.alloc.valid.expect(false.B)
+      dut.io.free.ready.expect(true.B)
+
+      // Free without alloc restores availability.
+      dut.io.alloc.ready.poke(false.B)
+      dut.io.free.valid.poke(true.B)
+      dut.clock.step()
+      dut.io.free.valid.poke(false.B)
+      dut.io.alloc.valid.expect(true.B)
+      dut.io.free.ready.expect(false.B)
+    }
+  }
 }
