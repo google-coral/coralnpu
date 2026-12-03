@@ -1252,6 +1252,143 @@ __attribute__((noinline)) void Conv1x1Run(const ConvParams &params,
   }
 }
 
+#if CORALNPU_DOT4
+// Idea 1 (#8), behind --//sw/opt/litert-micro:dot4 (on top of rvv_conv): the pointwise MAC loop
+// with vdot4a.vx, which adds four int8 x int8 products into each int32 lane. Weights are packed
+// as int8 [in_d / 4][out_d][4], so the 32-bit element for output channel n and channel group g
+// holds w[n][4g .. 4g + 3]; one lw of the NHWC input gives the four matching input channels.
+// The input offset is folded into the bias as in Conv1x1Prepare, and PostprocessAcc requantizes.
+// dot4_golden_test checks this arithmetic against TFLite. Needs in_d % 4 == 0 and 4-byte-aligned
+// input and filter rows. The row-tiled path (#11) keeps the int16 kernel.
+
+// Packs `out_d` rows of an OHWI filter ([out_d][in_d] int8) into weights[in_d / 4][out_d] and
+// folds the input offset into the bias. Word g of row n is weights 4g .. 4g + 3, so packing is a
+// transpose of 32-bit words.
+__attribute__((noinline)) static void Conv1x1PrepareDot4(const ConvParams &params, int in_d,
+                                                         int out_d, const int8_t *filter_data,
+                                                         const int32_t *bias_data,
+                                                         uint32_t *weights, int32_t *bias) {
+  const int groups = in_d / 4;
+  for (int n = 0; n < out_d; ++n) {
+    const int8_t *row     = &filter_data[n * in_d];
+    const uint32_t *words = reinterpret_cast<const uint32_t *>(row);
+    for (int g = 0; g < groups;) {
+      const size_t vl      = __riscv_vsetvl_e32m8(groups - g);
+      const vuint32m8_t w4 = __riscv_vle32_v_u32m8(&words[g], vl);
+      __riscv_vsse32_v_u32m8(&weights[g * out_d + n], out_d * sizeof(uint32_t), w4, vl);
+      g += vl;
+    }
+    vint32m1_t sum = __riscv_vmv_v_x_i32m1(0, 1);
+    for (int c = 0; c < in_d;) {
+      const size_t vl    = __riscv_vsetvl_e8m2(in_d - c);
+      const vint16m4_t w = __riscv_vsext_vf2_i16m4(__riscv_vle8_v_i8m2(&row[c], vl), vl);
+      sum                = __riscv_vwredsum_vs_i16m4_i32m1(w, sum, vl);
+      c += vl;
+    }
+    const int32_t b = bias_data ? bias_data[n] : 0;
+    bias[n]         = b + params.input_offset * __riscv_vmv_x_s_i32m1_i32(sum);
+  }
+}
+
+// Four pixels x vl output channels over all in_d input channels: per group of four channels, one
+// vle32 of packed weights, then one lw and one vdot4a.vx per pixel. Accumulators v8, v12, v16, v20
+// (e32, m4), weights v4. The whole loop is one asm block, so the accumulators stay in registers.
+static inline void Conv1x1Dot4Block4(const int8_t *in, int in_d, const uint32_t *w, int groups,
+                                     int out_d, size_t vl, int32_t *acc) {
+  const int8_t *in0 = in, *in1 = in + in_d, *in2 = in + 2 * in_d, *in3 = in + 3 * in_d;
+  const int wstride = out_d * static_cast<int>(sizeof(uint32_t));
+  int count         = groups;
+  asm volatile(
+      "vsetvli zero, %[vl], e32, m4, ta, ma\n"
+      "vmv.v.i v8, 0\n"
+      "vmv.v.i v12, 0\n"
+      "vmv.v.i v16, 0\n"
+      "vmv.v.i v20, 0\n"
+      "1:\n"
+      "vle32.v v4, (%[w])\n"
+      "lw t0, 0(%[in0])\n"
+      ".insn r 0x57, 0x6, 0x59, x8, t0, x4\n"  // vdot4a.vx v8, v4, t0
+      "lw t0, 0(%[in1])\n"
+      ".insn r 0x57, 0x6, 0x59, x12, t0, x4\n"  // vdot4a.vx v12, v4, t0
+      "lw t0, 0(%[in2])\n"
+      ".insn r 0x57, 0x6, 0x59, x16, t0, x4\n"  // vdot4a.vx v16, v4, t0
+      "lw t0, 0(%[in3])\n"
+      ".insn r 0x57, 0x6, 0x59, x20, t0, x4\n"  // vdot4a.vx v20, v4, t0
+      "addi %[in0], %[in0], 4\n"
+      "addi %[in1], %[in1], 4\n"
+      "addi %[in2], %[in2], 4\n"
+      "addi %[in3], %[in3], 4\n"
+      "add %[w], %[w], %[wstride]\n"
+      "addi %[count], %[count], -1\n"
+      "bnez %[count], 1b\n"
+      "vse32.v v8, (%[acc0])\n"
+      "vse32.v v12, (%[acc1])\n"
+      "vse32.v v16, (%[acc2])\n"
+      "vse32.v v20, (%[acc3])\n"
+      : [in0] "+r"(in0), [in1] "+r"(in1), [in2] "+r"(in2), [in3] "+r"(in3), [w] "+r"(w),
+        [count] "+r"(count)
+      : [vl] "r"(vl), [wstride] "r"(wstride), [acc0] "r"(acc), [acc1] "r"(acc + out_d),
+        [acc2] "r"(acc + 2 * out_d), [acc3] "r"(acc + 3 * out_d)
+      : "t0", "v4", "v5", "v6", "v7", "v8", "v9", "v10", "v11", "v12", "v13", "v14", "v15", "v16",
+        "v17", "v18", "v19", "v20", "v21", "v22", "v23", "memory");
+}
+
+// One pixel x vl output channels, for the last pixels of a layer.
+static inline void Conv1x1Dot4Block1(const int8_t *in, const uint32_t *w, int groups, int out_d,
+                                     size_t vl, int32_t *acc) {
+  const int wstride = out_d * static_cast<int>(sizeof(uint32_t));
+  int count         = groups;
+  asm volatile(
+      "vsetvli zero, %[vl], e32, m4, ta, ma\n"
+      "vmv.v.i v8, 0\n"
+      "1:\n"
+      "vle32.v v4, (%[w])\n"
+      "lw t0, 0(%[in])\n"
+      ".insn r 0x57, 0x6, 0x59, x8, t0, x4\n"  // vdot4a.vx v8, v4, t0
+      "addi %[in], %[in], 4\n"
+      "add %[w], %[w], %[wstride]\n"
+      "addi %[count], %[count], -1\n"
+      "bnez %[count], 1b\n"
+      "vse32.v v8, (%[acc])\n"
+      : [in] "+r"(in), [w] "+r"(w), [count] "+r"(count)
+      : [vl] "r"(vl), [wstride] "r"(wstride), [acc] "r"(acc)
+      : "t0", "v4", "v5", "v6", "v7", "v8", "v9", "v10", "v11", "memory");
+}
+
+// Run step: Conv1x1Run's pixel loop with the vdot4a blocks.
+__attribute__((noinline)) static void Conv1x1RunDot4(
+    const ConvParams &params, const int32_t *output_multiplier, const uint8_t *shift_left,
+    const uint8_t *shift_right, int in_d, int out_d, int pixels, const int8_t *input_data,
+    const uint32_t *weights, const int32_t *bias, int32_t *accs, int8_t *output_data) {
+  constexpr int kPixels = 4;
+  const int groups      = in_d / 4;
+  for (int p0 = 0; p0 < pixels; p0 += kPixels) {
+    const int np     = std::min(kPixels, pixels - p0);
+    const int8_t *in = &input_data[p0 * in_d];
+    for (int n0 = 0; n0 < out_d;) {
+      const size_t vl = __riscv_vsetvl_e32m4(out_d - n0);
+      if (np == kPixels) {
+        Conv1x1Dot4Block4(in, in_d, &weights[n0], groups, out_d, vl, &accs[n0]);
+      } else {
+        for (int p = 0; p < np; ++p) {
+          Conv1x1Dot4Block1(&in[p * in_d], &weights[n0], groups, out_d, vl, &accs[p * out_d + n0]);
+        }
+      }
+      n0 += vl;
+    }
+    PostprocessAcc(accs, bias, shift_left, output_multiplier, shift_right, params.output_offset,
+                   params.quantized_activation_min, params.quantized_activation_max,
+                   &output_data[p0 * out_d], np, out_d);
+  }
+}
+
+// True when the vdot4a path applies: whole groups of four channels, word-aligned rows.
+static bool Conv1x1Dot4Applies(int in_d, const int8_t *input_data, const int8_t *filter_data) {
+  return in_d % 4 == 0 && reinterpret_cast<uintptr_t>(input_data) % 4 == 0 &&
+         reinterpret_cast<uintptr_t>(filter_data) % 4 == 0;
+}
+#endif  // CORALNPU_DOT4
+
 __attribute__((noinline)) static bool Conv1x1PerChannel(
     const ConvParams &params, const int32_t *output_multiplier, const uint8_t *shift_left,
     const uint8_t *shift_right, const RuntimeShape &input_shape, const int8_t *input_data,
@@ -1261,6 +1398,21 @@ __attribute__((noinline)) static bool Conv1x1PerChannel(
   const int in_d        = input_shape.Dims(3);
   const int out_d       = output_shape.Dims(3);
   const int pixels      = output_shape.Dims(0) * output_shape.Dims(1) * output_shape.Dims(2);
+
+#if CORALNPU_DOT4
+  if (Conv1x1Dot4Applies(in_d, input_data, filter_data)) {
+    auto weights4 = make_aligned_array<uint32_t>(16, in_d / 4 * out_d);
+    auto bias4    = make_aligned_array<int32_t>(16, out_d);
+    auto accs4    = make_aligned_array<int32_t>(16, kPixels * out_d);
+    if (!weights4 || !bias4 || !accs4) {
+      return false;
+    }
+    Conv1x1PrepareDot4(params, in_d, out_d, filter_data, bias_data, weights4.get(), bias4.get());
+    Conv1x1RunDot4(params, output_multiplier, shift_left, shift_right, in_d, out_d, pixels,
+                   input_data, weights4.get(), bias4.get(), accs4.get(), output_data);
+    return true;
+  }
+#endif  // CORALNPU_DOT4
 
   auto weights = make_aligned_array<int16_t>(16, in_d * out_d);
   auto bias    = make_aligned_array<int32_t>(16, out_d);
