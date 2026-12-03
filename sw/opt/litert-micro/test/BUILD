@@ -923,11 +923,16 @@ coralflow_test(
         ("mobilenet_conv_bench", "_perf", "VmeCoreMiniPerfHighmemAxi"),
         ("mobilenet_engine_select_test", "_perf", "VmeCoreMiniPerfHighmemAxi"),
         ("mobilenet_engine_select_test", "_perf_rvv", "RvvCoreMiniPerfHighmemAxi"),
+        # Idea 1 (#8, step 7): the same benches on the DOT4_ON cores. Build once
+        # without and once with --//sw/opt/litert-micro:dot4 (plus rvv_conv).
+        ("mobilenet_kernel_bench", "_perf_dot4", "RvvCoreMiniPerfDot4HighmemAxi"),
+        ("mobilenet_conv_bench", "_perf_dot4", "VmeCoreMiniPerfDot4HighmemAxi"),
+        ("mobilenet_engine_select_test", "_perf_dot4_rvv", "RvvCoreMiniPerfDot4HighmemAxi"),
     ]
 ]
 
 # ISS check for the INT8 dot-product instructions (#8, step 3): the same ELF runs on npusim (MPACT,
-# with 0100-idea1-dot-product.patch) and on Spike (zvdot4a). RTL targets come with step 6.
+# with 0100-idea1-dot-product.patch) and on Spike (zvdot4a); the RTL and UVM targets run it on the DOT4_ON core.
 coralnpu_v2_binary(
     name = "dot4_iss_test",
     srcs = ["dot4_iss_test.cc"],
@@ -943,10 +948,12 @@ coralflow_test(
     elf = ":dot4_iss_test.elf",
     hdl_toplevel = "RvvCoreMiniDot4Axi",
     main = "dot4_iss_test.py",
-    # verilator: the RTL with DOT4_ON (#8, steps 5-6).
+    # verilator: the RTL with DOT4_ON (#8, steps 5-6). uvm: the same RTL
+    # co-simulated against Spike and MPACT.
     targets = [
         "npusim",
         "verilator",
+        "uvm",
     ],
     deps = [
         "@bazel_tools//tools/python/runfiles",

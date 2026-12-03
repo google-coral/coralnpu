@@ -1043,9 +1043,51 @@ template_rule(
             "tags": ["manual"],
             "vopts": VME_CORE_MINI_AXI_VOPTS,
         },
+        # Idea 1 (#8, step 7): the stall counters on the DOT4_ON cores. Run
+        # the same ELF without and with --//sw/opt/litert-micro:dot4 to compare
+        # cycles on the same hardware.
+        "rvv_core_mini_perf_dot4_highmem_axi_cc_library": {
+            "extra_outs": [
+                "VRvvCoreMiniPerfDot4HighmemAxi_parameters.h",
+                "RvvCoreMiniPerfDot4HighmemAxi.zip",
+            ],
+            "gen_flags": [
+                "--moduleName=RvvCoreMiniPerfDot4",
+                "--itcmSizeKBytes=1024",
+                "--dtcmSizeKBytes=1024",
+                "--enablePerfCounters=True",
+                "--enableDot4=True",
+            ] + RVV_CORE_MINI_AXI_COMMON_GEN_FLAGS,
+            "module_name": "RvvCoreMiniPerfDot4HighmemAxi",
+            "tags": ["manual"],
+            "vopts": RVV_CORE_MINI_AXI_VOPTS + ["-DDOT4_ON"],
+        },
+        "vme_core_mini_perf_dot4_highmem_axi_cc_library": {
+            "extra_outs": [
+                "VVmeCoreMiniPerfDot4HighmemAxi_parameters.h",
+                "VmeCoreMiniPerfDot4HighmemAxi.zip",
+            ],
+            "gen_flags": [
+                "--moduleName=VmeCoreMiniPerfDot4",
+                "--itcmSizeKBytes=1024",
+                "--dtcmSizeKBytes=1024",
+                "--enablePerfCounters=True",
+                "--enableDot4=True",
+            ] + VME_CORE_MINI_AXI_COMMON_GEN_FLAGS,
+            "module_name": "VmeCoreMiniPerfDot4HighmemAxi",
+            "tags": ["manual"],
+            "vopts": VME_CORE_MINI_AXI_VOPTS + ["-DDOT4_ON"],
+        },
     },
     chisel_lib = ":coralnpu",
     emit_class = "coralnpu.EmitCore",
+)
+
+filter_files_by_extension(
+    name = "vme_core_mini_verification_dot4_axi_cc_library_emit_verilog_single_sv",
+    src = ":vme_core_mini_verification_dot4_axi_cc_library_emit_verilog",
+    extensions = ["sv"],
+    tags = ["manual"],
 )
 
 filter_files_by_extension(
