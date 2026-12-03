@@ -108,6 +108,10 @@ class Parameters(var m: Seq[MemoryRegion] = Seq(), val hartId: Int = 0, var xlen
   // vrqclamp.vx in the RVV backend (REQUANT_ON). Requires enableRvv.
   var enableRequant = false
 
+  // Idea 1 (#8): INT8 dot-product instructions (Zvdot4a8i: vdot4a, vdot4au,
+  // vdot4asu, vdot4aus) in the RVV backend (DOT4_ON). Requires enableRvv.
+  var enableDot4 = false
+
   // #59: cycle counters for memory stalls at mhpmcounter3 and up (see
   // PerfCounters in scalar/Csr.scala). Measurement only; off leaves the RTL
   // unchanged.

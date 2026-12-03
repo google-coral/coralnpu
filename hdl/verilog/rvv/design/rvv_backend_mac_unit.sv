@@ -164,6 +164,18 @@ logic [`VLEN-1:0]                     rqclamp_rslt_d1;
 logic [`VLEN-1:0]                     mac_rslt_eew32_final_d1;
 `endif
 
+`ifdef DOT4_ON
+// Idea 1 (#8): INT8 dot product (Zvdot4a8i), SEW=32 only. See dot4_ref.h.
+//   vd[i] += sum_{k=0..3} vs2[i].byte[k] * (vs1[i] or rs1).byte[k], mod 2^32.
+// The operands, the vd accumulate and the writeback are vmacc's. EX1 marks
+// every byte signed (as at EEW8) so each 8x8 cell is a full byte product;
+// EX2 sums the four diagonal products of each 32-bit tile and feeds the sum
+// to the vmacc adder in place of the 32x32 product.
+logic                                 is_dot4;
+logic                                 is_dot4_d1;
+logic [`VLENW-1:0][`WORD_WIDTH-1:0]   dot4_sum_d1;
+`endif
+
 `ifdef TB_SUPPORT
 logic [`PC_WIDTH-1:0]                 mac_uop_pc;
 logic [`PC_WIDTH-1:0]                 mac_uop_pc_d1;
@@ -206,6 +218,44 @@ always@(*) begin
           mac_mul_reverse    = 1'b0;
           is_vsmul           = 1'b1;
           is_vmac            = 1'b0;
+        end
+`endif
+`ifdef DOT4_ON
+        VDOT4AU : begin
+          mac_src2           = mac_uop_vs2_data;
+          mac_src1           = mac_uop_vs1_data;
+          mac_addsrc         = mac_uop_vs3_data;
+          mac_src2_is_signed = 1'b0;
+          mac_src1_is_signed = 1'b0;
+          mac_is_widen       = 1'b0;
+          mac_keep_low_bits  = 1'b1;
+          mac_mul_reverse    = 1'b0;
+          is_vsmul           = 1'b0;
+          is_vmac            = 1'b1;
+        end
+        VDOT4ASU : begin
+          mac_src2           = mac_uop_vs2_data;
+          mac_src1           = mac_uop_vs1_data;
+          mac_addsrc         = mac_uop_vs3_data;
+          mac_src2_is_signed = 1'b1;
+          mac_src1_is_signed = 1'b0;
+          mac_is_widen       = 1'b0;
+          mac_keep_low_bits  = 1'b1;
+          mac_mul_reverse    = 1'b0;
+          is_vsmul           = 1'b0;
+          is_vmac            = 1'b1;
+        end
+        VDOT4A : begin
+          mac_src2           = mac_uop_vs2_data;
+          mac_src1           = mac_uop_vs1_data;
+          mac_addsrc         = mac_uop_vs3_data;
+          mac_src2_is_signed = 1'b1;
+          mac_src1_is_signed = 1'b1;
+          mac_is_widen       = 1'b0;
+          mac_keep_low_bits  = 1'b1;
+          mac_mul_reverse    = 1'b0;
+          is_vsmul           = 1'b0;
+          is_vmac            = 1'b1;
         end
 `endif
         VMACC : begin
@@ -405,6 +455,56 @@ always@(*) begin
           mac_mul_reverse    = 1'b0;
           is_vsmul           = 1'b0;
           is_vmac            = 1'b0;
+        end
+`endif
+`ifdef DOT4_ON
+        VDOT4AU : begin
+          mac_src2           = mac_uop_vs2_data;
+          mac_src1           = {(`VLEN-`XLEN)'('b0),mac_uop_rs1_data}; //use rs1
+          mac_addsrc         = mac_uop_vs3_data;
+          mac_src2_is_signed = 1'b0;
+          mac_src1_is_signed = 1'b0;
+          mac_is_widen       = 1'b0;
+          mac_keep_low_bits  = 1'b1;
+          mac_mul_reverse    = 1'b0;
+          is_vsmul           = 1'b0;
+          is_vmac            = 1'b1;
+        end
+        VDOT4ASU : begin
+          mac_src2           = mac_uop_vs2_data;
+          mac_src1           = {(`VLEN-`XLEN)'('b0),mac_uop_rs1_data}; //use rs1
+          mac_addsrc         = mac_uop_vs3_data;
+          mac_src2_is_signed = 1'b1;
+          mac_src1_is_signed = 1'b0;
+          mac_is_widen       = 1'b0;
+          mac_keep_low_bits  = 1'b1;
+          mac_mul_reverse    = 1'b0;
+          is_vsmul           = 1'b0;
+          is_vmac            = 1'b1;
+        end
+        VDOT4A : begin
+          mac_src2           = mac_uop_vs2_data;
+          mac_src1           = {(`VLEN-`XLEN)'('b0),mac_uop_rs1_data}; //use rs1
+          mac_addsrc         = mac_uop_vs3_data;
+          mac_src2_is_signed = 1'b1;
+          mac_src1_is_signed = 1'b1;
+          mac_is_widen       = 1'b0;
+          mac_keep_low_bits  = 1'b1;
+          mac_mul_reverse    = 1'b0;
+          is_vsmul           = 1'b0;
+          is_vmac            = 1'b1;
+        end
+        VDOT4AUS : begin
+          mac_src2           = mac_uop_vs2_data;
+          mac_src1           = {(`VLEN-`XLEN)'('b0),mac_uop_rs1_data}; //use rs1
+          mac_addsrc         = mac_uop_vs3_data;
+          mac_src2_is_signed = 1'b0;
+          mac_src1_is_signed = 1'b1;
+          mac_is_widen       = 1'b0;
+          mac_keep_low_bits  = 1'b1;
+          mac_mul_reverse    = 1'b0;
+          is_vsmul           = 1'b0;
+          is_vmac            = 1'b1;
         end
 `endif
         VMACC : begin
@@ -702,6 +802,14 @@ always_comb begin
 end
 `endif
 
+`ifdef DOT4_ON
+assign is_dot4 = rs2mac_uop_valid &&
+                 (((mac_uop_funct3==OPMVV) && ((mac_uop_funct6==VDOT4AU)||(mac_uop_funct6==VDOT4ASU)||
+                                               (mac_uop_funct6==VDOT4A))) ||
+                  ((mac_uop_funct3==OPMVX) && ((mac_uop_funct6==VDOT4AU)||(mac_uop_funct6==VDOT4ASU)||
+                                               (mac_uop_funct6==VDOT4A) ||(mac_uop_funct6==VDOT4AUS))));
+`endif
+
 // Before using mac alu, 
 //  1.group sub-elements' sign bit
 always@(*) begin
@@ -715,8 +823,14 @@ always@(*) begin
     end//end eew16
     EEW32 : begin
       mac_src1_mux              = is_vv ? mac_src1 : {(`VLENW){mac_src1[`WORD_WIDTH-1:0]}};
+`ifdef DOT4_ON
+      // vdot4a*: every byte is a whole operand, so every byte carries the sign.
+      mac_src2_is_signed_extend = is_dot4 ? {`VLENB{mac_src2_is_signed}} : {(`VLENW){mac_src2_is_signed,3'b0}};
+      mac_src1_is_signed_extend = is_dot4 ? {`VLENB{mac_src1_is_signed}} : {(`VLENW){mac_src1_is_signed,3'b0}};
+`else
       mac_src2_is_signed_extend = {(`VLENW){mac_src2_is_signed,3'b0}};
       mac_src1_is_signed_extend = {(`VLENW){mac_src1_is_signed,3'b0}};
+`endif
     end//end eew32
     default : begin //default use eew8
       mac_src1_mux              = is_vv ? mac_src1 : {`VLENB{mac_src1[`BYTE_WIDTH-1:0]}};
@@ -824,6 +938,10 @@ edff #(.T(EEW_e))               u_eew_delay (
   .clk(clk), .rst_n(rst_n), .e(!trap_flush_rvv&mac_pipe_data_en), .d(mac_top_vs_eew), .q(mac_top_vs_eew_d1));
 edff #(.T(logic [`ROB_DEPTH_WIDTH-1:0]))  u_rob_entry_delay (
   .clk(clk), .rst_n(rst_n), .e(!trap_flush_rvv&mac_pipe_data_en), .d(mac_uop_rob_entry), .q(mac_uop_rob_entry_d1));
+`ifdef DOT4_ON
+edff #(.T(logic))               u_is_dot4_delay (
+  .clk(clk), .rst_n(rst_n), .e(!trap_flush_rvv&mac_pipe_data_en), .d(is_dot4), .q(is_dot4_d1));
+`endif
 `ifdef REQUANT_ON
 edff #(.T(logic))               u_is_requant_delay (
   .clk(clk), .rst_n(rst_n), .e(!trap_flush_rvv&mac_pipe_data_en), .d(is_requant), .q(is_requant_d1));
@@ -984,7 +1102,29 @@ always_comb begin
 end
 
 //eew32
+`ifdef DOT4_ON
+// Sum of the four diagonal byte products (cells 0, 5, 10, 15) of each tile.
+// Each 16-bit product is signed when either byte is signed; the sum is exact
+// (range [-130560, 260100]) and is sign-extended to 32 bits.
+always_comb begin
+  for (int k=0; k<`VLENW; k++) begin
+    logic        ext;
+    logic [18:0] sum;
+    ext = mac_src1_is_signed_d1 | mac_src2_is_signed_d1;
+    sum = 19'b0;
+    for (int b=0; b<4; b++) begin
+      sum = sum + {{3{mac8_out_d1[k*16+b*5][15] & ext}}, mac8_out_d1[k*16+b*5]};
+    end
+    dot4_sum_d1[k] = {{(`WORD_WIDTH-19){sum[18]}}, sum};
+  end
+end
+`endif
+
 `ifdef CORALNPU_STRUCTURAL_DATAPATH
+`ifdef DOT4_ON
+// rvv_backend_mac_eew32_datapath has no dot-product input yet.
+`DOT4_ON_is_not_supported_with_CORALNPU_STRUCTURAL_DATAPATH
+`endif
 generate
   for (genvar mac_i = 0; mac_i < `VLENW; mac_i = mac_i + 1) begin : gen_mac_eew32_lane
     rvv_backend_mac_eew32_datapath u_mac_eew32_lane (
@@ -1025,9 +1165,17 @@ always@(*) begin
       {{6{mac_rslt_part48_eew32_d1[i][49]}},mac_rslt_part48_eew32_d1[i],8'b0} ;
 
     mac_rslt_eew32_widen_d1[2*`WORD_WIDTH*i +: 2*`WORD_WIDTH] = mac_rslt_full_eew32_d1[i];//widen, and convert to [255:0]
+`ifdef DOT4_ON
+    // vdot4a*: the dot sum takes the product's place, so vmacc's adder adds vd.
+    mac_rslt_eew32_no_widen_d1[`WORD_WIDTH*i +: `WORD_WIDTH]  = is_dot4_d1           ? dot4_sum_d1[i] :
+                                                                mac_keep_low_bits_d1 ?
+                                                                  mac_rslt_full_eew32_d1[i][0           +: `WORD_WIDTH] : 
+                                                                  mac_rslt_full_eew32_d1[i][`WORD_WIDTH +: `WORD_WIDTH] ; 
+`else
     mac_rslt_eew32_no_widen_d1[`WORD_WIDTH*i +: `WORD_WIDTH]  = mac_keep_low_bits_d1 ?
                                                                   mac_rslt_full_eew32_d1[i][0           +: `WORD_WIDTH] : 
                                                                   mac_rslt_full_eew32_d1[i][`WORD_WIDTH +: `WORD_WIDTH] ; 
+`endif
     //Below are for rounding mac (vsmul.vv, vsmul.vx)
     //right shift bit is 32-1=31 not 32 !
     case(mac_uop_xrm_d1)

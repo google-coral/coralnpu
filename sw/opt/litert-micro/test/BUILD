@@ -941,8 +941,13 @@ coralflow_test(
     name = "dot4_iss_sim_test",
     srcs = ["dot4_iss_test.py"],
     elf = ":dot4_iss_test.elf",
+    hdl_toplevel = "RvvCoreMiniDot4Axi",
     main = "dot4_iss_test.py",
-    targets = ["npusim"],
+    # verilator: the RTL with DOT4_ON (#8, steps 5-6).
+    targets = [
+        "npusim",
+        "verilator",
+    ],
     deps = [
         "@bazel_tools//tools/python/runfiles",
     ],

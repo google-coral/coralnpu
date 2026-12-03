@@ -1113,6 +1113,11 @@ module rvv_backend_decode_unit_ari
 `ifdef REQUANT_ON
           VREQUANT,
 `endif
+`ifdef DOT4_ON
+          VDOT4AU,
+          VDOT4ASU,
+          VDOT4A,
+`endif
           VMUL,
           VMULH,
           VMULHU,
@@ -1430,6 +1435,12 @@ module rvv_backend_decode_unit_ari
           // SEW = SEW op SEW
 `ifdef REQUANT_ON
           VRQCLAMP,
+`endif
+`ifdef DOT4_ON
+          VDOT4AU,
+          VDOT4ASU,
+          VDOT4A,
+          VDOT4AUS,
 `endif
           VMUL,
           VMULH,
@@ -2604,6 +2615,24 @@ module rvv_backend_decode_unit_ari
           end
 `endif
 
+`ifdef DOT4_ON
+          // Idea 1 (#8): SEW=32 only, vd += dot4(vs2, vs1/rs1). vdot4aus has
+          // no .vv form, so funct6 101110 stays illegal under OPMVV.
+          VDOT4AU,
+          VDOT4ASU,
+          VDOT4A,
+          VDOT4AUS: begin
+            if((csr_sew==SEW32)&&
+               ((inst_funct3==OPMVX)||(inst_funct6!=VDOT4AUS))) begin
+              eew_vd      = EEW32;
+              eew_vs2     = EEW32;
+              if(inst_funct3==OPMVV)
+                eew_vs1   = EEW32;
+              eew_max     = EEW32;
+            end
+          end
+`endif
+
           // SEW = SEW op SEW
           VMUL,
           VMULH,
@@ -3506,6 +3535,11 @@ module rvv_backend_decode_unit_ari
 `ifdef REQUANT_ON
           VREQUANT,
 `endif
+`ifdef DOT4_ON
+          VDOT4AU,
+          VDOT4ASU,
+          VDOT4A,
+`endif
           VMUL,
           VMULH,
           VMULHU,
@@ -3604,6 +3638,12 @@ module rvv_backend_decode_unit_ari
           VWSUB_W,
 `ifdef REQUANT_ON
           VRQCLAMP,
+`endif
+`ifdef DOT4_ON
+          VDOT4AU,
+          VDOT4ASU,
+          VDOT4A,
+          VDOT4AUS,
 `endif
           VMUL,
           VMULH,
