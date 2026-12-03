@@ -242,6 +242,35 @@ verilator_cocotb_model(
     ],
 )
 
+# Idea 1 (#8, step 7): the stall-counter cores with DOT4_ON.
+verilator_cocotb_model(
+    name = "rvv_core_mini_perf_dot4_highmem_axi_model",
+    cflags = VERILATOR_BUILD_ARGS + [
+        "-DDOT4_ON",
+    ],
+    hdl_toplevel = "RvvCoreMiniPerfDot4HighmemAxi",
+    trace = False,
+    verilog_source = "//hdl/chisel/src/coralnpu:RvvCoreMiniPerfDot4HighmemAxi.sv",
+    deps = [
+        "//hdl/verilog:sram_backdoor",
+    ],
+)
+
+verilator_cocotb_model(
+    name = "vme_core_mini_perf_dot4_highmem_axi_model",
+    cflags = VERILATOR_BUILD_ARGS + [
+        "-DZVT_ON",
+        "-DZVTBF16FMM_ON",
+        "-DDOT4_ON",
+    ],
+    hdl_toplevel = "VmeCoreMiniPerfDot4HighmemAxi",
+    trace = False,
+    verilog_source = "//hdl/chisel/src/coralnpu:VmeCoreMiniPerfDot4HighmemAxi.sv",
+    deps = [
+        "//hdl/verilog:sram_backdoor",
+    ],
+)
+
 vcs_cocotb_model(
     name = "core_mini_axi_vcs_model",
     build_args = VCS_BUILD_ARGS,
