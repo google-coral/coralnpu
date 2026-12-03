@@ -39,18 +39,20 @@ const std::vector<Layer> kLayers = {
 
 constexpr uint32_t kBudget = CORALNPU_TILE_BUDGET_BYTES;
 
+// The scalar reference kernel's (none), vdot4a's (int8) and the RVV kernel's (int16) weights.
+constexpr PointwiseWeights kAllWeights[] = {PointwiseWeights::kNone, PointwiseWeights::kInt8,
+                                            PointwiseWeights::kInt16};
+
 // Everything a plan promises, for one layer: it fits, its chunks cover every channel, and its tiles
 // cover every pixel exactly.
-void ExpectConsistent(const Layer &l, bool int16_weights, uint32_t budget, bool prefetch,
+void ExpectConsistent(const Layer &l, PointwiseWeights weights, uint32_t budget, bool prefetch,
                       bool merge) {
-  const ConvTilePlan p =
-      PlanPointwise(l.pixels, l.in_d, l.out_d, int16_weights, budget, prefetch, merge);
+  const ConvTilePlan p = PlanPointwise(l.pixels, l.in_d, l.out_d, weights, budget, prefetch, merge);
   ASSERT_TRUE(p.tiled) << "layer " << l.index;
   const bool chunked = p.channel_chunk < l.out_d;
-  const uint32_t expected =
-      PointwiseLayoutFor(l.in_d, p.channel_chunk, p.buffer_pixels, p.double_buffer ? 2 : 1,
-                         int16_weights, prefetch, chunked)
-          .total;
+  const uint32_t expected = PointwiseLayoutFor(l.in_d, p.channel_chunk, p.buffer_pixels,
+                                               p.double_buffer ? 2 : 1, weights, prefetch, chunked)
+                                .total;
   EXPECT_EQ(p.footprint, expected) << "layer " << l.index;
   EXPECT_LE(p.footprint, budget) << "layer " << l.index;
   // Channel chunks cover every output channel, with no empty chunk.
@@ -73,10 +75,10 @@ void ExpectConsistent(const Layer &l, bool int16_weights, uint32_t budget, bool 
 
 TEST(ConvTilePlan, EveryPlanIsConsistentForEveryLayerKernelAndSwitch) {
   for (const Layer &l : kLayers)
-    for (bool int16_weights : {false, true})
+    for (PointwiseWeights weights : kAllWeights)
       for (bool prefetch : {false, true})
         for (bool merge : {false, true})
-          ExpectConsistent(l, int16_weights, kBudget, prefetch, merge);
+          ExpectConsistent(l, weights, kBudget, prefetch, merge);
 }
 
 TEST(ConvTilePlan, PrintPlans) {
@@ -84,8 +86,10 @@ TEST(ConvTilePlan, PrintPlans) {
       "layer pixels in->out | rvv, prefetch, merge: chunk x n, tile x tiles + last, buffers, "
       "bytes | no merge\n");
   for (const Layer &l : kLayers) {
-    const ConvTilePlan m = PlanPointwise(l.pixels, l.in_d, l.out_d, true, kBudget, true, true);
-    const ConvTilePlan n = PlanPointwise(l.pixels, l.in_d, l.out_d, true, kBudget, true, false);
+    const ConvTilePlan m =
+        PlanPointwise(l.pixels, l.in_d, l.out_d, PointwiseWeights::kInt16, kBudget, true, true);
+    const ConvTilePlan n =
+        PlanPointwise(l.pixels, l.in_d, l.out_d, PointwiseWeights::kInt16, kBudget, true, false);
     std::printf("L%-2d %5d %3d->%3d | %3d x%2d, %2d x %3d + %2d, %d buf, %5u B | %2d x %3d + %2d\n",
                 l.index, l.pixels, l.in_d, l.out_d, m.channel_chunk, m.num_chunks,
                 m.pixels_per_tile, m.tiles - 1, m.last_tile_pixels, m.double_buffer ? 2 : 1,
@@ -95,7 +99,8 @@ TEST(ConvTilePlan, PrintPlans) {
 
 TEST(ConvTilePlan, SmallLayersAreNotChunkedAndLargeOnesAre) {
   for (const Layer &l : kLayers) {
-    const ConvTilePlan p = PlanPointwise(l.pixels, l.in_d, l.out_d, true, kBudget, false, false);
+    const ConvTilePlan p =
+        PlanPointwise(l.pixels, l.in_d, l.out_d, PointwiseWeights::kInt16, kBudget, false, false);
     if (l.index <= 12 || l.index == 32) {
       EXPECT_EQ(p.num_chunks, 1) << "layer " << l.index;
     } else {
@@ -107,15 +112,18 @@ TEST(ConvTilePlan, SmallLayersAreNotChunkedAndLargeOnesAre) {
 
 TEST(ConvTilePlan, ScalarKernelNeedsNoMoreChunksThanRvv) {
   for (const Layer &l : kLayers) {
-    const ConvTilePlan r = PlanPointwise(l.pixels, l.in_d, l.out_d, true, kBudget, true, false);
-    const ConvTilePlan s = PlanPointwise(l.pixels, l.in_d, l.out_d, false, kBudget, true, false);
+    const ConvTilePlan r =
+        PlanPointwise(l.pixels, l.in_d, l.out_d, PointwiseWeights::kInt16, kBudget, true, false);
+    const ConvTilePlan s =
+        PlanPointwise(l.pixels, l.in_d, l.out_d, PointwiseWeights::kNone, kBudget, true, false);
     EXPECT_LE(s.num_chunks, r.num_chunks) << "layer " << l.index;
   }
 }
 
 TEST(ConvTilePlan, LargeBudgetKeepsEveryLayerWholeAndDoubleBuffered) {
   for (const Layer &l : kLayers) {
-    const ConvTilePlan p = PlanPointwise(l.pixels, l.in_d, l.out_d, true, 1024 * 1024);
+    const ConvTilePlan p =
+        PlanPointwise(l.pixels, l.in_d, l.out_d, PointwiseWeights::kInt16, 1024 * 1024);
     EXPECT_EQ(p.num_chunks, 1) << "layer " << l.index;
     EXPECT_TRUE(p.double_buffer) << "layer " << l.index;
   }
@@ -125,7 +133,8 @@ TEST(ConvTilePlan, BiggerBudgetNeverMakesChunksSmaller) {
   for (const Layer &l : kLayers) {
     int previous_chunk = 0;
     for (uint32_t budget = 4 * 1024; budget <= 256 * 1024; budget += 2 * 1024) {
-      const ConvTilePlan p = PlanPointwise(l.pixels, l.in_d, l.out_d, true, budget);
+      const ConvTilePlan p =
+          PlanPointwise(l.pixels, l.in_d, l.out_d, PointwiseWeights::kInt16, budget);
       if (!p.tiled) {
         EXPECT_EQ(previous_chunk, 0) << "layer " << l.index << " budget " << budget;
         continue;
@@ -139,15 +148,16 @@ TEST(ConvTilePlan, BiggerBudgetNeverMakesChunksSmaller) {
 
 TEST(ConvTilePlan, ImpossibleBudgetIsNotTiled) {
   for (const Layer &l : kLayers) {
-    EXPECT_FALSE(PlanPointwise(l.pixels, l.in_d, l.out_d, true, 256).tiled) << l.index;
+    EXPECT_FALSE(PlanPointwise(l.pixels, l.in_d, l.out_d, PointwiseWeights::kInt16, 256).tiled)
+        << l.index;
   }
-  EXPECT_FALSE(PlanPointwise(0, 8, 8, true).tiled);
-  EXPECT_FALSE(PlanPointwise(8, 0, 8, true).tiled);
-  EXPECT_FALSE(PlanPointwise(8, 8, 0, true).tiled);
+  EXPECT_FALSE(PlanPointwise(0, 8, 8, PointwiseWeights::kInt16).tiled);
+  EXPECT_FALSE(PlanPointwise(8, 0, 8, PointwiseWeights::kInt16).tiled);
+  EXPECT_FALSE(PlanPointwise(8, 8, 0, PointwiseWeights::kInt16).tiled);
 }
 
 TEST(ConvTilePlan, LayerSmallerThanAMinimumTileIsOneTile) {
-  const ConvTilePlan p = PlanPointwise(3, 16, 16, true);
+  const ConvTilePlan p = PlanPointwise(3, 16, 16, PointwiseWeights::kInt16);
   ASSERT_TRUE(p.tiled);
   EXPECT_EQ(p.tiles, 1);
   EXPECT_EQ(p.pixels_per_tile, 3);
@@ -156,11 +166,11 @@ TEST(ConvTilePlan, LayerSmallerThanAMinimumTileIsOneTile) {
 
 TEST(ConvTilePlan, LayoutPutsTheChainsFirstAndIsAlignedOrderedAndSizedByTheBuffersInUse) {
   for (int buffers : {1, 2}) {
-    for (bool int16_weights : {false, true}) {
+    for (PointwiseWeights weights : kAllWeights) {
       for (bool prefetch : {false, true}) {
         for (bool chunked : {false, true}) {
           const PointwiseLayout l =
-              PointwiseLayoutFor(128, 48, 20, buffers, int16_weights, prefetch, chunked);
+              PointwiseLayoutFor(128, 48, 20, buffers, weights, prefetch, chunked);
           // The chains come first and are 32-byte aligned (they hold DMA descriptors).
           EXPECT_EQ(l.prologue_chain, 0u);
           EXPECT_EQ(l.chain[0], kDescriptorBytes * kPrologueCopies);
@@ -169,7 +179,7 @@ TEST(ConvTilePlan, LayoutPutsTheChainsFirstAndIsAlignedOrderedAndSizedByTheBuffe
           EXPECT_EQ(l.chain[1] % 32, 0u);
           EXPECT_EQ(l.chain_capacity, ChainCopies(20, chunked, prefetch));
           const uint32_t offsets[] = {
-              l.filter,     l.weights16,   l.bias_raw, l.bias_folded, l.multiplier, l.shift_raw,
+              l.filter,     l.weights,     l.bias_raw, l.bias_folded, l.multiplier, l.shift_raw,
               l.shift_left, l.shift_right, l.accs,     l.filter2,     l.bias_raw2,  l.multiplier2,
               l.shift_raw2, l.in[0],       l.out[0],   l.in[1],       l.out[1]};
           uint32_t previous = l.chain[1] + kDescriptorBytes * l.chain_capacity;
@@ -183,11 +193,33 @@ TEST(ConvTilePlan, LayoutPutsTheChainsFirstAndIsAlignedOrderedAndSizedByTheBuffe
           // The second input and output tiles take no space for single buffering.
           if (buffers == 1)
             EXPECT_EQ(l.out[1], l.total);
-          // The int16 weights exist only for the RVV kernel.
-          EXPECT_EQ(l.bias_raw - l.weights16, int16_weights ? 2u * 128 * 48 : 0u);
+          // The prepared weights take WeightBytes per filter value: none for the scalar kernel.
+          EXPECT_EQ(l.bias_raw - l.weights, WeightBytes(weights) * 128 * 48);
         }
       }
     }
+  }
+}
+
+// The vdot4a kernel's int8 weights are half the RVV kernel's int16 weights, so for every MobileNet
+// pointwise layer its plan needs no more DTCM for the same tiles, and its channel chunks are never
+// smaller: fewer chunks mean fewer passes over the input.
+TEST(ConvTilePlan, Int8WeightsPlanNoSmallerChunks) {
+  for (const Layer &l : kLayers) {
+    const ConvTilePlan i16 = PlanPointwise(l.pixels, l.in_d, l.out_d, PointwiseWeights::kInt16);
+    const ConvTilePlan i8  = PlanPointwise(l.pixels, l.in_d, l.out_d, PointwiseWeights::kInt8);
+    EXPECT_TRUE(!i16.tiled || i8.tiled) << l.index;
+    if (!i16.tiled)
+      continue;
+    EXPECT_GE(i8.channel_chunk, i16.channel_chunk) << l.index;
+    EXPECT_LE(i8.num_chunks, i16.num_chunks) << l.index;
+    const bool chunked = i16.channel_chunk < l.out_d;
+    EXPECT_LE(
+        PointwiseLayoutFor(l.in_d, i16.channel_chunk, i16.buffer_pixels, i16.double_buffer ? 2 : 1,
+                           PointwiseWeights::kInt8, kPrefetchDefault, chunked)
+            .total,
+        i16.footprint)
+        << l.index;
   }
 }
 
@@ -202,8 +234,10 @@ TEST(ConvTilePlan, ChainCapacityCoversTheLongestChain) {
 }
 
 TEST(ConvTilePlan, PrefetchAddsASecondSetOfRawBuffers) {
-  const PointwiseLayout off = PointwiseLayoutFor(128, 48, 20, 2, true, false, true);
-  const PointwiseLayout on  = PointwiseLayoutFor(128, 48, 20, 2, true, true, true);
+  const PointwiseLayout off =
+      PointwiseLayoutFor(128, 48, 20, 2, PointwiseWeights::kInt16, false, true);
+  const PointwiseLayout on =
+      PointwiseLayoutFor(128, 48, 20, 2, PointwiseWeights::kInt16, true, true);
   EXPECT_EQ(off.filter2, off.bias_raw2);  // nothing reserved without prefetch
   EXPECT_EQ(on.bias_raw2 - on.filter2, RoundUp16(48u * 128));
   EXPECT_EQ(on.multiplier2 - on.bias_raw2, RoundUp16(4u * 48));
@@ -218,7 +252,7 @@ TEST(ConvTilePlan, DmaBytesCountFilterOncePerLayerAndInputOncePerChunk) {
   EXPECT_EQ(PointwiseDmaBytes(100, 64, 128, 1), 128u * 64 + 12 * 128 + 100u * 64 + 100u * 128);
   EXPECT_EQ(PointwiseDmaBytes(100, 64, 128, 4), 128u * 64 + 12 * 128 + 4 * 100u * 64 + 100u * 128);
   for (const Layer &l : kLayers) {
-    const ConvTilePlan p = PlanPointwise(l.pixels, l.in_d, l.out_d, true);
+    const ConvTilePlan p = PlanPointwise(l.pixels, l.in_d, l.out_d, PointwiseWeights::kInt16);
     EXPECT_EQ(p.dma_bytes, PointwiseDmaBytes(l.pixels, l.in_d, l.out_d, p.num_chunks));
   }
 }
@@ -326,7 +360,8 @@ TEST(ConvTilePlan, MergePlansForTheMeasuredLayersAreTheIntendedOnes) {
       {33, 128, 128, 12, 3, 9},   // layer 17, 33 pixels: 12, 12, 9 (no tiny tile)
   };
   for (const Expect &e : expected) {
-    const ConvTilePlan p = PlanPointwise(e.pixels, e.in_d, e.out_d, true, kBudget, true, true);
+    const ConvTilePlan p =
+        PlanPointwise(e.pixels, e.in_d, e.out_d, PointwiseWeights::kInt16, kBudget, true, true);
     ASSERT_TRUE(p.tiled);
     EXPECT_EQ(p.pixels_per_tile, e.tile) << e.pixels << " " << e.in_d << " " << e.out_d;
     EXPECT_EQ(p.tiles, e.tiles) << e.pixels << " " << e.in_d << " " << e.out_d;

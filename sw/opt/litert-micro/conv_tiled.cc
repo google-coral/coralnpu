@@ -30,6 +30,21 @@ constexpr bool kRvv = true;
 #else
 constexpr bool kRvv = false;
 #endif
+#if CORALNPU_RVV_CONV && CORALNPU_DOT4
+constexpr bool kDot4 = true;
+#else
+constexpr bool kDot4 = false;
+#endif
+
+// The weights a pointwise layer's kernel prepares: the vdot4a kernel (idea 1, #8) when it is built
+// in and the input channels come in whole groups of four, else the RVV kernel's int16 weights, or
+// none for the scalar reference kernel. The planner and the run use the same choice. The tile
+// buffers are 16-byte aligned and the rows are in_d bytes, so vdot4a's 4-byte row alignment holds.
+constexpr PointwiseWeights WeightsFor(int in_d) {
+  if (!kRvv)
+    return PointwiseWeights::kNone;
+  return kDot4 && in_d % 4 == 0 ? PointwiseWeights::kInt8 : PointwiseWeights::kInt16;
+}
 
 constexpr uint32_t kArenaBytes = kTileArenaBytes;
 
@@ -81,7 +96,8 @@ ConvTilePlan PlanPointwiseLayer(const tflite::ConvParams &params,
   if (budget > kArenaBytes)
     return none;
   const int pixels = input_shape.Dims(0) * input_shape.Dims(1) * input_shape.Dims(2);
-  return PlanPointwise(pixels, in_d, out_d, kRvv, budget, kPrefetchDefault, kMergeDefault);
+  return PlanPointwise(pixels, in_d, out_d, WeightsFor(in_d), budget, kPrefetchDefault,
+                       kMergeDefault);
 }
 
 // Runs a pointwise conv with `plan` (from PlanPointwiseLayer for the same shapes).
@@ -99,7 +115,8 @@ bool RunPointwise(const ConvTilePlan &plan, const tflite::ConvParams &params,
   const int tiles           = plan.tiles;
   const int chunk           = plan.channel_chunk;
   const int buffers         = plan.double_buffer ? 2 : 1;
-  const PointwiseLayout lay = PointwiseLayoutFor(in_d, chunk, plan.buffer_pixels, buffers, kRvv,
+  [[maybe_unused]] const PointwiseWeights kind = WeightsFor(in_d);
+  const PointwiseLayout lay = PointwiseLayoutFor(in_d, chunk, plan.buffer_pixels, buffers, kind,
                                                  kPrefetchDefault, chunk < out_d);
   g_prologue.Init(TileArena() + lay.prologue_chain, kPrologueCopies);
   for (int b = 0; b < 2; ++b)
@@ -117,7 +134,7 @@ bool RunPointwise(const ConvTilePlan &plan, const tflite::ConvParams &params,
                                                   reinterpret_cast<int32_t *>(base + lay.bias_raw2),
                                                   reinterpret_cast<int32_t *>(base + lay.multiplier2),
                                                   reinterpret_cast<int32_t *>(base + lay.shift_raw2)}};
-  [[maybe_unused]] int16_t *const weights16   = reinterpret_cast<int16_t *>(base + lay.weights16);
+  [[maybe_unused]] uint8_t *const weights     = base + lay.weights;
   [[maybe_unused]] int32_t *const bias_folded = reinterpret_cast<int32_t *>(base + lay.bias_folded);
   uint8_t *const shift_left                   = base + lay.shift_left;
   uint8_t *const shift_right                  = base + lay.shift_right;
@@ -193,8 +210,16 @@ bool RunPointwise(const ConvTilePlan &plan, const tflite::ConvParams &params,
       RT_STAT_START(t0);
       PrepareShiftParams(shift_left, shift_right, r.shift, cn);
 #if CORALNPU_RVV_CONV
-      Conv1x1Prepare(params, in_d, cn, r.filter, bias_data ? r.bias : nullptr, weights16,
-                     bias_folded);
+#if CORALNPU_DOT4
+      if (kind == PointwiseWeights::kInt8) {
+        Conv1x1PrepareDot4(params, in_d, cn, r.filter, bias_data ? r.bias : nullptr,
+                           reinterpret_cast<uint32_t *>(weights), bias_folded);
+      } else
+#endif
+      {
+        Conv1x1Prepare(params, in_d, cn, r.filter, bias_data ? r.bias : nullptr,
+                       reinterpret_cast<int16_t *>(weights), bias_folded);
+      }
 #endif
       RT_STAT_ADD(prepare, t0);
     }
@@ -212,8 +237,17 @@ bool RunPointwise(const ConvTilePlan &plan, const tflite::ConvParams &params,
     const auto compute = [&](int buf, int np) {
       RT_STAT_START(t0);
 #if CORALNPU_RVV_CONV
-      Conv1x1Run(params, r.mult, shift_left, shift_right, in_d, cn, np, in_tile[buf], weights16,
-                 bias_folded, accs, out_tile[buf]);
+#if CORALNPU_DOT4
+      if (kind == PointwiseWeights::kInt8) {
+        Conv1x1RunDot4(params, r.mult, shift_left, shift_right, in_d, cn, np, in_tile[buf],
+                       reinterpret_cast<const uint32_t *>(weights), bias_folded, accs,
+                       out_tile[buf]);
+      } else
+#endif
+      {
+        Conv1x1Run(params, r.mult, shift_left, shift_right, in_d, cn, np, in_tile[buf],
+                   reinterpret_cast<const int16_t *>(weights), bias_folded, accs, out_tile[buf]);
+      }
 #else
       const int32_t in_dims[4]   = {1, 1, np, in_d};
       const int32_t flt_dims[4]  = {cn, 1, 1, in_d};

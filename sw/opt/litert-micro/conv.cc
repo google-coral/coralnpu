@@ -1259,15 +1259,15 @@ __attribute__((noinline)) void Conv1x1Run(const ConvParams &params,
 // holds w[n][4g .. 4g + 3]; one lw of the NHWC input gives the four matching input channels.
 // The input offset is folded into the bias as in Conv1x1Prepare, and PostprocessAcc requantizes.
 // dot4_golden_test checks this arithmetic against TFLite. Needs in_d % 4 == 0 and 4-byte-aligned
-// input and filter rows. The row-tiled path (#11) keeps the int16 kernel.
+// input and filter rows. The DMA-tiled path (#11) calls the two steps per output-channel chunk.
 
 // Packs `out_d` rows of an OHWI filter ([out_d][in_d] int8) into weights[in_d / 4][out_d] and
 // folds the input offset into the bias. Word g of row n is weights 4g .. 4g + 3, so packing is a
 // transpose of 32-bit words.
-__attribute__((noinline)) static void Conv1x1PrepareDot4(const ConvParams &params, int in_d,
-                                                         int out_d, const int8_t *filter_data,
-                                                         const int32_t *bias_data,
-                                                         uint32_t *weights, int32_t *bias) {
+__attribute__((noinline)) void Conv1x1PrepareDot4(const ConvParams &params, int in_d, int out_d,
+                                                  const int8_t *filter_data,
+                                                  const int32_t *bias_data, uint32_t *weights,
+                                                  int32_t *bias) {
   const int groups = in_d / 4;
   for (int n = 0; n < out_d; ++n) {
     const int8_t *row     = &filter_data[n * in_d];
@@ -1356,7 +1356,7 @@ static inline void Conv1x1Dot4Block1(const int8_t *in, const uint32_t *w, int gr
 }
 
 // Run step: Conv1x1Run's pixel loop with the vdot4a blocks.
-__attribute__((noinline)) static void Conv1x1RunDot4(
+__attribute__((noinline)) void Conv1x1RunDot4(
     const ConvParams &params, const int32_t *output_multiplier, const uint8_t *shift_left,
     const uint8_t *shift_right, int in_d, int out_d, int pixels, const int8_t *input_data,
     const uint32_t *weights, const int32_t *bias, int32_t *accs, int8_t *output_data) {
