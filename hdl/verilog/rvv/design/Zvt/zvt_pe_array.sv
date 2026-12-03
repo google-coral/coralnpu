@@ -182,6 +182,7 @@ module zvt_pe_array (
   logic [$clog2(`TE):0]                       tmsub1, tnsub1;
   logic [$clog2(`PROCESS_DELAY)-1:0]          cnt, cntMax00, cntMax10;
   logic                                       cntEn, cntCr;
+  logic                                       go;
   logic                                       vaHiActive, vbHiActive;
   logic                                       pipeLaEn, pipeHa0En, pipeHa1En, pipeLbEn, pipeHb0En, pipeHb1En;
   logic                                       pipeLaVld, pipeHa0Vld, pipeHa1Vld, pipeLbVld, pipeHb0Vld, pipeHb1Vld;
@@ -205,30 +206,32 @@ module zvt_pe_array (
 
   // ready to start up. 
   assign canStart = &peCmdVld[3:0] && peCmd[0].first_uop_valid && peCmd[3].last_uop_valid & !hitRaw;
-  assign peCmdRdy = {4{canStart && cntCr}};
+  // go: every block takes its command this cycle; otherwise the whole array holds.
+  assign go       = &blkCmdRdy;
+  assign peCmdRdy = {4{canStart && cntCr && go}};
 
   // counter (cleared on flush, like the block lanes and FIFOs)
   cdffr #(.T(logic [$clog2(`PROCESS_DELAY)-1:0]))
-  counter (.q(cnt), .clk(clk), .rst_n(rst_n), .e(cntEn), .c(cntCr || flush), .d(cnt+($clog2(`PROCESS_DELAY))'('d1)));
+  counter (.q(cnt), .clk(clk), .rst_n(rst_n), .e(cntEn), .c((cntCr && cntEn) || flush), .d(cnt+($clog2(`PROCESS_DELAY))'('d1)));
   
   assign tmsub1   = peCmd[0].tm - 'd1;
   assign tnsub1   = peCmd[0].vl - 'd1;
   assign cntMax00 = tmsub1[$clog2(`TE)-1] ? ($clog2(`PROCESS_DELAY))'(`PROCESS_DELAY-1) : tmsub1[$clog2(`TE/2)-1:$clog2(`TE/2*`COMPRATIO)];
   assign cntCr    = cnt == cntMax00;
-  assign cntEn    = canStart && blkCmdRdy[0];
+  assign cntEn    = canStart && go;
 
   // block 1
   assign vbHiActive = tnsub1[$clog2(`TE)-1];
-  assign pipeLaEn   = canStart & vbHiActive;
-  assign pipeHb0En  = canStart & vbHiActive;
+  assign pipeLaEn   = canStart & vbHiActive & go;
+  assign pipeHb0En  = canStart & vbHiActive & go;
   // block 2
   assign vaHiActive = tmsub1[$clog2(`TE)-1];
   assign cntMax10   = tmsub1[$clog2(`TE/2)-1:$clog2(`TE/2*`COMPRATIO)];
-  assign pipeHa0En  = canStart & vaHiActive & (cnt<=cntMax10);
-  assign pipeLbEn   = canStart & vaHiActive;
+  assign pipeHa0En  = canStart & vaHiActive & (cnt<=cntMax10) & go;
+  assign pipeLbEn   = canStart & vaHiActive & go;
   // block 3
-  assign pipeHa1En  = pipeHa0Vld & pipeHb0Vld;
-  assign pipeHb1En  = pipeHa0Vld & pipeHb0Vld;
+  assign pipeHa1En  = pipeHa0Vld & pipeHb0Vld & go;
+  assign pipeHb1En  = pipeHa0Vld & pipeHb0Vld & go;
 
 `ifdef TB_SUPPORT
   assign vaInfoLo.uop_pc     = peCmd[0].uop_pc;
@@ -309,12 +312,12 @@ module zvt_pe_array (
   assign vbInfoHi.vbMask = vbMaskHi;
   
   // systolic pipeline register (emptied on flush)
-  dff regLaVld  (.q(pipeLaVld ), .clk(clk), .rst_n(rst_n), .d(pipeLaEn && !flush));
-  dff regHa0Vld (.q(pipeHa0Vld), .clk(clk), .rst_n(rst_n), .d(pipeHa0En && !flush));
-  dff regHa1Vld (.q(pipeHa1Vld), .clk(clk), .rst_n(rst_n), .d(pipeHa1En && !flush));
-  dff regLbVld  (.q(pipeLbVld ), .clk(clk), .rst_n(rst_n), .d(pipeLbEn && !flush));
-  dff regHb0Vld (.q(pipeHb0Vld), .clk(clk), .rst_n(rst_n), .d(pipeHb0En && !flush));
-  dff regHb1Vld (.q(pipeHb1Vld), .clk(clk), .rst_n(rst_n), .d(pipeHb1En && !flush));
+  dff regLaVld  (.q(pipeLaVld ), .clk(clk), .rst_n(rst_n), .d((pipeLaEn || pipeLaVld && !go) && !flush));
+  dff regHa0Vld (.q(pipeHa0Vld), .clk(clk), .rst_n(rst_n), .d((pipeHa0En || pipeHa0Vld && !go) && !flush));
+  dff regHa1Vld (.q(pipeHa1Vld), .clk(clk), .rst_n(rst_n), .d((pipeHa1En || pipeHa1Vld && !go) && !flush));
+  dff regLbVld  (.q(pipeLbVld ), .clk(clk), .rst_n(rst_n), .d((pipeLbEn || pipeLbVld && !go) && !flush));
+  dff regHb0Vld (.q(pipeHb0Vld), .clk(clk), .rst_n(rst_n), .d((pipeHb0En || pipeHb0Vld && !go) && !flush));
+  dff regHb1Vld (.q(pipeHb1Vld), .clk(clk), .rst_n(rst_n), .d((pipeHb1En || pipeHb1Vld && !go) && !flush));
 
   edff #(.T(PEVAINFO_t)) regLaData  (.q(vaInfoLoD1), .clk(clk), .rst_n(rst_n), .e(pipeLaEn ), .d(vaInfoLo));
   edff #(.T(PEVAINFO_t)) regHa0Data (.q(vaInfoHiD1), .clk(clk), .rst_n(rst_n), .e(pipeHa0En), .d(vaInfoHi));
@@ -324,10 +327,10 @@ module zvt_pe_array (
   edff #(.T(PEVBINFO_t)) regHb1Data (.q(vbInfoHiD2), .clk(clk), .rst_n(rst_n), .e(pipeHb1En && (cnt=='d1)), .d(vbInfoHiD1));
 
   // Block Command
-  assign blkCmdVld[0] = canStart   && blkCmdRdy[0];
-  assign blkCmdVld[1] = pipeLaVld  && pipeHb0Vld && blkCmdRdy[1];
-  assign blkCmdVld[2] = pipeHa0Vld && pipeLbVld  && blkCmdRdy[2];
-  assign blkCmdVld[3] = pipeHa1Vld && pipeHb1Vld && blkCmdRdy[3];
+  assign blkCmdVld[0] = canStart   && go;
+  assign blkCmdVld[1] = pipeLaVld  && pipeHb0Vld && go;
+  assign blkCmdVld[2] = pipeHa0Vld && pipeLbVld  && go;
+  assign blkCmdVld[3] = pipeHa1Vld && pipeHb1Vld && go;
 
   assign blkCmd[0].vaInfo = vaInfoLo;
   assign blkCmd[0].vbInfo = vbInfoLo;
