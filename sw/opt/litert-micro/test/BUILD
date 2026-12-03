@@ -926,6 +926,40 @@ coralflow_test(
     ]
 ]
 
+# ISS check for the INT8 dot-product instructions (#8, step 3): the same ELF runs on npusim (MPACT,
+# with 0100-idea1-dot-product.patch) and on Spike (zvdot4a). RTL targets come with step 6.
+coralnpu_v2_binary(
+    name = "dot4_iss_test",
+    srcs = ["dot4_iss_test.cc"],
+    deps = [
+        "//sw/opt/litert-micro:dot4_ref",
+        "//sw/utils",
+    ],
+)
+
+coralflow_test(
+    name = "dot4_iss_sim_test",
+    srcs = ["dot4_iss_test.py"],
+    elf = ":dot4_iss_test.elf",
+    main = "dot4_iss_test.py",
+    targets = ["npusim"],
+    deps = [
+        "@bazel_tools//tools/python/runfiles",
+    ],
+)
+
+cc_test(
+    name = "dot4_iss_spike_test",
+    srcs = ["dot4_iss_spike_test.cc"],
+    data = [":dot4_iss_test.elf"],
+    deps = [
+        "//sw/coralnpu_sim:spike_simulator",
+        "//tests/verilator_sim:elf",
+        "@bazel_tools//tools/cpp/runfiles",
+        "@com_google_googletest//:gtest_main",
+    ],
+)
+
 # ISS check for the fused requantization instructions (#9, step 3): the same
 # ELF runs on npusim (MPACT) and on Spike.
 coralnpu_v2_binary(

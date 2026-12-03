@@ -114,6 +114,7 @@ def define_mpact_repos():
             "@coralnpu_hw//third_party/coralnpu_mpact:0008-CoralNPU-M4-alignment.patch",
             "@coralnpu_hw//third_party/coralnpu_mpact:0009-Validate-rvv-lsu-legality.patch",
             "@coralnpu_hw//third_party/coralnpu_mpact:0100-idea2-fused-requant.patch",
+            "@coralnpu_hw//third_party/coralnpu_mpact:0100-idea1-dot-product.patch",
         ],
         patch_args = ["-p1"],
     )
