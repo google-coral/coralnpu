@@ -963,6 +963,9 @@ def _vcs_simulation_run_impl(ctx):
             repr(ctx.attr.seed),
         ))
 
+    if not ctx.file.model:
+        fail("vcs_simulation_run '{}' requires 'model' to provide a single simulation binary file.".format(ctx.label))
+
     log_file = ctx.actions.declare_file(ctx.attr.name + ".log")
     fsdb_file = ctx.actions.declare_file(ctx.attr.name + ".fsdb")
     status_file = ctx.actions.declare_file(ctx.attr.name + ".status")
@@ -976,7 +979,9 @@ def _vcs_simulation_run_impl(ctx):
 
     # CRITICAL: These arguments mirror _get_test_command in _cocotb_test_impl.
     # If standard cocotb tests receive new CLI arguments or flags, they must be added here.
-    args.add("--model", ctx.executable.model.short_path)
+    # Pass the execroot-relative model path (resolved by cocotb_wrapper.resolve_model_path)
+    # since `model` is staged directly in target-config action inputs rather than runner runfiles.
+    args.add("--model", ctx.file.model.path)
     args.add("--main_workspace", ctx.workspace_name)
     if ctx.attr.testcase:
         args.add("--testcase", ctx.attr.testcase)
@@ -1060,9 +1065,18 @@ exit 0
         status = status_file.path,
     )
 
-    inputs = []
+    direct_inputs = []
     if ctx.file.test_module_file:
-        inputs.append(ctx.file.test_module_file)
+        direct_inputs.append(ctx.file.test_module_file)
+
+    model_default_info = ctx.attr.model[DefaultInfo]
+    inputs = depset(
+        direct = direct_inputs,
+        transitive = [
+            model_default_info.files,
+            model_default_info.default_runfiles.files,
+        ],
+    )
 
     env = {}
     for k, v in ctx.attr.extra_env.items():
@@ -1086,7 +1100,7 @@ exit 0
     ctx.actions.run_shell(
         outputs = [log_file, fsdb_file, status_file],
         inputs = inputs,
-        tools = [ctx.executable.runner, ctx.executable.model],
+        tools = [ctx.executable.runner],
         arguments = [ctx.executable.runner.path, args],
         command = command,
         # Required to inherit VCS licensing environment variables (e.g. LM_LICENSE_FILE) from host.
@@ -1111,7 +1125,7 @@ vcs_simulation_run = rule(
     doc = "Executes a VCS simulation build action producing wave and log artifacts.",
     attrs = {
         "runner": attr.label(executable = True, cfg = "exec"),
-        "model": attr.label(allow_single_file = True, executable = True, cfg = "exec"),
+        "model": attr.label(allow_single_file = True, mandatory = True),
         "testcase": attr.string(),
         "test_module_file": attr.label(allow_single_file = True),
         "hdl_toplevel": attr.string(),
@@ -1241,9 +1255,10 @@ def vcs_simulation_split_test(
     waves = kwargs.pop("waves", True)
 
     # Include sitecustomize to patch Python runfiles resolution for unsandboxed/manifest-only runs.
+    # Keep `model` out of `_sim_runner`'s `data` (which `vcs_simulation_run.runner`
+    # transitions to `cfg = "exec"`): otherwise Bazel builds `vcs_cocotb_model` and
+    # upstream synthesis/Chisel targets twice across `target` and `exec` configs.
     full_data = list(data or []) + list(verilog_model_files or []) + ["@coralnpu_hw//third_party/python_runfiles_fix:sitecustomize"]
-    if model:
-        full_data.append(model)
 
     # TODO: The underlying vcs_simulation_run rule only supports a single
     # test_module_file. If a list of modules is provided, we only pick the first

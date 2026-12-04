@@ -133,6 +133,119 @@ class CocotbWrapperTest(unittest.TestCase):
                 str(model_file)
             )
 
+    def test_execroot_model_path_resolution_without_runfiles_entry(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            execroot = Path(tmp).resolve()
+            manifest = execroot / "MANIFEST"
+            manifest.write_text("", encoding="utf-8")
+            rf_dir = execroot / "runner.runfiles"
+            rf_dir.mkdir()
+
+            manifest_rf = runfiles.CreateManifestBased(str(manifest))
+            dir_rf = runfiles.CreateDirectoryBased(str(rf_dir))
+
+            cases = [
+                (
+                    "coralnpu_hw",
+                    "bazel-out/k8-fastbuild/bin/tests/cocotb/vme_test/"
+                    "model_vcs_build/simv",
+                ),
+                (
+                    "+local_repository+netlist_test",
+                    "bazel-out/k8-fastbuild/bin/external/"
+                    "+local_repository+netlist_test/model_vcs_build/simv",
+                ),
+            ]
+
+            for _, rel_simv in cases:
+                simv_path = execroot / rel_simv
+                simv_path.parent.mkdir(parents=True, exist_ok=True)
+                simv_path.write_text("#!/bin/sh\n", encoding="utf-8")
+                daidir = simv_path.parent / "simv.daidir"
+                daidir.mkdir()
+                (daidir / "info").write_text("ok", encoding="utf-8")
+                vdb = simv_path.parent / "simv.vdb"
+                vdb.mkdir()
+                (vdb / "snps_info").write_text("cov", encoding="utf-8")
+
+            old_cwd = os.getcwd()
+            try:
+                os.chdir(execroot)
+                for main_ws, rel_simv in cases:
+                    expected = str((execroot / rel_simv).resolve())
+                    for r in (manifest_rf, dir_rf, None):
+                        resolved = cw.resolve_model_path(r, rel_simv, main_ws)
+                        self.assertEqual(resolved, expected)
+                        self.assertTrue(os.path.isdir(resolved + ".daidir"))
+                        self.assertTrue(os.path.isdir(resolved + ".vdb"))
+
+                # Verify end-to-end staging in cocotb_wrapper when an
+                # execroot-relative external-repo model path is passed without
+                # being present in runfiles.
+                ext_ws, ext_rel_simv = cases[1]
+                staged = {}
+
+                class _StagingInspectRunner:
+
+                    def test(self, **kwargs):
+                        bdir = Path(kwargs["build_dir"])
+                        staged["simv_is_symlink"] = (bdir /
+                                                     "simv").is_symlink()
+                        staged["simv_target"] = os.readlink(bdir / "simv")
+                        staged["daidir_info"] = (
+                            bdir / "simv.daidir" / "info"
+                        ).read_text(encoding="utf-8")
+                        staged["vdb_info"] = (bdir / "simv.vdb" /
+                                              "snps_info").read_text(
+                                                  encoding="utf-8"
+                                              )
+                        return str(execroot / "results.xml")
+
+                argv = [
+                    "cocotb_wrapper.py",
+                    "--sim",
+                    "vcs",
+                    "--model",
+                    ext_rel_simv,
+                    "--main_workspace",
+                    ext_ws,
+                    "--hdl_toplevel",
+                    "VmeCoreMiniAxi",
+                    "--hdl_toplevel_lang",
+                    "verilog",
+                ]
+                with (
+                        mock.patch.dict(
+                            os.environ,
+                            {"CORALFLOW_RTL_COVERAGE": "off"},
+                            clear=False,
+                        ),
+                        mock.patch.object(sys, "argv", argv),
+                        mock.patch(
+                            "cocotb_tools.runner.get_runner",
+                            return_value=_StagingInspectRunner(),
+                        ),
+                        mock.patch(
+                            "cocotb_tools.check_results.get_results",
+                            return_value=(1, 0),
+                        ),
+                ):
+                    with self.assertRaises(SystemExit) as cm:
+                        runpy.run_path(cw.__file__, run_name="__main__")
+                    self.assertEqual(cm.exception.code, 0)
+
+                self.assertTrue(staged["simv_is_symlink"])
+                self.assertEqual(
+                    staged["simv_target"],
+                    str((execroot / ext_rel_simv).resolve()),
+                )
+                self.assertEqual(staged["daidir_info"], "ok")
+                self.assertEqual(staged["vdb_info"], "cov")
+            finally:
+                os.chdir(old_cwd)
+
     def test_vcs_model_wrapper_concurrent_invocations_isolated(self) -> None:
         r = runfiles.Create()
         tpl_path = None
