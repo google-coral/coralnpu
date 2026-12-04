@@ -1078,6 +1078,44 @@ template_rule(
             "tags": ["manual"],
             "vopts": VME_CORE_MINI_AXI_VOPTS + ["-DDOT4_ON"],
         },
+        # Stall counters per evaluation configuration (#59): idea 2 (REQUANT_ON)
+        # and ideas 1+2 (DOT4_ON and REQUANT_ON) on the RVV core.
+        "rvv_core_mini_perf_requant_highmem_axi_cc_library": {
+            "extra_outs": [
+                "VRvvCoreMiniPerfRequantHighmemAxi_parameters.h",
+                "RvvCoreMiniPerfRequantHighmemAxi.zip",
+            ],
+            "gen_flags": [
+                "--moduleName=RvvCoreMiniPerfRequant",
+                "--itcmSizeKBytes=1024",
+                "--dtcmSizeKBytes=1024",
+                "--enablePerfCounters=True",
+                "--enableRequant=True",
+            ] + RVV_CORE_MINI_AXI_COMMON_GEN_FLAGS,
+            "module_name": "RvvCoreMiniPerfRequantHighmemAxi",
+            "tags": ["manual"],
+            "vopts": RVV_CORE_MINI_AXI_VOPTS + ["-DREQUANT_ON"],
+        },
+        "rvv_core_mini_perf_dot4_requant_highmem_axi_cc_library": {
+            "extra_outs": [
+                "VRvvCoreMiniPerfDot4RequantHighmemAxi_parameters.h",
+                "RvvCoreMiniPerfDot4RequantHighmemAxi.zip",
+            ],
+            "gen_flags": [
+                "--moduleName=RvvCoreMiniPerfDot4Requant",
+                "--itcmSizeKBytes=1024",
+                "--dtcmSizeKBytes=1024",
+                "--enablePerfCounters=True",
+                "--enableDot4=True",
+                "--enableRequant=True",
+            ] + RVV_CORE_MINI_AXI_COMMON_GEN_FLAGS,
+            "module_name": "RvvCoreMiniPerfDot4RequantHighmemAxi",
+            "tags": ["manual"],
+            "vopts": RVV_CORE_MINI_AXI_VOPTS + [
+                "-DDOT4_ON",
+                "-DREQUANT_ON",
+            ],
+        },
     },
     chisel_lib = ":coralnpu",
     emit_class = "coralnpu.EmitCore",

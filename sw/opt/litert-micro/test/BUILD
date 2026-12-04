@@ -928,6 +928,12 @@ coralflow_test(
         ("mobilenet_kernel_bench", "_perf_dot4", "RvvCoreMiniPerfDot4HighmemAxi"),
         ("mobilenet_conv_bench", "_perf_dot4", "VmeCoreMiniPerfDot4HighmemAxi"),
         ("mobilenet_engine_select_test", "_perf_dot4_rvv", "RvvCoreMiniPerfDot4HighmemAxi"),
+        # Stall counters for configurations 2 and 1+2 (#59): build with rvv_conv plus
+        # fused_requant (and dot4 for 1+2).
+        ("mobilenet_kernel_bench", "_perf_requant", "RvvCoreMiniPerfRequantHighmemAxi"),
+        ("mobilenet_engine_select_test", "_perf_requant_rvv", "RvvCoreMiniPerfRequantHighmemAxi"),
+        ("mobilenet_kernel_bench", "_perf_dot4_requant", "RvvCoreMiniPerfDot4RequantHighmemAxi"),
+        ("mobilenet_engine_select_test", "_perf_dot4_requant_rvv", "RvvCoreMiniPerfDot4RequantHighmemAxi"),
     ]
 ]
 

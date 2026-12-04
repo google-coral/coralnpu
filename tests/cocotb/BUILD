@@ -271,6 +271,34 @@ verilator_cocotb_model(
     ],
 )
 
+# Stall counters per evaluation configuration (#59): REQUANT_ON, and DOT4_ON with REQUANT_ON.
+verilator_cocotb_model(
+    name = "rvv_core_mini_perf_requant_highmem_axi_model",
+    cflags = VERILATOR_BUILD_ARGS + [
+        "-DREQUANT_ON",
+    ],
+    hdl_toplevel = "RvvCoreMiniPerfRequantHighmemAxi",
+    trace = False,
+    verilog_source = "//hdl/chisel/src/coralnpu:RvvCoreMiniPerfRequantHighmemAxi.sv",
+    deps = [
+        "//hdl/verilog:sram_backdoor",
+    ],
+)
+
+verilator_cocotb_model(
+    name = "rvv_core_mini_perf_dot4_requant_highmem_axi_model",
+    cflags = VERILATOR_BUILD_ARGS + [
+        "-DDOT4_ON",
+        "-DREQUANT_ON",
+    ],
+    hdl_toplevel = "RvvCoreMiniPerfDot4RequantHighmemAxi",
+    trace = False,
+    verilog_source = "//hdl/chisel/src/coralnpu:RvvCoreMiniPerfDot4RequantHighmemAxi.sv",
+    deps = [
+        "//hdl/verilog:sram_backdoor",
+    ],
+)
+
 vcs_cocotb_model(
     name = "core_mini_axi_vcs_model",
     build_args = VCS_BUILD_ARGS,
