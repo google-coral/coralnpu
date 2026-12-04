@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+load("@coralnpu_host_cpus//:defs.bzl", "ACTION_JOBS")
 load("@coralnpu_hw//rules:utils.bzl", "template_rule")
 load("@coralnpu_hw//third_party/riscv-tests:defs.bzl", "OUT_BINARIES_RV32UF", "OUT_BINARIES_RV32UI", "OUT_BINARIES_RV32UM", "OUT_BINARIES_RV32UZBB")
 load("@rules_foreign_cc//foreign_cc:defs.bzl", "configure_make")
@@ -19,6 +20,7 @@ load("@rules_foreign_cc//foreign_cc:defs.bzl", "configure_make")
 package(default_visibility = ["//visibility:public"])
 
 COMMON_ARGS = [
+    "-j{}".format(ACTION_JOBS),
     "RISCV_PREFIX=",
     "RISCV_GCC_OPTS=\"-march=rv32imf_zve32x_zicsr_zifencei_zbb -mabi=ilp32 -mcmodel=medany -nostdlib\"",
     "XLEN=32",
@@ -87,6 +89,7 @@ template_rule(
     },
     lib_source = ":all_srcs",
     out_bin_dir = "isa",
+    tags = ["cpu:{}".format(ACTION_JOBS)],
     targets = ["isa"],
 )
 

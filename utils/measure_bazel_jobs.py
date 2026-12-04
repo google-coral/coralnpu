@@ -78,6 +78,26 @@ def count_runnable_tasks(pid: int, proc_root: str = "/proc") -> int:
     return runnable
 
 
+def read_proc_rss_kb(pid: int, proc_root: str = "/proc") -> int:
+    """Reads resident set size (VmRSS) in KiB from <proc_root>/<pid>/status."""
+    try:
+        with open(
+                os.path.join(proc_root, str(pid), "status"),
+                "r",
+                encoding="utf-8",
+                errors="replace",
+        ) as f:
+            for line in f:
+                if line.startswith("VmRSS:"):
+                    parts = line.split()
+                    if len(parts) >= 2:
+                        return int(parts[1])
+                    return 0
+    except (OSError, ValueError):
+        return 0
+    return 0
+
+
 def _read_cmdline(pid: int, proc_root: str = "/proc") -> str:
     try:
         with open(os.path.join(proc_root, str(pid), "cmdline"), "rb") as f:
@@ -118,6 +138,7 @@ def sample_tree(server_pid: int, proc_root: str = "/proc") -> dict[str, Any]:
     total_procs = 0
     total_threads = 0
     total_runnable = 0
+    total_rss_kb = 0
     slot_summaries = []
 
     for slot_pid in direct_slots:
@@ -125,6 +146,7 @@ def sample_tree(server_pid: int, proc_root: str = "/proc") -> dict[str, Any]:
         slot_procs = 0
         slot_threads = 0
         slot_runnable = 0
+        slot_rss_kb = 0
         leaf_comms: dict[str, int] = defaultdict(int)
         while stack:
             cur = stack.pop()
@@ -135,6 +157,7 @@ def sample_tree(server_pid: int, proc_root: str = "/proc") -> dict[str, Any]:
             slot_procs += 1
             slot_threads += nthreads
             slot_runnable += count_runnable_tasks(cur, proc_root=proc_root)
+            slot_rss_kb += read_proc_rss_kb(cur, proc_root=proc_root)
             kids = children.get(cur, [])
             if not kids:
                 leaf_comms[comm] += 1
@@ -143,6 +166,7 @@ def sample_tree(server_pid: int, proc_root: str = "/proc") -> dict[str, Any]:
         total_procs += slot_procs
         total_threads += slot_threads
         total_runnable += slot_runnable
+        total_rss_kb += slot_rss_kb
         slot_summaries.append({
             "slot_pid":
             slot_pid,
@@ -154,6 +178,8 @@ def sample_tree(server_pid: int, proc_root: str = "/proc") -> dict[str, Any]:
             slot_threads,
             "runnable":
             slot_runnable,
+            "rss_mb":
+            slot_rss_kb // 1024,
             "leaves":
             dict(leaf_comms),
             "cmdline":
@@ -166,6 +192,7 @@ def sample_tree(server_pid: int, proc_root: str = "/proc") -> dict[str, Any]:
         "total_procs": total_procs,
         "total_threads": total_threads,
         "total_runnable": total_runnable,
+        "total_rss_mb": total_rss_kb // 1024,
         "slots": slot_summaries,
     }
 
@@ -308,9 +335,11 @@ def main(argv: list[str] | None = None) -> int:
     stop_event = threading.Event()
     worst_single_slot_procs: dict[str, Any] | None = None
     worst_single_slot_threads: dict[str, Any] | None = None
+    worst_single_slot_rss: dict[str, Any] | None = None
 
     def _sampler() -> None:
         nonlocal worst_single_slot_procs, worst_single_slot_threads
+        nonlocal worst_single_slot_rss
         interval_sec = max(0.02, args.interval_ms / 1000.0)
         while not stop_event.is_set():
             snap = sample_tree(server_pid)
@@ -320,6 +349,7 @@ def main(argv: list[str] | None = None) -> int:
                     "total_procs": snap["total_procs"],
                     "total_threads": snap["total_threads"],
                     "total_runnable": snap["total_runnable"],
+                    "total_rss_mb": snap["total_rss_mb"],
                 })
                 for sl in snap["slots"]:
                     if (worst_single_slot_procs is None
@@ -328,6 +358,9 @@ def main(argv: list[str] | None = None) -> int:
                     if (worst_single_slot_threads is None or sl["threads"]
                             > worst_single_slot_threads["threads"]):
                         worst_single_slot_threads = sl
+                    if (worst_single_slot_rss is None
+                            or sl["rss_mb"] > worst_single_slot_rss["rss_mb"]):
+                        worst_single_slot_rss = sl
             stop_event.wait(interval_sec)
 
     sampler_thread = threading.Thread(target=_sampler, daemon=True)
@@ -346,6 +379,7 @@ def main(argv: list[str] | None = None) -> int:
     proc_series = [s["total_procs"] for s in samples]
     thread_series = [s["total_threads"] for s in samples]
     slot_series = [s["active_slots"] for s in samples]
+    rss_series = [s["total_rss_mb"] for s in samples]
 
     report = {
         "exit_code": rc,
@@ -359,8 +393,11 @@ def main(argv: list[str] | None = None) -> int:
         "p95_descendant_threads": percentile(thread_series, 95),
         "peak_runnable_threads_R_or_D": max(runnable_series, default=0),
         "p95_runnable_threads_R_or_D": percentile(runnable_series, 95),
+        "peak_descendant_rss_mb": max(rss_series, default=0),
+        "p95_descendant_rss_mb": percentile(rss_series, 95),
         "worst_single_action_by_procs": worst_single_slot_procs,
         "worst_single_action_by_threads": worst_single_slot_threads,
+        "worst_single_action_by_rss": worst_single_slot_rss,
         "bazel_profile": prof,
     }
 

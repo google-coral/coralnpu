@@ -40,6 +40,11 @@ VcsSimulationInfo = provider(
 def verilator_resource_estimator(os, input_size):
     return {"cpu": verilator_make_parallelism, "memory": 4096}
 
+def verilator_cocotb_resource_estimator(os, input_size):
+    # Verilate runs `make -j ACTION_JOBS OPT_FAST=-O3` inside a single action;
+    # reserve ~1.5 GB per concurrent C++ compile (6 GB at ACTION_JOBS = 4).
+    return {"cpu": verilator_make_parallelism, "memory": max(4096, verilator_make_parallelism * 1536)}
+
 def vcs_resource_estimator(os, input_size):
     # VCS elaboration with -kdb and +acc+3 on full CoralNPU SoC/RVV/VME
     # designs peaks at 6-10 GB RAM per action. Reserve 8 GB and 2 CPUs so
@@ -249,7 +254,7 @@ def _verilator_cocotb_model_impl(ctx):
         ),
         command = script,
         mnemonic = "Verilate",
-        resource_set = verilator_resource_estimator,
+        resource_set = verilator_cocotb_resource_estimator,
     )
 
     return [

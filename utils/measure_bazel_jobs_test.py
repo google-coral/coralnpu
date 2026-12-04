@@ -24,6 +24,7 @@ from utils.measure_bazel_jobs import (
     analyze_bazel_profile,
     inject_profile_flag,
     percentile,
+    read_proc_rss_kb,
     read_proc_stat,
     sample_tree,
 )
@@ -37,6 +38,7 @@ def _write_fake_proc(
     state: str = "S",
     task_states: list[str] | None = None,
     cmdline: str = "",
+    rss_kb: int = 0,
 ) -> None:
     states = task_states if task_states is not None else [state]
     pid_dir = os.path.join(proc_root, str(pid))
@@ -50,6 +52,8 @@ def _write_fake_proc(
 
     with open(os.path.join(pid_dir, "stat"), "w", encoding="utf-8") as f:
         f.write(_stat_line(pid, states[0], len(states)))
+    with open(os.path.join(pid_dir, "status"), "w", encoding="utf-8") as f:
+        f.write(f"Name:\t{comm}\nVmRSS:\t{rss_kb} kB\n")
     with open(os.path.join(pid_dir, "cmdline"), "wb") as f:
         f.write(cmdline.replace(" ", "\x00").encode("utf-8"))
 
@@ -104,10 +108,20 @@ class MeasureBazelJobsTest(unittest.TestCase):
                 tmp, pid=201, ppid=200, comm="make", task_states=["S"]
             )
             _write_fake_proc(
-                tmp, pid=202, ppid=201, comm="clang++", task_states=["R"]
+                tmp,
+                pid=202,
+                ppid=201,
+                comm="clang++",
+                task_states=["R"],
+                rss_kb=512 * 1024,
             )
             _write_fake_proc(
-                tmp, pid=203, ppid=201, comm="clang++", task_states=["D"]
+                tmp,
+                pid=203,
+                ppid=201,
+                comm="clang++",
+                task_states=["D"],
+                rss_kb=256 * 1024,
             )
             # Slot 2: persistent Scalac worker with 4 threads (1 runnable)
             _write_fake_proc(
@@ -117,6 +131,7 @@ class MeasureBazelJobsTest(unittest.TestCase):
                 comm="java",
                 task_states=["R", "S", "S", "S"],
                 cmdline="java -XX:ActiveProcessorCount=4 ScalaWorker",
+                rss_kb=1024 * 1024,
             )
 
             snap = sample_tree(server_pid=100, proc_root=tmp)
@@ -124,13 +139,22 @@ class MeasureBazelJobsTest(unittest.TestCase):
             self.assertEqual(snap["total_procs"], 5)
             self.assertEqual(snap["total_threads"], 8)
             self.assertEqual(snap["total_runnable"], 3)
+            self.assertEqual(snap["total_rss_mb"], 1792)
 
             by_pid = {s["slot_pid"]: s for s in snap["slots"]}
             self.assertEqual(by_pid[200]["procs"], 4)
             self.assertEqual(by_pid[200]["runnable"], 2)
+            self.assertEqual(by_pid[200]["rss_mb"], 768)
             self.assertEqual(by_pid[200]["leaves"], {"clang++": 2})
             self.assertEqual(by_pid[300]["threads"], 4)
             self.assertEqual(by_pid[300]["runnable"], 1)
+            self.assertEqual(by_pid[300]["rss_mb"], 1024)
+
+    def test_read_proc_rss_kb_handles_valid_and_missing_status(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _write_fake_proc(tmp, pid=7, ppid=1, comm="java", rss_kb=123456)
+            self.assertEqual(read_proc_rss_kb(7, proc_root=tmp), 123456)
+            self.assertEqual(read_proc_rss_kb(999, proc_root=tmp), 0)
 
     def test_analyze_bazel_profile_computes_overlapping_concurrency(self):
         trace = {

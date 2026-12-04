@@ -37,8 +37,12 @@ _CHISEL_RUN_CPUS = min(NUM_CPUS, 2)
 
 # Keep JVM flags independent of host CPU count, locale, and timezone so
 # scala_binary launcher digests and Chisel elaboration stay hermetic across hosts.
+# Cap heap and JIT compiler threads so parallel Chisel emissions on large-RAM
+# hosts do not default to 25% of host RAM per JVM or oversubscribe CPU slots.
 _CHISEL_RUN_JVM_FLAGS = [
     "-XX:ActiveProcessorCount=2",
+    "-XX:CICompilerCount=2",
+    "-Xmx3g",
     "-Dfile.encoding=UTF-8",
     "-Duser.timezone=UTC",
     "-Duser.language=en",
@@ -46,7 +50,9 @@ _CHISEL_RUN_JVM_FLAGS = [
 ]
 
 def _chisel_emit_resource_estimator(_os, _input_size):
-    return {"cpu": _CHISEL_RUN_CPUS, "memory": 2048}
+    # Full SoC Chisel + firtool emissions peak around 2-3 GB RSS; reserve 4 GB
+    # so Bazel's local scheduler bounds concurrent JVMs before host RAM fills.
+    return {"cpu": _CHISEL_RUN_CPUS, "memory": 4096}
 
 def _chisel_emit_verilog_impl(ctx):
     args = ["--target-dir=" + ctx.outputs.outs[0].dirname]
