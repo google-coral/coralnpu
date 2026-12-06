@@ -102,6 +102,8 @@ object EmitCore extends App {
       p.enableVme = arg.split("=")(1).toBoolean
     } else if (arg.startsWith("--enableRequant")) {
       p.enableRequant = arg.split("=")(1).toBoolean
+    } else if (arg.startsWith("--enableDot4")) {
+      p.enableDot4 = arg.split("=")(1).toBoolean
     } else if (arg.startsWith("--enablePerfCounters")) {
       p.enablePerfCounters = arg.split("=")(1).toBoolean
     } else if (arg.startsWith("--enableFloat")) {
@@ -136,6 +138,7 @@ object EmitCore extends App {
   assert(!(useAxi && useTlul))
   require(!p.enableVme || p.enableRvv, "--enableVme requires --enableRvv=True")
   require(!p.enableRequant || p.enableRvv, "--enableRequant requires --enableRvv=True")
+  require(!p.enableDot4 || p.enableRvv, "--enableDot4 requires --enableRvv=True")
 
   val finalModuleName =
     if (
@@ -188,6 +191,9 @@ object EmitCore extends App {
   }
   if (p.enableRequant) {
     defines += "+define+REQUANT_ON"
+  }
+  if (p.enableDot4) {
+    defines += "+define+DOT4_ON"
   }
   if (p.fpuPipeRegs != 4) {
     defines += s"+define+FPU_PIPEREGS=${p.fpuPipeRegs}"

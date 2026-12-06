@@ -115,6 +115,14 @@
   parameter VREQUANT        =   6'b010_011;     // OPMVV: vd = RoundingDivideByPOT(SRDHM(vd << ls, vs2), rs), shift from vs1
   parameter VRQCLAMP        =   6'b010_001;     // OPMVX: vd = clamp(vs2 + sext(rs1[15:0]), sext(rs1[23:16]), sext(rs1[31:24]))
 `endif
+`ifdef DOT4_ON
+  // Idea 1 (#8): INT8 dot product (Zvdot4a8i), SEW=32 only (sw/opt/litert-micro/dot4_ref.h).
+  // vd[i] += sum_{k=0..3} vs2[i].byte[k] * (vs1[i] or rs1).byte[k], mod 2^32.
+  parameter VDOT4AU         =   6'b101_000;     // OPMVV/OPMVX: unsigned x unsigned
+  parameter VDOT4ASU        =   6'b101_010;     // OPMVV/OPMVX: signed vs2 x unsigned vs1/rs1
+  parameter VDOT4A          =   6'b101_100;     // OPMVV/OPMVX: signed x signed
+  parameter VDOT4AUS        =   6'b101_110;     // OPMVX only: unsigned vs2 x signed rs1
+`endif
 
 // vwxunary0 and vrxunary0, the uop could be vcpop.m, vfirst.m and vmv. They can be distinguished by vs1 field(inst_encoding[19:15]).
   parameter VMV_X_S         =   5'b00000;

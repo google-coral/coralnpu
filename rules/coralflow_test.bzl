@@ -59,6 +59,11 @@ _TOPLEVEL_MODELS = {
         "//tests/cocotb:vme_core_mini_requant_highmem_axi_model",
         None,
     ),
+    # Idea 1 (#8): Verilator only.
+    "RvvCoreMiniDot4Axi": (
+        "//tests/cocotb:rvv_core_mini_dot4_axi_model",
+        None,
+    ),
     # #59 memory stall counters: Verilator only.
     "RvvCoreMiniPerfAxi": (
         "//tests/cocotb:rvv_core_mini_perf_axi_model",
@@ -70,6 +75,15 @@ _TOPLEVEL_MODELS = {
     ),
     "VmeCoreMiniPerfHighmemAxi": (
         "//tests/cocotb:vme_core_mini_perf_highmem_axi_model",
+        None,
+    ),
+    # Idea 1 (#8, step 7): stall counters + DOT4_ON, Verilator only.
+    "RvvCoreMiniPerfDot4HighmemAxi": (
+        "//tests/cocotb:rvv_core_mini_perf_dot4_highmem_axi_model",
+        None,
+    ),
+    "VmeCoreMiniPerfDot4HighmemAxi": (
+        "//tests/cocotb:vme_core_mini_perf_dot4_highmem_axi_model",
         None,
     ),
 }
@@ -360,6 +374,8 @@ def coralflow_test(
         "VmeCoreMiniRequantHighmemAxi",
         "RvvCoreMiniPerfHighmemAxi",
         "VmeCoreMiniPerfHighmemAxi",
+        "RvvCoreMiniPerfDot4HighmemAxi",
+        "VmeCoreMiniPerfDot4HighmemAxi",
     )
     highmem_env = "1" if is_highmem_map else "0"
     main_src = main if main else (srcs[0] if len(srcs) == 1 else None)
@@ -463,6 +479,11 @@ def coralflow_test(
             # REQUANT_ON (Verilator only).
             uvm_sim_dep = ["//tests/uvm:uvm_sim_verilator_vme_requant"]
             uvm_extra_env["CORALFLOW_UVM_SIMULATOR"] = "verilator_vme_requant"
+        elif resolved_toplevel == "RvvCoreMiniDot4Axi":
+            # Idea 1 (#8): co-simulate on the VME verification core with
+            # DOT4_ON (Verilator only).
+            uvm_sim_dep = ["//tests/uvm:uvm_sim_verilator_vme_dot4"]
+            uvm_extra_env["CORALFLOW_UVM_SIMULATOR"] = "verilator_vme_dot4"
         elif resolved_toplevel == "VmeCoreMiniAxi":
             uvm_sim_dep = select({
                 "//tests/uvm:use_vcs_uvm": ["//tests/uvm:uvm_sim_vcs_vme"],

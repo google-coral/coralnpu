@@ -1,0 +1,235 @@
+From bfdf4e4a9d38dc475d051961b412b2638a90caa1 Mon Sep 17 00:00:00 2001
+From: Orhan Unuvar <orhan.unuvar@utexas.edu>
+Date: Wed, 2 Dec 2026 17:42:08 -0600
+Subject: [PATCH] Add Zvdot4a8i INT8 dot-product instructions (vdot4a*)
+
+Idea 1 (#8) in ounuvar/coralnpu: decoder entries in coralnpu_v2.bin_fmt and coralnpu_v2.isa for vdot4a, vdot4au and vdot4asu (.vv and .vx) and vdot4aus (.vx), semantics in coralnpu_v2_dot4_instructions.cc. All need SEW=32.
+---
+ sim/BUILD                            | 13 +++++
+ sim/coralnpu_v2.bin_fmt              |  8 +++
+ sim/coralnpu_v2.isa                  | 23 +++++++++
+ sim/coralnpu_v2_dot4_instructions.cc | 73 ++++++++++++++++++++++++++++
+ sim/coralnpu_v2_dot4_instructions.h  | 40 +++++++++++++++
+ 5 files changed, 157 insertions(+)
+ create mode 100644 sim/coralnpu_v2_dot4_instructions.cc
+ create mode 100644 sim/coralnpu_v2_dot4_instructions.h
+
+diff --git a/sim/BUILD b/sim/BUILD
+index f4df0b2..5c21b61 100755
+--- a/sim/BUILD
++++ b/sim/BUILD
+@@ -266,6 +266,18 @@ cc_library(
+     ],
+ )
+ 
++cc_library(
++    name = "coralnpu_v2_dot4_instructions",
++    srcs = ["coralnpu_v2_dot4_instructions.cc"],
++    hdrs = ["coralnpu_v2_dot4_instructions.h"],
++    copts = ["-O3"],
++    deps = [
++        "@com_google_mpact-riscv//riscv:riscv_state",
++        "@com_google_mpact-riscv//riscv:riscv_v",
++        "@mpact-sim//mpact/sim/generic:instruction",
++    ],
++)
++
+ mpact_isa_decoder(
+     name = "coralnpu_v2_isa",
+     src = "coralnpu_v2.isa",
+@@ -277,6 +289,7 @@ mpact_isa_decoder(
+     isa_name = "CoralNPUV2",
+     deps = [
+         ":coralnpu_v2_instructions",
++        ":coralnpu_v2_dot4_instructions",
+         ":coralnpu_v2_requant_instructions",
+         "@abseil-cpp//absl/functional:bind_front",
+         "@com_google_mpact-riscv//riscv:riscv_bitmanip_instructions",
+diff --git a/sim/coralnpu_v2.bin_fmt b/sim/coralnpu_v2.bin_fmt
+index 244bbe4..1e89c3e 100755
+--- a/sim/coralnpu_v2.bin_fmt
++++ b/sim/coralnpu_v2.bin_fmt
+@@ -719,6 +719,14 @@ instruction group RiscVZve32xInst32[32] : Inst32Format {
+   // CoralNPU fused requantization, idea 2 (#9).
+   vrequant_vv : VArith : func6 == 0b010'011, func3 == 0b010, opcode == 0b101'0111;
+   vrqclamp_vx : VArith : func6 == 0b010'001, func3 == 0b110, opcode == 0b101'0111;
++  // Zvdot4a8i INT8 dot product (vdot4a*), CoralNPU idea 1 (#8).
++  vdot4au_vv  : VArith : func6 == 0b101'000, func3 == 0b010, opcode == 0b101'0111;
++  vdot4au_vx  : VArith : func6 == 0b101'000, func3 == 0b110, opcode == 0b101'0111;
++  vdot4asu_vv : VArith : func6 == 0b101'010, func3 == 0b010, opcode == 0b101'0111;
++  vdot4asu_vx : VArith : func6 == 0b101'010, func3 == 0b110, opcode == 0b101'0111;
++  vdot4a_vv   : VArith : func6 == 0b101'100, func3 == 0b010, opcode == 0b101'0111;
++  vdot4a_vx   : VArith : func6 == 0b101'100, func3 == 0b110, opcode == 0b101'0111;
++  vdot4aus_vx : VArith : func6 == 0b101'110, func3 == 0b110, opcode == 0b101'0111;
+   vmacc_vv    : VArith : func6 == 0b101'101, func3 == 0b010, opcode == 0b101'0111;
+   vmacc_vx    : VArith : func6 == 0b101'101, func3 == 0b110, opcode == 0b101'0111;
+   vnmsac_vv   : VArith : func6 == 0b101'111, func3 == 0b010, opcode == 0b101'0111;
+diff --git a/sim/coralnpu_v2.isa b/sim/coralnpu_v2.isa
+index 0b3de8a..4af3a4e 100755
+--- a/sim/coralnpu_v2.isa
++++ b/sim/coralnpu_v2.isa
+@@ -751,6 +751,7 @@ slot riscv_zve32x {
+     #include "riscv/riscv_vector_unary_instructions.h"
+     #include "absl/functional/bind_front.h"
+     #include "sim/coralnpu_v2_requant_instructions.h"
++    #include "sim/coralnpu_v2_dot4_instructions.h"
+   }
+   default size = 4;
+   default latency = 0;
+@@ -1592,6 +1593,28 @@ slot riscv_zve32x {
+     vrqclamp_vx{: vs2, rs1, vmask : vd},
+       disasm: "vrqclamp.vx", "%vd, %vs2, %rs1, %vmask",
+       semfunc: "&::coralnpu::sim::CoralNPUV2Vrqclamp";
++    // Zvdot4a8i INT8 dot product, idea 1 (#8).
++    vdot4au_vv{: vs2, vs1, vd, vmask: vd},
++      disasm: "vdot4au.vv", "%vd, %vs2, %vs1, %vmask",
++      semfunc: "&::coralnpu::sim::CoralNPUV2Vdot4au";
++    vdot4au_vx{: vs2, rs1, vd, vmask: vd},
++      disasm: "vdot4au.vx", "%vd, %vs2, %rs1, %vmask",
++      semfunc: "&::coralnpu::sim::CoralNPUV2Vdot4au";
++    vdot4asu_vv{: vs2, vs1, vd, vmask: vd},
++      disasm: "vdot4asu.vv", "%vd, %vs2, %vs1, %vmask",
++      semfunc: "&::coralnpu::sim::CoralNPUV2Vdot4asu";
++    vdot4asu_vx{: vs2, rs1, vd, vmask: vd},
++      disasm: "vdot4asu.vx", "%vd, %vs2, %rs1, %vmask",
++      semfunc: "&::coralnpu::sim::CoralNPUV2Vdot4asu";
++    vdot4a_vv{: vs2, vs1, vd, vmask: vd},
++      disasm: "vdot4a.vv", "%vd, %vs2, %vs1, %vmask",
++      semfunc: "&::coralnpu::sim::CoralNPUV2Vdot4a";
++    vdot4a_vx{: vs2, rs1, vd, vmask: vd},
++      disasm: "vdot4a.vx", "%vd, %vs2, %rs1, %vmask",
++      semfunc: "&::coralnpu::sim::CoralNPUV2Vdot4a";
++    vdot4aus_vx{: vs2, rs1, vd, vmask: vd},
++      disasm: "vdot4aus.vx", "%vd, %vs2, %rs1, %vmask",
++      semfunc: "&::coralnpu::sim::CoralNPUV2Vdot4aus";
+     vmacc_vv{: vs2, vs1, vd, vmask: vd},
+       disasm: "vmacc.vv", "%vd, %vs2, %vs1, %vmask",
+       semfunc: "&::mpact::sim::riscv::Vmacc";
+diff --git a/sim/coralnpu_v2_dot4_instructions.cc b/sim/coralnpu_v2_dot4_instructions.cc
+new file mode 100644
+index 0000000..3034b4d
+--- /dev/null
++++ b/sim/coralnpu_v2_dot4_instructions.cc
+@@ -0,0 +1,73 @@
++// Copyright 2026 Google LLC
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++//     https://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++#include "sim/coralnpu_v2_dot4_instructions.h"
++
++#include <cstdint>
++
++#include "riscv/riscv_state.h"
++#include "riscv/riscv_vector_instruction_helpers.h"
++#include "riscv/riscv_vector_state.h"
++#include "mpact/sim/generic/instruction.h"
++
++namespace coralnpu::sim {
++
++using ::mpact::sim::generic::Instruction;
++using ::mpact::sim::riscv::RiscVState;
++using ::mpact::sim::riscv::RiscVTernaryVectorOp;
++
++namespace {
++
++// Byte k of a 32-bit element, as signed or unsigned.
++int32_t Byte(uint32_t element, int k, bool is_signed) {
++  const uint32_t byte = (element >> (8 * k)) & 0xff;
++  return is_signed ? static_cast<int32_t>(static_cast<int8_t>(byte))
++                   : static_cast<int32_t>(byte);
++}
++
++// vd + sum of the four byte products. The sum fits in 19 bits, so only the add
++// into vd can overflow; it wraps.
++int32_t Dot4(int32_t vd, uint32_t a, bool a_signed, uint32_t b,
++             bool b_signed) {
++  int32_t sum = 0;
++  for (int k = 0; k < 4; ++k) {
++    sum += Byte(a, k, a_signed) * Byte(b, k, b_signed);
++  }
++  return static_cast<int32_t>(static_cast<uint32_t>(vd) +
++                              static_cast<uint32_t>(sum));
++}
++
++// a is the vs2 element, b the vs1 element or x[rs1]. The helper reads rs1 for
++// the .vx forms, as it does for vmacc.vx.
++template <bool kASigned, bool kBSigned>
++void Dot4Op(const Instruction* inst) {
++  auto* rv_vector = static_cast<RiscVState*>(inst->state())->rv_vector();
++  if (rv_vector->selected_element_width() != 4) {
++    rv_vector->set_vector_exception();
++    return;
++  }
++  RiscVTernaryVectorOp<int32_t, uint32_t, uint32_t>(
++      rv_vector, inst, [](uint32_t vs2, uint32_t b, int32_t vd) -> int32_t {
++        return Dot4(vd, vs2, kASigned, b, kBSigned);
++      });
++}
++
++}  // namespace
++
++void CoralNPUV2Vdot4a(const Instruction* inst) { Dot4Op<true, true>(inst); }
++void CoralNPUV2Vdot4au(const Instruction* inst) { Dot4Op<false, false>(inst); }
++void CoralNPUV2Vdot4asu(const Instruction* inst) { Dot4Op<true, false>(inst); }
++void CoralNPUV2Vdot4aus(const Instruction* inst) { Dot4Op<false, true>(inst); }
++
++}  // namespace coralnpu::sim
+diff --git a/sim/coralnpu_v2_dot4_instructions.h b/sim/coralnpu_v2_dot4_instructions.h
+new file mode 100644
+index 0000000..3454e15
+--- /dev/null
++++ b/sim/coralnpu_v2_dot4_instructions.h
+@@ -0,0 +1,40 @@
++// Copyright 2026 Google LLC
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++//     https://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++#ifndef SIM_CORALNPU_V2_DOT4_INSTRUCTIONS_H_
++#define SIM_CORALNPU_V2_DOT4_INSTRUCTIONS_H_
++
++#include "mpact/sim/generic/instruction.h"
++
++namespace coralnpu::sim {
++
++// INT8 dot product, the draft RISC-V Zvdot4a8i extension (CoralNPU idea 1,
++// ounuvar/coralnpu#8). All need SEW=32. Golden model:
++// sw/opt/litert-micro/dot4_ref.h in coralnpu.
++//
++// For each element: vd[i] += sum over k of a.byte[k] * b.byte[k], mod 2^32,
++// where a = vs2[i] and b = vs1[i] (.vv) or x[rs1] (.vx).
++
++// vdot4a: vs2 signed, vs1/rs1 signed.
++void CoralNPUV2Vdot4a(const mpact::sim::generic::Instruction* inst);
++// vdot4au: both unsigned.
++void CoralNPUV2Vdot4au(const mpact::sim::generic::Instruction* inst);
++// vdot4asu: vs2 signed, vs1/rs1 unsigned.
++void CoralNPUV2Vdot4asu(const mpact::sim::generic::Instruction* inst);
++// vdot4aus (.vx only): vs2 unsigned, rs1 signed.
++void CoralNPUV2Vdot4aus(const mpact::sim::generic::Instruction* inst);
++
++}  // namespace coralnpu::sim
++
++#endif  // SIM_CORALNPU_V2_DOT4_INSTRUCTIONS_H_
+-- 
+2.50.1 (Apple Git-155)
+

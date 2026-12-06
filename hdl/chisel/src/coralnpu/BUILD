@@ -929,6 +929,70 @@ chisel_cc_library(
     vopts = VME_CORE_MINI_AXI_VOPTS + ["-DREQUANT_ON"],
 )
 
+# Idea 1 (#8): INT8 dot-product instructions (Zvdot4a8i: vdot4a, vdot4au,
+# vdot4asu, vdot4aus) in the RVV backend. Separate targets so every existing
+# core stays byte-identical; DOT4_ON is off everywhere else.
+chisel_cc_library(
+    name = "rvv_core_mini_dot4_axi_cc_library",
+    chisel_lib = ":coralnpu",
+    emit_class = "coralnpu.EmitCore",
+    extra_outs = [
+        "VRvvCoreMiniDot4Axi_parameters.h",
+        "RvvCoreMiniDot4Axi.zip",
+    ],
+    gen_flags = [
+        "--moduleName=RvvCoreMiniDot4",
+        "--itcmSizeKBytes=8",
+        "--dtcmSizeKBytes=32",
+        "--enableDot4=True",
+    ] + RVV_CORE_MINI_AXI_COMMON_GEN_FLAGS,
+    module_name = "RvvCoreMiniDot4Axi",
+    verilog_file_path = "RvvCoreMiniDot4Axi.sv",
+    vopts = RVV_CORE_MINI_AXI_VOPTS + ["-DDOT4_ON"],
+)
+
+# With the matrix engine (ZVT_ON) and 1 MB ITCM / DTCM: the combined
+# configuration for whole-model runs.
+chisel_cc_library(
+    name = "vme_core_mini_dot4_highmem_axi_cc_library",
+    chisel_lib = ":coralnpu",
+    emit_class = "coralnpu.EmitCore",
+    extra_outs = [
+        "VVmeCoreMiniDot4HighmemAxi_parameters.h",
+        "VmeCoreMiniDot4HighmemAxi.zip",
+    ],
+    gen_flags = [
+        "--moduleName=VmeCoreMiniDot4",
+        "--itcmSizeKBytes=1024",
+        "--dtcmSizeKBytes=1024",
+        "--enableDot4=True",
+    ] + VME_CORE_MINI_AXI_COMMON_GEN_FLAGS,
+    module_name = "VmeCoreMiniDot4HighmemAxi",
+    tags = ["manual"],
+    vopts = VME_CORE_MINI_AXI_VOPTS + ["-DDOT4_ON"],
+)
+
+# Verification core (debug ports for UVM co-simulation) with the matrix engine
+# and the dot-product instructions (#8, step 6).
+chisel_cc_library(
+    name = "vme_core_mini_verification_dot4_axi_cc_library",
+    chisel_lib = ":coralnpu",
+    emit_class = "coralnpu.EmitCore",
+    extra_outs = [
+        "VVmeCoreMiniVerificationDot4Axi_parameters.h",
+        "VmeCoreMiniVerificationDot4Axi.zip",
+    ],
+    gen_flags = [
+        "--moduleName=VmeCoreMiniVerificationDot4",
+        "--enableVerification=True",
+        "--enableDot4=True",
+    ] + VME_CORE_MINI_AXI_COMMON_GEN_FLAGS,
+    module_name = "VmeCoreMiniVerificationDot4Axi",
+    tags = ["manual"],
+    verilog_file_path = "VmeCoreMiniVerificationDot4Axi.sv",
+    vopts = VME_CORE_MINI_AXI_VOPTS + ["-DDOT4_ON"],
+)
+
 # #59: memory stall counters (mhpmcounter3 and up). Separate targets so every
 # existing core stays unchanged; enablePerfCounters is off everywhere else.
 template_rule(
@@ -979,9 +1043,51 @@ template_rule(
             "tags": ["manual"],
             "vopts": VME_CORE_MINI_AXI_VOPTS,
         },
+        # Idea 1 (#8, step 7): the stall counters on the DOT4_ON cores. Run
+        # the same ELF without and with --//sw/opt/litert-micro:dot4 to compare
+        # cycles on the same hardware.
+        "rvv_core_mini_perf_dot4_highmem_axi_cc_library": {
+            "extra_outs": [
+                "VRvvCoreMiniPerfDot4HighmemAxi_parameters.h",
+                "RvvCoreMiniPerfDot4HighmemAxi.zip",
+            ],
+            "gen_flags": [
+                "--moduleName=RvvCoreMiniPerfDot4",
+                "--itcmSizeKBytes=1024",
+                "--dtcmSizeKBytes=1024",
+                "--enablePerfCounters=True",
+                "--enableDot4=True",
+            ] + RVV_CORE_MINI_AXI_COMMON_GEN_FLAGS,
+            "module_name": "RvvCoreMiniPerfDot4HighmemAxi",
+            "tags": ["manual"],
+            "vopts": RVV_CORE_MINI_AXI_VOPTS + ["-DDOT4_ON"],
+        },
+        "vme_core_mini_perf_dot4_highmem_axi_cc_library": {
+            "extra_outs": [
+                "VVmeCoreMiniPerfDot4HighmemAxi_parameters.h",
+                "VmeCoreMiniPerfDot4HighmemAxi.zip",
+            ],
+            "gen_flags": [
+                "--moduleName=VmeCoreMiniPerfDot4",
+                "--itcmSizeKBytes=1024",
+                "--dtcmSizeKBytes=1024",
+                "--enablePerfCounters=True",
+                "--enableDot4=True",
+            ] + VME_CORE_MINI_AXI_COMMON_GEN_FLAGS,
+            "module_name": "VmeCoreMiniPerfDot4HighmemAxi",
+            "tags": ["manual"],
+            "vopts": VME_CORE_MINI_AXI_VOPTS + ["-DDOT4_ON"],
+        },
     },
     chisel_lib = ":coralnpu",
     emit_class = "coralnpu.EmitCore",
+)
+
+filter_files_by_extension(
+    name = "vme_core_mini_verification_dot4_axi_cc_library_emit_verilog_single_sv",
+    src = ":vme_core_mini_verification_dot4_axi_cc_library_emit_verilog",
+    extensions = ["sv"],
+    tags = ["manual"],
 )
 
 filter_files_by_extension(

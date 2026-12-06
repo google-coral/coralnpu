@@ -502,6 +502,32 @@ coralflow_test(
     for variant in variants
 ]
 
+# Spot checks for the dot-product reference model (#8, step 1), run on the host. The golden tests
+# against the TFLite reference kernels are step 2.
+cc_test(
+    name = "dot4_ref_test",
+    srcs = ["dot4_ref_test.cc"],
+    deps = [
+        "//sw/opt/litert-micro:dot4_ref",
+        "@com_google_googletest//:gtest_main",
+    ],
+)
+
+# Golden tests for the dot-product reference model (#8, step 2), run on the host: a pointwise conv
+# computed the way the vdot4a kernel will (packed weights, folded input offset, four channels per
+# step), bit-exact against TFLite's ConvPerChannel on the MobileNet pointwise shapes.
+cc_test(
+    name = "dot4_golden_test",
+    srcs = ["dot4_golden_test.cc"],
+    deps = [
+        "//sw/opt/litert-micro:dot4_ref",
+        "@com_google_googletest//:gtest_main",
+        "@tflite_micro//tensorflow/lite/kernels/internal:common",
+        "@tflite_micro//tensorflow/lite/kernels/internal:reference_base",
+        "@tflite_micro//tensorflow/lite/kernels/internal:types",
+    ],
+)
+
 # Golden tests for the requantization reference model (#9), run on the host.
 cc_test(
     name = "requant_ref_test",
@@ -897,8 +923,54 @@ coralflow_test(
         ("mobilenet_conv_bench", "_perf", "VmeCoreMiniPerfHighmemAxi"),
         ("mobilenet_engine_select_test", "_perf", "VmeCoreMiniPerfHighmemAxi"),
         ("mobilenet_engine_select_test", "_perf_rvv", "RvvCoreMiniPerfHighmemAxi"),
+        # Idea 1 (#8, step 7): the same benches on the DOT4_ON cores. Build once
+        # without and once with --//sw/opt/litert-micro:dot4 (plus rvv_conv).
+        ("mobilenet_kernel_bench", "_perf_dot4", "RvvCoreMiniPerfDot4HighmemAxi"),
+        ("mobilenet_conv_bench", "_perf_dot4", "VmeCoreMiniPerfDot4HighmemAxi"),
+        ("mobilenet_engine_select_test", "_perf_dot4_rvv", "RvvCoreMiniPerfDot4HighmemAxi"),
     ]
 ]
+
+# ISS check for the INT8 dot-product instructions (#8, step 3): the same ELF runs on npusim (MPACT,
+# with 0100-idea1-dot-product.patch) and on Spike (zvdot4a); the RTL and UVM targets run it on the DOT4_ON core.
+coralnpu_v2_binary(
+    name = "dot4_iss_test",
+    srcs = ["dot4_iss_test.cc"],
+    deps = [
+        "//sw/opt/litert-micro:dot4_ref",
+        "//sw/utils",
+    ],
+)
+
+coralflow_test(
+    name = "dot4_iss_sim_test",
+    srcs = ["dot4_iss_test.py"],
+    elf = ":dot4_iss_test.elf",
+    hdl_toplevel = "RvvCoreMiniDot4Axi",
+    main = "dot4_iss_test.py",
+    # verilator: the RTL with DOT4_ON (#8, steps 5-6). uvm: the same RTL
+    # co-simulated against Spike and MPACT.
+    targets = [
+        "npusim",
+        "verilator",
+        "uvm",
+    ],
+    deps = [
+        "@bazel_tools//tools/python/runfiles",
+    ],
+)
+
+cc_test(
+    name = "dot4_iss_spike_test",
+    srcs = ["dot4_iss_spike_test.cc"],
+    data = [":dot4_iss_test.elf"],
+    deps = [
+        "//sw/coralnpu_sim:spike_simulator",
+        "//tests/verilator_sim:elf",
+        "@bazel_tools//tools/cpp/runfiles",
+        "@com_google_googletest//:gtest_main",
+    ],
+)
 
 # ISS check for the fused requantization instructions (#9, step 3): the same
 # ELF runs on npusim (MPACT) and on Spike.

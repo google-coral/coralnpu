@@ -225,6 +225,26 @@ verilator_model(
     deps = UVM_VERILATOR_DEPS,
 )
 
+# Idea 1 (#8): VME verification core with DOT4_ON, so co-simulation checks
+# vdot4a* against Spike and MPACT.
+verilator_model(
+    name = "uvm_sim_verilator_vme_dot4",
+    cflags = UVM_VERILATOR_CFLAGS + [
+        "+define+ZVT_ON",
+        "+define+ZVTBF16FMM_ON",
+        "+define+DOT4_ON",
+        "+define+DUT_MODULE=VmeCoreMiniVerificationDot4Axi",
+    ],
+    hdl_toplevel = "coralnpu_tb_top",
+    include_dirs = [":include_dirs"],
+    tags = ["manual"],
+    verilog_sources = [
+        "//hdl/chisel/src/coralnpu:vme_core_mini_verification_dot4_axi_cc_library_emit_verilog_single_sv",
+        ":source_files",
+    ],
+    deps = UVM_VERILATOR_DEPS,
+)
+
 alias(
     name = "uvm_vme_sim_verilator",
     actual = ":uvm_sim_verilator_vme",

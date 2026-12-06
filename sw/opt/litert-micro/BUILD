@@ -69,6 +69,21 @@ config_setting(
     flag_values = {":fused_requant": "True"},
 )
 
+# Idea 1 (#8): the pointwise conv MAC loop uses vdot4a.vx (Zvdot4a8i), four int8 products per
+# int32 lane. Needs --//sw/opt/litert-micro:rvv_conv, whose Conv1x1PerChannel it replaces when
+# in_d % 4 == 0. Off by default; the instruction runs on npusim and Spike, and on RTL only once the
+# hardware is built with it.
+#   bazel test --//sw/opt/litert-micro:rvv_conv --//sw/opt/litert-micro:dot4 ...
+bool_flag(
+    name = "dot4",
+    build_setting_default = False,
+)
+
+config_setting(
+    name = "dot4_enabled",
+    flag_values = {":dot4": "True"},
+)
+
 # #23: requantization rounds negative ties away from zero, like TFLite. Off by
 # default, so the default build keeps baseline-v0's rounding (the team's decision
 # on #23); new kernels must be checked and measured with it on. Costs about 2
@@ -105,6 +120,13 @@ cc_library(
 cc_library(
     name = "requant_ref",
     hdrs = ["requant_ref.h"],
+)
+
+# Scalar reference model for the INT8 dot-product instructions (#8, Zvdot4a8i).
+# Portable: builds for the host (golden tests) and for CoralNPU (kernel tests).
+cc_library(
+    name = "dot4_ref",
+    hdrs = ["dot4_ref.h"],
 )
 
 # Tile planner for DMA-tiled pointwise conv (#11). Portable: builds for the host (unit tests) and
@@ -267,6 +289,9 @@ cc_library(
         "//conditions:default": [],
     }) + select({
         ":conv_engine_select_enabled": ["CORALNPU_CONV_ENGINE_SELECT=1"],
+        "//conditions:default": [],
+    }) + select({
+        ":dot4_enabled": ["CORALNPU_DOT4=1"],
         "//conditions:default": [],
     }),
     target_compatible_with = ["//platforms/cpu:coralnpu_v2"],
