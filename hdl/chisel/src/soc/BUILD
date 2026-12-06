@@ -318,6 +318,45 @@ chisel_cc_library(
     vopts = VME_CORE_MINI_AXI_VOPTS,
 )
 
+# The F2 subsystems with the memory stall counters (#59, #17): highmem, vector and matrix. Every F2
+# configuration is built from these, so the same AFI reports cycles and stalls; the counters add
+# about 150 LUTs and 510 registers and do not change cycles (#59).
+chisel_cc_library(
+    name = "coralnpu_chisel_subsystem_highmem_perf_cc_library",
+    chisel_lib = ":coralnpu_chisel_subsystem_lib",
+    emit_class = "coralnpu.soc.CoralNPUChiselSubsystemEmitter",
+    gen_flags = [
+        "--itcmSizeKBytes",
+        "1024",
+        "--dtcmSizeKBytes",
+        "1024",
+        "--enablePerfCounters",
+        "--moduleName",
+        "CoralNPUChiselSubsystemHighmemPerf",
+    ],
+    module_name = "CoralNPUChiselSubsystemHighmemPerf",
+    tags = ["manual"],
+    vopts = RVV_CORE_MINI_AXI_VOPTS,
+)
+
+chisel_cc_library(
+    name = "coralnpu_chisel_subsystem_matrix_highmem_perf_cc_library",
+    chisel_lib = ":coralnpu_chisel_subsystem_lib",
+    emit_class = "coralnpu.soc.CoralNPUChiselSubsystemMatrixEmitter",
+    gen_flags = [
+        "--itcmSizeKBytes",
+        "1024",
+        "--dtcmSizeKBytes",
+        "1024",
+        "--enablePerfCounters",
+        "--moduleName",
+        "CoralNPUChiselSubsystemMatrixHighmemPerf",
+    ],
+    module_name = "CoralNPUChiselSubsystemMatrixHighmemPerf",
+    tags = ["manual"],
+    vopts = VME_CORE_MINI_AXI_VOPTS,
+)
+
 chisel_cc_library(
     name = "coralnpu_chisel_subsystem_itcm512kb_dtcm512kb_cc_library",
     chisel_lib = ":coralnpu_chisel_subsystem_lib",

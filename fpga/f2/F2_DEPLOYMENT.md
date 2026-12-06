@@ -126,6 +126,24 @@ scripts/f2_run.sh agfi-... f2_run_<commit>.tar.gz results/<commit>-vector
 
 A new AFI is needed only when the hardware changes. Each hardware configuration gets its own AFI: B, ideas 1, 2 and 3, 1+2, All, and idea 5, which uses the matrix build `cl_coralnpu_hdk_matrix`. Software-only configurations, such as DMA tiling (idea 4) or kernel flags, reuse the AFI of the hardware they run on with their own run bundle. If the package content hash in `manifest.txt` matches an existing AFI's, reuse that AFI.
 
+The hardware configurations are `//fpga:cl_coralnpu_hdk_<config>` (#17). `<config>` is `vector` or `matrix` with an optional idea suffix, `_dot4` (idea 1, `DOT4_ON`), `_requant` (idea 2, `REQUANT_ON`) or `_dot4_requant`. Give `build_f2_artifacts.sh` the config and, after it, the kernel flags for the run bundle. The flags must match the hardware: an ELF built with `dot4` or `fused_requant` fails on hardware without the switch. Use one out dir per configuration, since each run writes its own `manifest.txt`.
+
+Every F2 configuration is built with the memory stall counters (#59): `cl_coralnpu_hdk_*` uses the highmem subsystem with `enablePerfCounters`. Add `--//sw/utils:read_perf_counters` to the kernel flags, and the MobileNet report then prints the stall counters for the whole model and for each layer. The counters don't change cycles, and they add about 150 LUTs and 510 registers. The baseline AFI from #16 (`b459f3be`) predates them, so a run bundle built with the flag fails on it. For #17, B is rebuilt from `cl_coralnpu_hdk_vector` with the counters, so every configuration runs on the same hardware apart from its ideas. The old AFI's cycles stay on #16 for reference.
+
+| Configuration | `<config>` | Kernel flags (`--//sw/opt/litert-micro:` …) |
+| --- | --- | --- |
+| B | `vector` | none |
+| 1 | `vector_dot4` | `rvv_conv`, `dot4` |
+| 2 | `vector_requant` | `rvv_conv`, `fused_requant` |
+| 1+2 | `vector_dot4_requant` | `rvv_conv`, `dot4`, `fused_requant` |
+| 4 | `vector` | `rvv_conv`, `tiling_dma` |
+| 5 | `matrix` | `rvv_conv`, `conv_engine_select` |
+
+```bash
+F2_RUN_NAME=dot4 fpga/f2/scripts/build_f2_artifacts.sh ~/f2/dot4 vector_dot4 \
+  --//sw/opt/litert-micro:rvv_conv --//sw/opt/litert-micro:dot4 --//sw/utils:read_perf_counters
+```
+
 Build the DCPs one at a time on the m7a: synthesis alone uses about 15 GB of its 30 GB of memory. Then run every configuration in one F2 session. The f2.6xlarge has one FPGA, so they run one after another on slot 0:
 
 ```bash

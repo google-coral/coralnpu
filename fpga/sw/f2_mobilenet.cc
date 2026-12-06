@@ -26,6 +26,9 @@
 // Results: the f2_mnet struct (read by the host over SPI) and a short summary on UART1. f2_result
 // is F2_PASS when both passes finished, no layer differs other than by a #23 tie, and the
 // checksums match. The tensor arena is in the 4 MB SRAM at 0x20000000 (.extbss, not loaded).
+//
+// With --//sw/utils:read_perf_counters, pass 1 also reads the memory stall counters (#59) around
+// Invoke and around each layer. Only F2 builds with the counters have them (#17: all of them).
 
 #include <cstddef>
 #include <cstdint>
@@ -34,6 +37,7 @@
 #include "fpga/sw/uart.h"
 #include "sw/opt/litert-micro/conv.h"
 #include "sw/opt/litert-micro/depthwise_conv.h"
+#include "sw/utils/perf_counters.h"
 #include "sw/utils/utils.h"
 #include "tensorflow/lite/micro/kernels/conv.h"
 #include "tensorflow/lite/micro/kernels/depthwise_conv.h"
@@ -75,6 +79,12 @@ struct F2Mnet {
   int32_t equal[kMaxLayers];
   int32_t plus_one[kMaxLayers];
   int32_t other[kMaxLayers];
+  // Stall counters (#59), pass 1; zero unless built with --//sw/utils:read_perf_counters.
+  uint32_t perf_valid;                            // 1 when the counters were read
+  uint32_t perf[2 * coralnpu_v2::kPerfCounters];  // around Invoke: lo, hi per counter
+  uint32_t layer_mem_stall[kMaxLayers];           // per layer: memStall
+  uint32_t layer_ext_wait[kMaxLayers];            //   extWait
+  uint32_t layer_no_dispatch[kMaxLayers];         //   noDispatch
 };
 
 volatile uint32_t f2_result = 0;
@@ -123,9 +133,15 @@ TfLiteStatus Layer(TfLiteContext *context, TfLiteNode *node, bool dw) {
   }
   layer = k + 1;
   if (!checking) {
+    uint64_t perf0[coralnpu_v2::kPerfCounters], perf[coralnpu_v2::kPerfCounters] = {};
+    coralnpu_v2::PerfBegin(perf0);
     const uint64_t start    = mcycle_read();
     const TfLiteStatus s    = (dw ? opt_dw : opt_conv)(context, node);
     f2_mnet.layer_cycles[k] = static_cast<uint32_t>(mcycle_read() - start);
+    coralnpu_v2::PerfEnd(perf0, perf);
+    f2_mnet.layer_mem_stall[k]   = static_cast<uint32_t>(perf[0]);
+    f2_mnet.layer_ext_wait[k]    = static_cast<uint32_t>(perf[3]);
+    f2_mnet.layer_no_dispatch[k] = static_cast<uint32_t>(perf[6]);
     return s;
   }
   TF_LITE_ENSURE_STATUS((dw ? opt_dw : opt_conv)(context, node));
@@ -223,13 +239,21 @@ int main(void) {
   // Pass 1: timed.
   f2_mnet.stage = 2;
   FillInput(input);
+  uint64_t perf0[coralnpu_v2::kPerfCounters], perf[coralnpu_v2::kPerfCounters] = {};
+  coralnpu_v2::PerfBegin(perf0);
   const uint64_t cycles0  = mcycle_read();
   const uint64_t instret0 = minstret_read();
   const TfLiteStatus s1   = interpreter.Invoke();
   const uint64_t cycles   = mcycle_read() - cycles0;
   const uint64_t instret  = minstret_read() - instret0;
+  coralnpu_v2::PerfEnd(perf0, perf);
   if (s1 != kTfLiteOk)
     return Fail(f2_mnet.stage == 2 ? 0xE2 : f2_mnet.stage);
+  f2_mnet.perf_valid = CORALNPU_PERF_COUNTERS ? 1 : 0;
+  for (int i = 0; i < coralnpu_v2::kPerfCounters; ++i) {
+    f2_mnet.perf[2 * i]     = static_cast<uint32_t>(perf[i]);
+    f2_mnet.perf[2 * i + 1] = static_cast<uint32_t>(perf[i] >> 32);
+  }
   f2_mnet.cycles_lo      = static_cast<uint32_t>(cycles);
   f2_mnet.cycles_hi      = static_cast<uint32_t>(cycles >> 32);
   f2_mnet.instret_lo     = static_cast<uint32_t>(instret);
