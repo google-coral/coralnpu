@@ -101,17 +101,25 @@ constexpr int ChainCopies(int pixels, bool chunked, bool prefetch) {
   return (chunked ? pixels : 1) + (prefetch ? 5 : 1);
 }
 
+// The weights the pointwise kernel prepares in DTCM, by their size per filter value: none for the
+// scalar reference kernel (it reads the raw filter), int16 for the RVV kernel (transposed to
+// [in_d][chunk]), int8 for the vdot4a kernel (idea 1, #8: packed to [in_d / 4][chunk][4], half the
+// RVV kernel's size; only for in_d % 4 == 0). A scoped enum, so a stray bool does not convert.
+enum class PointwiseWeights : uint8_t { kNone = 0, kInt8 = 1, kInt16 = 2 };
+
+constexpr uint32_t WeightBytes(PointwiseWeights w) { return static_cast<uint32_t>(w); }
+
 // What the tiled path keeps in DTCM, in bytes, laid out one after the other. The copy chains come
 // first so that their descriptors are 32-byte aligned; everything else is 16-byte aligned.
 //   prologue_chain, chain[2]  DMA descriptor storage of the three copy chains
 //   filter       raw int8 filter rows of the chunk, [chunk][in_d]
-//   weights16    transposed int16 weights, [in_d][chunk] (RVV kernel only)
+//   weights      prepared weights, WeightBytes(weights) x chunk x in_d (RVV and vdot4a kernels)
 //   bias_raw     int32 bias of the chunk
-//   bias_folded  int32 bias with the input offset folded in (RVV kernel only)
+//   bias_folded  int32 bias with the input offset folded in (RVV and vdot4a kernels)
 //   multiplier   int32 per-channel output multiplier of the chunk
 //   shift_raw    int32 per-channel output shift of the chunk
 //   shift_left / shift_right  the uint8 forms the kernel reads
-//   accs         int32 accumulators, kPointwiseKernelPixels x chunk (RVV kernel only)
+//   accs         int32 accumulators, kPointwiseKernelPixels x chunk (RVV and vdot4a kernels)
 //   filter2, bias_raw2, multiplier2, shift_raw2  a second set of the raw buffers for the next
 //                chunk (prefetch only)
 //   in[b]        input tile b: pixels x in_d int8
@@ -119,7 +127,7 @@ constexpr int ChainCopies(int pixels, bool chunked, bool prefetch) {
 struct PointwiseLayout {
   uint32_t prologue_chain, chain[2];
   int chain_capacity;  // copies each tile chain can hold
-  uint32_t filter, weights16, bias_raw, bias_folded, multiplier, shift_raw, shift_left, shift_right,
+  uint32_t filter, weights, bias_raw, bias_folded, multiplier, shift_raw, shift_left, shift_right,
       accs, filter2, bias_raw2, multiplier2, shift_raw2;
   uint32_t in[2], out[2];
   uint32_t total;
@@ -128,7 +136,8 @@ struct PointwiseLayout {
 // `pixels` is the largest tile (the buffers hold that many); `chunked` is whether the output
 // channels are split into several chunks.
 constexpr PointwiseLayout PointwiseLayoutFor(int in_d, int chunk, int pixels, int buffers,
-                                             bool int16_weights, bool prefetch, bool chunked) {
+                                             PointwiseWeights weights, bool prefetch,
+                                             bool chunked) {
   PointwiseLayout l{};
   uint32_t at = 0;
   auto take   = [&at](uint32_t bytes) {
@@ -144,14 +153,15 @@ constexpr PointwiseLayout PointwiseLayoutFor(int in_d, int chunk, int pixels, in
   for (int b = 0; b < 2; ++b)
     l.chain[b] = take(kDescriptorBytes * static_cast<uint32_t>(l.chain_capacity));
   l.filter      = take(c * d);
-  l.weights16   = take(int16_weights ? 2 * c * d : 0);
+  const bool prepared = weights != PointwiseWeights::kNone;
+  l.weights           = take(WeightBytes(weights) * c * d);
   l.bias_raw    = take(4 * c);
-  l.bias_folded = take(int16_weights ? 4 * c : 0);
+  l.bias_folded       = take(prepared ? 4 * c : 0);
   l.multiplier  = take(4 * c);
   l.shift_raw   = take(4 * c);
   l.shift_left  = take(c);
   l.shift_right = take(c);
-  l.accs        = take(int16_weights ? 4 * kPointwiseKernelPixels * c : 0);
+  l.accs              = take(prepared ? 4 * kPointwiseKernelPixels * c : 0);
   l.filter2     = take(prefetch ? c * d : 0);
   l.bias_raw2   = take(prefetch ? 4 * c : 0);
   l.multiplier2 = take(prefetch ? 4 * c : 0);
@@ -277,15 +287,15 @@ constexpr TileSplit SplitPixels(int pixels, int max_tile, int chunk, int in_d, b
 }
 
 // Plans a pointwise conv with `pixels` output pixels (batch x height x width), `in_d` input and
-// `out_d` output channels. `budget` is the DTCM for buffers and descriptors. `int16_weights`
-// selects the RVV kernel's buffers (the transposed int16 weights are twice the filter's size);
-// false is for the scalar reference kernel.
+// `out_d` output channels. `budget` is the DTCM for buffers and descriptors. `weights` is the
+// kernel's prepared weights (see PointwiseWeights): the vdot4a kernel's are half the RVV kernel's,
+// so its chunks can be larger.
 //
 // Prefers the largest channel chunk (fewer passes over the input), starting with all channels and
 // then splitting into 2, 3, ... balanced chunks. For a chunk it prefers double buffering, and falls
 // back to single buffering when double buffering would leave fewer than kMinTilePixels pixels per
 // tile. If no chunk of at least kChannelGranule channels fits, the plan is not tiled.
-constexpr ConvTilePlan PlanPointwise(int pixels, int in_d, int out_d, bool int16_weights,
+constexpr ConvTilePlan PlanPointwise(int pixels, int in_d, int out_d, PointwiseWeights weights,
                                      uint32_t budget = CORALNPU_TILE_BUDGET_BYTES,
                                      bool prefetch = kPrefetchDefault, bool merge = kMergeDefault) {
   ConvTilePlan none{};
@@ -311,7 +321,7 @@ constexpr ConvTilePlan PlanPointwise(int pixels, int in_d, int out_d, bool int16
       // The footprint grows with the tile, so the largest tile that fits is found by search.
       int best = 0;
       for (int t = max_tile; t >= min_tile; --t) {
-        if (PointwiseLayoutFor(in_d, chunk, t, buffers, int16_weights, prefetch, chunked).total <=
+        if (PointwiseLayoutFor(in_d, chunk, t, buffers, weights, prefetch, chunked).total <=
             budget) {
           best = t;
           break;
@@ -331,8 +341,7 @@ constexpr ConvTilePlan PlanPointwise(int pixels, int in_d, int out_d, bool int16
         plan.num_chunks       = (out_d + chunk - 1) / chunk;
         plan.double_buffer    = buffers == 2;
         plan.footprint =
-            PointwiseLayoutFor(in_d, chunk, largest, buffers, int16_weights, prefetch, chunked)
-                .total;
+            PointwiseLayoutFor(in_d, chunk, largest, buffers, weights, prefetch, chunked).total;
         plan.dma_bytes = PointwiseDmaBytes(pixels, in_d, out_d, plan.num_chunks);
         return plan;
       }

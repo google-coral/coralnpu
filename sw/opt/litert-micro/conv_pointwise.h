@@ -41,6 +41,21 @@ void Conv1x1Run(const tflite::ConvParams &params, const int32_t *output_multipli
                 int pixels, const int8_t *input_data, const int16_t *weights, const int32_t *bias,
                 int32_t *accs, int8_t *output_data);
 
+#if CORALNPU_DOT4
+// The same two steps with vdot4a (idea 1, #8; --//sw/opt/litert-micro:dot4). Needs in_d % 4 == 0
+// and 4-byte-aligned filter and input rows. Conv1x1PrepareDot4 packs `out_d` filter rows to
+// [in_d / 4][out_d] words of four int8 values (in_d * out_d bytes, half Conv1x1Prepare's) and folds
+// the input offset into `bias`; Conv1x1RunDot4 is Conv1x1Run on those weights.
+void Conv1x1PrepareDot4(const tflite::ConvParams &params, int in_d, int out_d,
+                        const int8_t *filter_data, const int32_t *bias_data, uint32_t *weights,
+                        int32_t *bias);
+
+void Conv1x1RunDot4(const tflite::ConvParams &params, const int32_t *output_multiplier,
+                    const uint8_t *shift_left, const uint8_t *shift_right, int in_d, int out_d,
+                    int pixels, const int8_t *input_data, const uint32_t *weights,
+                    const int32_t *bias, int32_t *accs, int8_t *output_data);
+#endif  // CORALNPU_DOT4
+
 // The 3x3 conv kernel (MobileNet's first layer) in two steps, for the row-tiled path (#11), which
 // prepares once per layer and runs once per tile with its own buffers.
 //
