@@ -84,16 +84,22 @@ TEST(ConvTilePlan, EveryPlanIsConsistentForEveryLayerKernelAndSwitch) {
 TEST(ConvTilePlan, PrintPlans) {
   std::printf(
       "layer pixels in->out | rvv, prefetch, merge: chunk x n, tile x tiles + last, buffers, "
-      "bytes | no merge\n");
+      "bytes | no merge | dot4 (int8 weights), prefetch, merge: chunk x n, tile x tiles + last, "
+      "buffers, bytes\n");
   for (const Layer &l : kLayers) {
     const ConvTilePlan m =
         PlanPointwise(l.pixels, l.in_d, l.out_d, PointwiseWeights::kInt16, kBudget, true, true);
     const ConvTilePlan n =
         PlanPointwise(l.pixels, l.in_d, l.out_d, PointwiseWeights::kInt16, kBudget, true, false);
-    std::printf("L%-2d %5d %3d->%3d | %3d x%2d, %2d x %3d + %2d, %d buf, %5u B | %2d x %3d + %2d\n",
-                l.index, l.pixels, l.in_d, l.out_d, m.channel_chunk, m.num_chunks,
-                m.pixels_per_tile, m.tiles - 1, m.last_tile_pixels, m.double_buffer ? 2 : 1,
-                m.footprint, n.pixels_per_tile, n.tiles - 1, n.last_tile_pixels);
+    const ConvTilePlan d =
+        PlanPointwise(l.pixels, l.in_d, l.out_d, PointwiseWeights::kInt8, kBudget, true, true);
+    std::printf(
+        "L%-2d %5d %3d->%3d | %3d x%2d, %2d x %3d + %2d, %d buf, %5u B | %2d x %3d + %2d | "
+        "%3d x%2d, %2d x %3d + %2d, %d buf, %5u B\n",
+        l.index, l.pixels, l.in_d, l.out_d, m.channel_chunk, m.num_chunks, m.pixels_per_tile,
+        m.tiles - 1, m.last_tile_pixels, m.double_buffer ? 2 : 1, m.footprint, n.pixels_per_tile,
+        n.tiles - 1, n.last_tile_pixels, d.channel_chunk, d.num_chunks, d.pixels_per_tile,
+        d.tiles - 1, d.last_tile_pixels, d.double_buffer ? 2 : 1, d.footprint);
   }
 }
 

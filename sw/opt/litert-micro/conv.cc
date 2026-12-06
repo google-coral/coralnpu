@@ -22,6 +22,7 @@
 
 #include "sw/opt/litert-micro/accumulator_util.h"
 #include "sw/opt/litert-micro/conv_pointwise.h"
+#include "sw/opt/litert-micro/conv_tile_plan.h"
 #include "sw/opt/litert-micro/conv_tiled.h"
 #include "sw/opt/litert-micro/memory_util.h"
 #if CORALNPU_CONV_ENGINE_SELECT
@@ -1212,6 +1213,9 @@ __attribute__((noinline)) void Conv1x1Run(const ConvParams &params,
                                           const int16_t *weights, const int32_t *bias,
                                           int32_t *accs, int8_t *output_data) {
   constexpr int kPixels = 4;
+  // The tiled path sizes `accs` with the planner's pixel block; the two must agree.
+  static_assert(static_cast<uint32_t>(kPixels) == kPointwiseKernelPixels,
+                "accs is sized by kPointwiseKernelPixels");
   for (int p0 = 0; p0 < pixels; p0 += kPixels) {
     const int np     = std::min(kPixels, pixels - p0);
     const int8_t *in = &input_data[p0 * in_d];
@@ -1361,6 +1365,9 @@ __attribute__((noinline)) void Conv1x1RunDot4(
     const uint8_t *shift_right, int in_d, int out_d, int pixels, const int8_t *input_data,
     const uint32_t *weights, const int32_t *bias, int32_t *accs, int8_t *output_data) {
   constexpr int kPixels = 4;
+  // The tiled path sizes `accs` with the planner's pixel block; the two must agree.
+  static_assert(static_cast<uint32_t>(kPixels) == kPointwiseKernelPixels,
+                "accs is sized by kPointwiseKernelPixels");
   const int groups      = in_d / 4;
   for (int p0 = 0; p0 < pixels; p0 += kPixels) {
     const int np     = std::min(kPixels, pixels - p0);
