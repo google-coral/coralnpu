@@ -212,10 +212,23 @@ inline constexpr uint64_t kSlowCycles   = 2720;
 inline constexpr uint64_t kTileOverhead = 1000;
 inline constexpr uint64_t kBeatCycles   = 82;
 
-constexpr uint64_t TileComputeCycles(int pixels, int chunk, int in_d) {
+// The vdot4a kernel (int8 weights, idea 1, #8) computes the same block in about a third of the
+// cycles. On the RTL per-layer bench (#8, step 7; data in DTCM, so no memory model), a
+// least-squares fit over the pointwise shapes with chunk x in_d >= 4096 gives 7613 cycles per
+// block for the RVV kernel and 2543 for vdot4a, a ratio of 0.334. The RVV fit is within 5% of
+// kBlockCycles, so both vdot4a constants are kBlockCycles and kSlowCycles scaled by that ratio.
+// Shapes with a small chunk x in_d (layers 2 and 5) cost more per MAC than either model says,
+// because the per-channel requantization does not shrink with in_d.
+inline constexpr uint64_t kBlockCyclesDot4 = 2426;
+inline constexpr uint64_t kSlowCyclesDot4  = 908;
+
+constexpr uint64_t TileComputeCycles(int pixels, int chunk, int in_d, PointwiseWeights weights) {
+  const bool dot4       = weights == PointwiseWeights::kInt8;
+  const uint64_t block  = dot4 ? kBlockCyclesDot4 : kBlockCycles;
+  const uint64_t single = dot4 ? kSlowCyclesDot4 : kSlowCycles;
   const uint64_t blocks = static_cast<uint64_t>(pixels) / kPointwiseKernelPixels;
   const uint64_t slow   = static_cast<uint64_t>(pixels) % kPointwiseKernelPixels;
-  return (blocks * kBlockCycles + slow * kSlowCycles) * static_cast<uint64_t>(chunk) *
+  return (blocks * block + slow * single) * static_cast<uint64_t>(chunk) *
          static_cast<uint64_t>(in_d) / 4096;
 }
 
@@ -225,8 +238,8 @@ constexpr uint64_t TileInputCopyCycles(int pixels, int in_d) {
 
 // Estimated cycles for one tile of `np` pixels while the DMA brings in the next tile of `next`
 // pixels: the compute, the part of the copy it does not hide, and a fixed overhead.
-constexpr uint64_t TileCost(int np, int next, int chunk, int in_d) {
-  const uint64_t compute = TileComputeCycles(np, chunk, in_d);
+constexpr uint64_t TileCost(int np, int next, int chunk, int in_d, PointwiseWeights weights) {
+  const uint64_t compute = TileComputeCycles(np, chunk, in_d, weights);
   const uint64_t copy    = TileInputCopyCycles(next, in_d);
   return compute + (copy > compute ? copy - compute : 0) + kTileOverhead;
 }
@@ -235,14 +248,14 @@ constexpr uint64_t TileCost(int np, int next, int chunk, int in_d) {
 // tile t is followed by tile t + 1 (the last tile by a full tile, the next chunk's first). All
 // tiles but the last are equal, so there are only three kinds of term; computed in O(1) instead of
 // once per tile, because the planner evaluates many splits (#45 review).
-constexpr uint64_t SplitCost(TileSplit s, int chunk, int in_d) {
+constexpr uint64_t SplitCost(TileSplit s, int chunk, int in_d, PointwiseWeights weights) {
   if (s.tiles <= 0)
     return 0;
-  const uint64_t last = TileCost(s.last, s.tile, chunk, in_d);
+  const uint64_t last = TileCost(s.last, s.tile, chunk, in_d, weights);
   if (s.tiles == 1)
     return last;
-  return static_cast<uint64_t>(s.tiles - 2) * TileCost(s.tile, s.tile, chunk, in_d) +
-         TileCost(s.tile, s.last, chunk, in_d) + last;
+  return static_cast<uint64_t>(s.tiles - 2) * TileCost(s.tile, s.tile, chunk, in_d, weights) +
+         TileCost(s.tile, s.last, chunk, in_d, weights) + last;
 }
 
 // The split into tiles whose buffers hold at most `max_tile` pixels. Without `merge`: tiles of
@@ -250,14 +263,15 @@ constexpr uint64_t SplitCost(TileSplit s, int chunk, int in_d) {
 // every tile size from max_tile down to the minimum, each as leftover pixels in a tile of their own
 // (when they fit no other way) or merged into the last tile (when that tile still fits the
 // buffers). Sizes above the minimum must be multiples of the kernel's 4-pixel block.
-constexpr TileSplit SplitPixels(int pixels, int max_tile, int chunk, int in_d, bool merge) {
+constexpr TileSplit SplitPixels(int pixels, int max_tile, int chunk, int in_d,
+                                PointwiseWeights weights, bool merge) {
   if (pixels <= max_tile)
     return {pixels, 1, pixels};
   TileSplit best{max_tile, (pixels + max_tile - 1) / max_tile,
                  pixels - ((pixels + max_tile - 1) / max_tile - 1) * max_tile};
   if (!merge)
     return best;
-  uint64_t best_cost = SplitCost(best, chunk, in_d);
+  uint64_t best_cost = SplitCost(best, chunk, in_d, weights);
   const int min_tile = pixels < kMinTilePixels ? pixels : kMinTilePixels;
   for (int s = max_tile; s >= min_tile; --s) {
     if (s >= kMinTilePixels && s % static_cast<int>(kPointwiseKernelPixels) != 0)
@@ -276,7 +290,7 @@ constexpr TileSplit SplitPixels(int pixels, int max_tile, int chunk, int in_d, b
         candidates[count++] = {s, n, s + r};
     }
     for (int i = 0; i < count; ++i) {
-      const uint64_t cost = SplitCost(candidates[i], chunk, in_d);
+      const uint64_t cost = SplitCost(candidates[i], chunk, in_d, weights);
       if (cost < best_cost) {
         best_cost = cost;
         best      = candidates[i];
@@ -328,7 +342,7 @@ constexpr ConvTilePlan PlanPointwise(int pixels, int in_d, int out_d, PointwiseW
         }
       }
       if (best > 0) {
-        const TileSplit split = SplitPixels(pixels, best, chunk, in_d, merge);
+        const TileSplit split = SplitPixels(pixels, best, chunk, in_d, weights, merge);
         // The buffers need to hold only the largest tile of the split.
         const int largest = split.last > split.tile ? split.last : split.tile;
         ConvTilePlan plan;

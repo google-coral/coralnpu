@@ -866,6 +866,12 @@ coralflow_test(
 coralnpu_v2_binary(
     name = "mobilenet_engine_select_test",
     srcs = ["mobilenet_engine_select_test.cc"],
+    # The per-layer choice keeps more layers on the vector unit with dot4 (#17); the test reads
+    # dot4_enabled to expect the right count.
+    defines = select({
+        "//sw/opt/litert-micro:dot4_enabled": ["CORALNPU_DOT4=1"],
+        "//conditions:default": [],
+    }),
     dtcm_size_kbytes = 1024,
     itcm_size_kbytes = 1024,
     deps = [

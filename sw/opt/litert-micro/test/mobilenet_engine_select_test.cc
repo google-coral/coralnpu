@@ -89,6 +89,11 @@ uint64_t invoke_cycles[kRuns] __attribute__((section(".data"), used))           
 uint64_t invoke_instret[kRuns] __attribute__((section(".data"), used))            = {};
 int8_t model_output[kRuns][5] __attribute__((section(".data"), used))             = {};
 uint32_t arena_used[kRuns] __attribute__((section(".data"), used))                = {};
+#if CORALNPU_DOT4
+// Built with --//sw/opt/litert-micro:dot4: the per-layer run keeps the small pointwise layers on
+// the vector unit (#17).
+int32_t dot4_enabled __attribute__((section(".data"), used)) = 1;
+#endif
 #if CORALNPU_PERF_COUNTERS
 // #59: stall counter deltas over each Invoke().
 int32_t perf_counters_enabled __attribute__((section(".data"), used)) = 1;
