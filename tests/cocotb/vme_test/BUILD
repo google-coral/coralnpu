@@ -44,6 +44,7 @@ coralflow_test(
     data = [
         ":vme_altfmt_test",
         ":vme_decode_test",
+        ":vme_fflags_clear_test",
         ":vme_load_store_test",
         ":vme_matmul_test",
         ":vme_mset_test",
@@ -124,6 +125,12 @@ coralnpu_v2_binary(
 coralnpu_v2_binary(
     name = "vme_decode_test",
     srcs = ["vme_decode_test.cc"],
+    hdrs = ["vme_test_utils.h"],
+)
+
+coralnpu_v2_binary(
+    name = "vme_fflags_clear_test",
+    srcs = ["vme_fflags_clear_test.cc"],
     hdrs = ["vme_test_utils.h"],
 )
 
