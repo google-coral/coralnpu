@@ -86,18 +86,19 @@ main() {
     echo "FAILED: no Developer_CL.tar"
     failed=1
   }
-  local rpt
-  rpt=$(find "${CL_DIR}/build/reports" -name '*post_route_timing*.rpt' 2> /dev/null | head -1)
-  if [[ -n "${rpt}" ]]; then
-    echo "timing report: ${rpt}"
-    grep -A6 'Design Timing Summary' "${rpt}" | tail -3
-    grep -m1 -E 'All user specified timing constraints are met|Timing constraints are not met' "${rpt}"
-    grep -q 'All user specified timing constraints are met' "${rpt}" || {
+  # The HDK's post-route report lists the worst paths only (report_timing), with no overall
+  # verdict. Take the totals from Vivado's log and the verdict from the HDK's own slack check.
+  local summary
+  summary=$(grep 'Post Routing Timing Summary' "${vlog}" | tail -1)
+  if [[ -n "${summary}" ]]; then
+    echo "post-route timing: ${summary#*Summary | }"
+    grep -m1 -E '^AWS FPGA: .*(Design has no negative slack|Found .* negative)' "${vlog}"
+    grep -qE '^AWS FPGA: .*SUCCESS: Design has no negative slack path' "${vlog}" || {
       echo "FAILED: timing not met"
       failed=1
     }
   else
-    echo "FAILED: no post-route timing report"
+    echo "FAILED: no post-route timing summary in ${vlog}"
     failed=1
   fi
   echo "critical warnings: $(grep -c '^CRITICAL WARNING' "${vlog}"), errors: $(grep -c '^ERROR' "${vlog}")"

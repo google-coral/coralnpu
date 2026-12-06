@@ -70,7 +70,7 @@ main() {
 
   exec > >(tee -a "${summary}") 2>&1
   echo "=== ${#pkgs[@]} DCPs, start $(date -u +%FT%TZ), checkpoints to ${out}"
-  local i tag rc start ckpt rpt
+  local i tag rc start ckpt timing
   local -a results
   for i in "${!pkgs[@]}"; do
     tag=${tags[i]}
@@ -88,11 +88,11 @@ main() {
     cp -f "${logs}/dcp_${tag}.log" "${out}/${tag}/" 2> /dev/null
     # A build that fails before it unpacks its CL must not find this one's checkpoint.
     rm -rf "${cl:?}"
-    rpt=$(find "${out}/${tag}/reports" -name '*post_route_timing*.rpt' 2> /dev/null | head -1)
+    timing=$(grep -m1 '^post-route timing:' "${logs}/dcp_${tag}.log" 2> /dev/null)
     results+=("$(printf '%-28s %-6s %4d min  %s  %s' "${tag}" \
       "$([[ ${rc} = 0 ]] && echo passed || echo FAILED)" $((($(date +%s) - start) / 60)) \
       "${ckpt:+$(basename "${ckpt}")}" \
-      "$([[ -n "${rpt}" ]] && grep -A6 'Design Timing Summary' "${rpt}" | tail -1 | awk '{print "WNS " $1 ", WHS " $5}')")")
+      "$(grep -oE '(WNS|WHS)=[^ ]+' <<< "${timing}" | paste -sd ' ')")")
     echo "${results[-1]}"
   done
 
