@@ -22,6 +22,7 @@
 
 #include "sw/opt/litert-micro/accumulator_util.h"
 #include "sw/opt/litert-micro/conv_pointwise.h"
+#include "sw/opt/litert-micro/conv_tile_plan.h"
 #include "sw/opt/litert-micro/conv_tiled.h"
 #include "sw/opt/litert-micro/memory_util.h"
 #if CORALNPU_CONV_ENGINE_SELECT
@@ -1212,6 +1213,9 @@ __attribute__((noinline)) void Conv1x1Run(const ConvParams &params,
                                           const int16_t *weights, const int32_t *bias,
                                           int32_t *accs, int8_t *output_data) {
   constexpr int kPixels = 4;
+  // The tiled path sizes `accs` with the planner's pixel block; the two must agree.
+  static_assert(static_cast<uint32_t>(kPixels) == kPointwiseKernelPixels,
+                "accs is sized by kPointwiseKernelPixels");
   for (int p0 = 0; p0 < pixels; p0 += kPixels) {
     const int np     = std::min(kPixels, pixels - p0);
     const int8_t *in = &input_data[p0 * in_d];
@@ -1259,15 +1263,15 @@ __attribute__((noinline)) void Conv1x1Run(const ConvParams &params,
 // holds w[n][4g .. 4g + 3]; one lw of the NHWC input gives the four matching input channels.
 // The input offset is folded into the bias as in Conv1x1Prepare, and PostprocessAcc requantizes.
 // dot4_golden_test checks this arithmetic against TFLite. Needs in_d % 4 == 0 and 4-byte-aligned
-// input and filter rows. The row-tiled path (#11) keeps the int16 kernel.
+// input and filter rows. The DMA-tiled path (#11) calls the two steps per output-channel chunk.
 
 // Packs `out_d` rows of an OHWI filter ([out_d][in_d] int8) into weights[in_d / 4][out_d] and
 // folds the input offset into the bias. Word g of row n is weights 4g .. 4g + 3, so packing is a
 // transpose of 32-bit words.
-__attribute__((noinline)) static void Conv1x1PrepareDot4(const ConvParams &params, int in_d,
-                                                         int out_d, const int8_t *filter_data,
-                                                         const int32_t *bias_data,
-                                                         uint32_t *weights, int32_t *bias) {
+__attribute__((noinline)) void Conv1x1PrepareDot4(const ConvParams &params, int in_d, int out_d,
+                                                  const int8_t *filter_data,
+                                                  const int32_t *bias_data, uint32_t *weights,
+                                                  int32_t *bias) {
   const int groups = in_d / 4;
   for (int n = 0; n < out_d; ++n) {
     const int8_t *row     = &filter_data[n * in_d];
@@ -1356,11 +1360,14 @@ static inline void Conv1x1Dot4Block1(const int8_t *in, const uint32_t *w, int gr
 }
 
 // Run step: Conv1x1Run's pixel loop with the vdot4a blocks.
-__attribute__((noinline)) static void Conv1x1RunDot4(
+__attribute__((noinline)) void Conv1x1RunDot4(
     const ConvParams &params, const int32_t *output_multiplier, const uint8_t *shift_left,
     const uint8_t *shift_right, int in_d, int out_d, int pixels, const int8_t *input_data,
     const uint32_t *weights, const int32_t *bias, int32_t *accs, int8_t *output_data) {
   constexpr int kPixels = 4;
+  // The tiled path sizes `accs` with the planner's pixel block; the two must agree.
+  static_assert(static_cast<uint32_t>(kPixels) == kPointwiseKernelPixels,
+                "accs is sized by kPointwiseKernelPixels");
   const int groups      = in_d / 4;
   for (int p0 = 0; p0 < pixels; p0 += kPixels) {
     const int np     = std::min(kPixels, pixels - p0);
@@ -1732,6 +1739,26 @@ void ConvPerChannel(const ConvParams &params, const OpDataConvCustom &data,
 // faster from 16 input channels on (1.2x at 16, up to 11.5x at 256).
 static int matrix_engine_min_input_depth = 16;
 
+#if CORALNPU_DOT4
+// With vdot4a (idea 1, #8) the vector unit's pointwise kernel is about 2.5x faster, so it beats the
+// matrix engine on the small pointwise layers too. On the RTL per-layer bench (#8, step 7; vector
+// with dot4 against the matrix engine), it wins on layer 5 (16 -> 32 channels: 619,438 against
+// 900,159 cycles) and layer 7 (32 -> 32: 776,719 against 984,047), and the matrix engine wins once
+// either side reaches 64 channels: layer 10 (32 -> 64: 378,122 against 330,602), layers 12 to 30
+// and the classifier (256 -> 5). So a pointwise layer that vdot4a can run (in_d % 4 == 0) stays on
+// the vector unit while both in_d and out_d are below this.
+constexpr int kDot4VectorMaxDepth = 64;
+
+static bool Dot4VectorIsFaster(const TfLiteConvParams &params, const TfLiteTensor *input,
+                               const TfLiteTensor *filter) {
+  const int in_d  = input->dims->data[3];
+  const int out_d = filter->dims->data[0];
+  return filter->dims->data[1] == 1 && filter->dims->data[2] == 1 &&
+         filter->dims->data[3] == in_d && params.stride_width == 1 && params.stride_height == 1 &&
+         in_d % 4 == 0 && in_d < kDot4VectorMaxDepth && out_d < kDot4VectorMaxDepth;
+}
+#endif  // CORALNPU_DOT4
+
 // Packs the weights for the matrix engine when the layer should run there.
 // Leaves data->vme_weights null otherwise, so ConvEval keeps the vector path.
 static TfLiteStatus PrepareMatrixEngine(TfLiteContext *context, TfLiteNode *node,
@@ -1743,6 +1770,14 @@ static TfLiteStatus PrepareMatrixEngine(TfLiteContext *context, TfLiteNode *node
       data->filter_zero_point != 0) {
     return kTfLiteOk;
   }
+#if CORALNPU_DOT4
+  // A threshold of 0 (every layer on the matrix engine, for tests) overrides the dot4 rule.
+  if (matrix_engine_min_input_depth > 0 &&
+      Dot4VectorIsFaster(*static_cast<const TfLiteConvParams *>(node->builtin_data), input,
+                         filter)) {
+    return kTfLiteOk;
+  }
+#endif  // CORALNPU_DOT4
   const tflite::RuntimeShape filter_shape = tflite::GetTensorShape(filter);
   // Persistent buffers are 16-byte aligned, as ConvVmePrepare requires.
   auto *weights = static_cast<vme::ConvVmeWeights *>(

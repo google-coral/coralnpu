@@ -101,17 +101,25 @@ constexpr int ChainCopies(int pixels, bool chunked, bool prefetch) {
   return (chunked ? pixels : 1) + (prefetch ? 5 : 1);
 }
 
+// The weights the pointwise kernel prepares in DTCM, by their size per filter value: none for the
+// scalar reference kernel (it reads the raw filter), int16 for the RVV kernel (transposed to
+// [in_d][chunk]), int8 for the vdot4a kernel (idea 1, #8: packed to [in_d / 4][chunk][4], half the
+// RVV kernel's size; only for in_d % 4 == 0). A scoped enum, so a stray bool does not convert.
+enum class PointwiseWeights : uint8_t { kNone = 0, kInt8 = 1, kInt16 = 2 };
+
+constexpr uint32_t WeightBytes(PointwiseWeights w) { return static_cast<uint32_t>(w); }
+
 // What the tiled path keeps in DTCM, in bytes, laid out one after the other. The copy chains come
 // first so that their descriptors are 32-byte aligned; everything else is 16-byte aligned.
 //   prologue_chain, chain[2]  DMA descriptor storage of the three copy chains
 //   filter       raw int8 filter rows of the chunk, [chunk][in_d]
-//   weights16    transposed int16 weights, [in_d][chunk] (RVV kernel only)
+//   weights      prepared weights, WeightBytes(weights) x chunk x in_d (RVV and vdot4a kernels)
 //   bias_raw     int32 bias of the chunk
-//   bias_folded  int32 bias with the input offset folded in (RVV kernel only)
+//   bias_folded  int32 bias with the input offset folded in (RVV and vdot4a kernels)
 //   multiplier   int32 per-channel output multiplier of the chunk
 //   shift_raw    int32 per-channel output shift of the chunk
 //   shift_left / shift_right  the uint8 forms the kernel reads
-//   accs         int32 accumulators, kPointwiseKernelPixels x chunk (RVV kernel only)
+//   accs         int32 accumulators, kPointwiseKernelPixels x chunk (RVV and vdot4a kernels)
 //   filter2, bias_raw2, multiplier2, shift_raw2  a second set of the raw buffers for the next
 //                chunk (prefetch only)
 //   in[b]        input tile b: pixels x in_d int8
@@ -119,7 +127,7 @@ constexpr int ChainCopies(int pixels, bool chunked, bool prefetch) {
 struct PointwiseLayout {
   uint32_t prologue_chain, chain[2];
   int chain_capacity;  // copies each tile chain can hold
-  uint32_t filter, weights16, bias_raw, bias_folded, multiplier, shift_raw, shift_left, shift_right,
+  uint32_t filter, weights, bias_raw, bias_folded, multiplier, shift_raw, shift_left, shift_right,
       accs, filter2, bias_raw2, multiplier2, shift_raw2;
   uint32_t in[2], out[2];
   uint32_t total;
@@ -128,7 +136,8 @@ struct PointwiseLayout {
 // `pixels` is the largest tile (the buffers hold that many); `chunked` is whether the output
 // channels are split into several chunks.
 constexpr PointwiseLayout PointwiseLayoutFor(int in_d, int chunk, int pixels, int buffers,
-                                             bool int16_weights, bool prefetch, bool chunked) {
+                                             PointwiseWeights weights, bool prefetch,
+                                             bool chunked) {
   PointwiseLayout l{};
   uint32_t at = 0;
   auto take   = [&at](uint32_t bytes) {
@@ -144,14 +153,15 @@ constexpr PointwiseLayout PointwiseLayoutFor(int in_d, int chunk, int pixels, in
   for (int b = 0; b < 2; ++b)
     l.chain[b] = take(kDescriptorBytes * static_cast<uint32_t>(l.chain_capacity));
   l.filter      = take(c * d);
-  l.weights16   = take(int16_weights ? 2 * c * d : 0);
+  const bool prepared = weights != PointwiseWeights::kNone;
+  l.weights           = take(WeightBytes(weights) * c * d);
   l.bias_raw    = take(4 * c);
-  l.bias_folded = take(int16_weights ? 4 * c : 0);
+  l.bias_folded       = take(prepared ? 4 * c : 0);
   l.multiplier  = take(4 * c);
   l.shift_raw   = take(4 * c);
   l.shift_left  = take(c);
   l.shift_right = take(c);
-  l.accs        = take(int16_weights ? 4 * kPointwiseKernelPixels * c : 0);
+  l.accs              = take(prepared ? 4 * kPointwiseKernelPixels * c : 0);
   l.filter2     = take(prefetch ? c * d : 0);
   l.bias_raw2   = take(prefetch ? 4 * c : 0);
   l.multiplier2 = take(prefetch ? 4 * c : 0);
@@ -202,10 +212,23 @@ inline constexpr uint64_t kSlowCycles   = 2720;
 inline constexpr uint64_t kTileOverhead = 1000;
 inline constexpr uint64_t kBeatCycles   = 82;
 
-constexpr uint64_t TileComputeCycles(int pixels, int chunk, int in_d) {
+// The vdot4a kernel (int8 weights, idea 1, #8) computes the same block in about a third of the
+// cycles. On the RTL per-layer bench (#8, step 7; data in DTCM, so no memory model), a
+// least-squares fit over the pointwise shapes with chunk x in_d >= 4096 gives 7613 cycles per
+// block for the RVV kernel and 2543 for vdot4a, a ratio of 0.334. The RVV fit is within 5% of
+// kBlockCycles, so both vdot4a constants are kBlockCycles and kSlowCycles scaled by that ratio.
+// Shapes with a small chunk x in_d (layers 2 and 5) cost more per MAC than either model says,
+// because the per-channel requantization does not shrink with in_d.
+inline constexpr uint64_t kBlockCyclesDot4 = 2426;
+inline constexpr uint64_t kSlowCyclesDot4  = 908;
+
+constexpr uint64_t TileComputeCycles(int pixels, int chunk, int in_d, PointwiseWeights weights) {
+  const bool dot4       = weights == PointwiseWeights::kInt8;
+  const uint64_t block  = dot4 ? kBlockCyclesDot4 : kBlockCycles;
+  const uint64_t single = dot4 ? kSlowCyclesDot4 : kSlowCycles;
   const uint64_t blocks = static_cast<uint64_t>(pixels) / kPointwiseKernelPixels;
   const uint64_t slow   = static_cast<uint64_t>(pixels) % kPointwiseKernelPixels;
-  return (blocks * kBlockCycles + slow * kSlowCycles) * static_cast<uint64_t>(chunk) *
+  return (blocks * block + slow * single) * static_cast<uint64_t>(chunk) *
          static_cast<uint64_t>(in_d) / 4096;
 }
 
@@ -215,8 +238,8 @@ constexpr uint64_t TileInputCopyCycles(int pixels, int in_d) {
 
 // Estimated cycles for one tile of `np` pixels while the DMA brings in the next tile of `next`
 // pixels: the compute, the part of the copy it does not hide, and a fixed overhead.
-constexpr uint64_t TileCost(int np, int next, int chunk, int in_d) {
-  const uint64_t compute = TileComputeCycles(np, chunk, in_d);
+constexpr uint64_t TileCost(int np, int next, int chunk, int in_d, PointwiseWeights weights) {
+  const uint64_t compute = TileComputeCycles(np, chunk, in_d, weights);
   const uint64_t copy    = TileInputCopyCycles(next, in_d);
   return compute + (copy > compute ? copy - compute : 0) + kTileOverhead;
 }
@@ -225,14 +248,14 @@ constexpr uint64_t TileCost(int np, int next, int chunk, int in_d) {
 // tile t is followed by tile t + 1 (the last tile by a full tile, the next chunk's first). All
 // tiles but the last are equal, so there are only three kinds of term; computed in O(1) instead of
 // once per tile, because the planner evaluates many splits (#45 review).
-constexpr uint64_t SplitCost(TileSplit s, int chunk, int in_d) {
+constexpr uint64_t SplitCost(TileSplit s, int chunk, int in_d, PointwiseWeights weights) {
   if (s.tiles <= 0)
     return 0;
-  const uint64_t last = TileCost(s.last, s.tile, chunk, in_d);
+  const uint64_t last = TileCost(s.last, s.tile, chunk, in_d, weights);
   if (s.tiles == 1)
     return last;
-  return static_cast<uint64_t>(s.tiles - 2) * TileCost(s.tile, s.tile, chunk, in_d) +
-         TileCost(s.tile, s.last, chunk, in_d) + last;
+  return static_cast<uint64_t>(s.tiles - 2) * TileCost(s.tile, s.tile, chunk, in_d, weights) +
+         TileCost(s.tile, s.last, chunk, in_d, weights) + last;
 }
 
 // The split into tiles whose buffers hold at most `max_tile` pixels. Without `merge`: tiles of
@@ -240,14 +263,15 @@ constexpr uint64_t SplitCost(TileSplit s, int chunk, int in_d) {
 // every tile size from max_tile down to the minimum, each as leftover pixels in a tile of their own
 // (when they fit no other way) or merged into the last tile (when that tile still fits the
 // buffers). Sizes above the minimum must be multiples of the kernel's 4-pixel block.
-constexpr TileSplit SplitPixels(int pixels, int max_tile, int chunk, int in_d, bool merge) {
+constexpr TileSplit SplitPixels(int pixels, int max_tile, int chunk, int in_d,
+                                PointwiseWeights weights, bool merge) {
   if (pixels <= max_tile)
     return {pixels, 1, pixels};
   TileSplit best{max_tile, (pixels + max_tile - 1) / max_tile,
                  pixels - ((pixels + max_tile - 1) / max_tile - 1) * max_tile};
   if (!merge)
     return best;
-  uint64_t best_cost = SplitCost(best, chunk, in_d);
+  uint64_t best_cost = SplitCost(best, chunk, in_d, weights);
   const int min_tile = pixels < kMinTilePixels ? pixels : kMinTilePixels;
   for (int s = max_tile; s >= min_tile; --s) {
     if (s >= kMinTilePixels && s % static_cast<int>(kPointwiseKernelPixels) != 0)
@@ -266,7 +290,7 @@ constexpr TileSplit SplitPixels(int pixels, int max_tile, int chunk, int in_d, b
         candidates[count++] = {s, n, s + r};
     }
     for (int i = 0; i < count; ++i) {
-      const uint64_t cost = SplitCost(candidates[i], chunk, in_d);
+      const uint64_t cost = SplitCost(candidates[i], chunk, in_d, weights);
       if (cost < best_cost) {
         best_cost = cost;
         best      = candidates[i];
@@ -277,15 +301,15 @@ constexpr TileSplit SplitPixels(int pixels, int max_tile, int chunk, int in_d, b
 }
 
 // Plans a pointwise conv with `pixels` output pixels (batch x height x width), `in_d` input and
-// `out_d` output channels. `budget` is the DTCM for buffers and descriptors. `int16_weights`
-// selects the RVV kernel's buffers (the transposed int16 weights are twice the filter's size);
-// false is for the scalar reference kernel.
+// `out_d` output channels. `budget` is the DTCM for buffers and descriptors. `weights` is the
+// kernel's prepared weights (see PointwiseWeights): the vdot4a kernel's are half the RVV kernel's,
+// so its chunks can be larger.
 //
 // Prefers the largest channel chunk (fewer passes over the input), starting with all channels and
 // then splitting into 2, 3, ... balanced chunks. For a chunk it prefers double buffering, and falls
 // back to single buffering when double buffering would leave fewer than kMinTilePixels pixels per
 // tile. If no chunk of at least kChannelGranule channels fits, the plan is not tiled.
-constexpr ConvTilePlan PlanPointwise(int pixels, int in_d, int out_d, bool int16_weights,
+constexpr ConvTilePlan PlanPointwise(int pixels, int in_d, int out_d, PointwiseWeights weights,
                                      uint32_t budget = CORALNPU_TILE_BUDGET_BYTES,
                                      bool prefetch = kPrefetchDefault, bool merge = kMergeDefault) {
   ConvTilePlan none{};
@@ -311,14 +335,14 @@ constexpr ConvTilePlan PlanPointwise(int pixels, int in_d, int out_d, bool int16
       // The footprint grows with the tile, so the largest tile that fits is found by search.
       int best = 0;
       for (int t = max_tile; t >= min_tile; --t) {
-        if (PointwiseLayoutFor(in_d, chunk, t, buffers, int16_weights, prefetch, chunked).total <=
+        if (PointwiseLayoutFor(in_d, chunk, t, buffers, weights, prefetch, chunked).total <=
             budget) {
           best = t;
           break;
         }
       }
       if (best > 0) {
-        const TileSplit split = SplitPixels(pixels, best, chunk, in_d, merge);
+        const TileSplit split = SplitPixels(pixels, best, chunk, in_d, weights, merge);
         // The buffers need to hold only the largest tile of the split.
         const int largest = split.last > split.tile ? split.last : split.tile;
         ConvTilePlan plan;
@@ -331,8 +355,7 @@ constexpr ConvTilePlan PlanPointwise(int pixels, int in_d, int out_d, bool int16
         plan.num_chunks       = (out_d + chunk - 1) / chunk;
         plan.double_buffer    = buffers == 2;
         plan.footprint =
-            PointwiseLayoutFor(in_d, chunk, largest, buffers, int16_weights, prefetch, chunked)
-                .total;
+            PointwiseLayoutFor(in_d, chunk, largest, buffers, weights, prefetch, chunked).total;
         plan.dma_bytes = PointwiseDmaBytes(pixels, in_d, out_d, plan.num_chunks);
         return plan;
       }
