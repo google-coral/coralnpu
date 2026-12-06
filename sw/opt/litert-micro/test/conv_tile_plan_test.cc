@@ -266,7 +266,7 @@ TEST(ConvTilePlan, DmaBytesCountFilterOncePerLayerAndInputOncePerChunk) {
 // ---- tile splitting --------------------------------------------------------------------------
 
 TEST(SplitPixels, WithoutMergeTilesAreAsLargeAsTheBuffersAllow) {
-  const TileSplit s = SplitPixels(49, 12, 32, 128, false);
+  const TileSplit s = SplitPixels(49, 12, 32, 128, PointwiseWeights::kInt16, false);
   EXPECT_EQ(s.tile, 12);
   EXPECT_EQ(s.tiles, 5);
   EXPECT_EQ(s.last, 1);
@@ -274,7 +274,7 @@ TEST(SplitPixels, WithoutMergeTilesAreAsLargeAsTheBuffersAllow) {
 
 TEST(SplitPixels, ALayerThatFitsIsOneTile) {
   for (bool merge : {false, true}) {
-    const TileSplit s = SplitPixels(10, 12, 32, 128, merge);
+    const TileSplit s = SplitPixels(10, 12, 32, 128, PointwiseWeights::kInt16, merge);
     EXPECT_EQ(s.tiles, 1);
     EXPECT_EQ(s.tile, 10);
     EXPECT_EQ(s.last, 10);
@@ -284,7 +284,7 @@ TEST(SplitPixels, ALayerThatFitsIsOneTile) {
 TEST(SplitPixels, MergeFoldsALeftoverPixelIntoTheLastTile) {
   // 49 pixels, buffers for 16: 12, 12, 12, 13 beats 16, 16, 16, 1 (a one-pixel tile cannot hide the
   // next tile's copy) and 8 x 6 + 1.
-  const TileSplit s = SplitPixels(49, 16, 32, 128, true);
+  const TileSplit s = SplitPixels(49, 16, 32, 128, PointwiseWeights::kInt16, true);
   EXPECT_EQ(s.tile, 12);
   EXPECT_EQ(s.tiles, 4);
   EXPECT_EQ(s.last, 13);
@@ -294,7 +294,7 @@ TEST(SplitPixels, MergeFoldsALeftoverPixelIntoTheLastTile) {
 TEST(SplitPixels, MergeKeepsTilesAtMultiplesOfTheKernelBlock) {
   for (int pixels : {33, 49, 99, 196, 784, 3136}) {
     for (int max_tile : {8, 11, 14, 16, 30, 32}) {
-      const TileSplit s = SplitPixels(pixels, max_tile, 32, 128, true);
+      const TileSplit s = SplitPixels(pixels, max_tile, 32, 128, PointwiseWeights::kInt16, true);
       EXPECT_EQ((s.tiles - 1) * s.tile + s.last, pixels) << pixels << " " << max_tile;
       EXPECT_LE(std::max(s.tile, s.last), max_tile) << pixels << " " << max_tile;
       if (s.tile >= kMinTilePixels && pixels > max_tile)
@@ -304,33 +304,37 @@ TEST(SplitPixels, MergeKeepsTilesAtMultiplesOfTheKernelBlock) {
 }
 
 TEST(SplitPixels, MergeIsNeverCostlierThanTheDefaultByTheModel) {
-  for (int pixels : {33, 49, 99, 196, 784}) {
-    for (int max_tile : {8, 11, 16, 32}) {
-      const TileSplit a = SplitPixels(pixels, max_tile, 32, 128, false);
-      const TileSplit b = SplitPixels(pixels, max_tile, 32, 128, true);
-      EXPECT_LE(SplitCost(b, 32, 128), SplitCost(a, 32, 128)) << pixels << " " << max_tile;
+  for (PointwiseWeights w : {PointwiseWeights::kInt16, PointwiseWeights::kInt8}) {
+    for (int pixels : {33, 49, 99, 196, 784}) {
+      for (int max_tile : {8, 11, 16, 32}) {
+        const TileSplit a = SplitPixels(pixels, max_tile, 32, 128, w, false);
+        const TileSplit b = SplitPixels(pixels, max_tile, 32, 128, w, true);
+        EXPECT_LE(SplitCost(b, 32, 128, w), SplitCost(a, 32, 128, w)) << pixels << " " << max_tile;
+      }
     }
   }
 }
 
 // The closed form of SplitCost equals the sum over tiles it replaced (#45 review).
 TEST(SplitPixels, SplitCostEqualsTheSumOverTiles) {
-  const auto loop_cost = [](TileSplit s, int chunk, int in_d) {
+  const auto loop_cost = [](TileSplit s, int chunk, int in_d, PointwiseWeights w) {
     uint64_t cost = 0;
     for (int t = 0; t < s.tiles; ++t) {
       const int np   = t == s.tiles - 1 ? s.last : s.tile;
       const int next = t + 1 < s.tiles ? (t + 1 == s.tiles - 1 ? s.last : s.tile) : s.tile;
-      cost += TileCost(np, next, chunk, in_d);
+      cost += TileCost(np, next, chunk, in_d, w);
     }
     return cost;
   };
-  for (int tiles = 1; tiles <= 40; ++tiles) {
-    for (int tile : {1, 4, 8, 13, 32}) {
-      for (int last : {1, 3, tile, tile + 5}) {
-        for (int in_d : {3, 64, 512}) {
-          const TileSplit s{tile, tiles, last};
-          ASSERT_EQ(SplitCost(s, 32, in_d), loop_cost(s, 32, in_d))
-              << tiles << " " << tile << " " << last << " " << in_d;
+  for (PointwiseWeights w : {PointwiseWeights::kInt16, PointwiseWeights::kInt8}) {
+    for (int tiles = 1; tiles <= 40; ++tiles) {
+      for (int tile : {1, 4, 8, 13, 32}) {
+        for (int last : {1, 3, tile, tile + 5}) {
+          for (int in_d : {3, 64, 512}) {
+            const TileSplit s{tile, tiles, last};
+            ASSERT_EQ(SplitCost(s, 32, in_d, w), loop_cost(s, 32, in_d, w))
+                << tiles << " " << tile << " " << last << " " << in_d;
+          }
         }
       }
     }
@@ -339,18 +343,28 @@ TEST(SplitPixels, SplitCostEqualsTheSumOverTiles) {
 
 TEST(SplitPixels, ATinyLastTileCostsMoreThanAMergedOne) {
   // 49 pixels as 12 x 4 + 1 against 12 x 3 + 13 (chunk 32, in_d 128).
-  EXPECT_GT(SplitCost({12, 5, 1}, 32, 128), SplitCost({12, 4, 13}, 32, 128));
+  for (PointwiseWeights w : {PointwiseWeights::kInt16, PointwiseWeights::kInt8})
+    EXPECT_GT(SplitCost({12, 5, 1}, 32, 128, w), SplitCost({12, 4, 13}, 32, 128, w));
 }
 
 TEST(SplitPixels, TheCostModelPricesBlocksAndLeftoverPixels) {
+  constexpr PointwiseWeights kRvv = PointwiseWeights::kInt16, kDot4 = PointwiseWeights::kInt8;
   // Four pixels are one block; five are a block and a pixel on the slower path.
-  EXPECT_EQ(TileComputeCycles(4, 32, 128), kBlockCycles);
-  EXPECT_EQ(TileComputeCycles(5, 32, 128), kBlockCycles + kSlowCycles);
-  EXPECT_EQ(TileComputeCycles(3, 32, 128), 3 * kSlowCycles);
+  EXPECT_EQ(TileComputeCycles(4, 32, 128, kRvv), kBlockCycles);
+  EXPECT_EQ(TileComputeCycles(5, 32, 128, kRvv), kBlockCycles + kSlowCycles);
+  EXPECT_EQ(TileComputeCycles(3, 32, 128, kRvv), 3 * kSlowCycles);
+  EXPECT_EQ(TileComputeCycles(5, 32, 128, kDot4), kBlockCyclesDot4 + kSlowCyclesDot4);
+  // The scalar kernel keeps the RVV kernel's prices, as before vdot4a.
+  EXPECT_EQ(TileComputeCycles(5, 32, 128, PointwiseWeights::kNone), kBlockCycles + kSlowCycles);
   // A leftover pixel costs more than a pixel in a block.
   EXPECT_GT(kSlowCycles * 4, kBlockCycles);
+  EXPECT_GT(kSlowCyclesDot4 * 4, kBlockCyclesDot4);
+  // vdot4a is about a third of the RVV kernel (#8, step 7: 0.334 on the RTL bench).
+  EXPECT_EQ(kBlockCyclesDot4, kBlockCycles * 334 / 1000);
+  EXPECT_EQ(kSlowCyclesDot4, kSlowCycles * 334 / 1000);
   // The model scales with chunk x in_d.
-  EXPECT_EQ(TileComputeCycles(4, 64, 128), 2 * kBlockCycles);
+  EXPECT_EQ(TileComputeCycles(4, 64, 128, kRvv), 2 * kBlockCycles);
+  EXPECT_EQ(TileComputeCycles(4, 64, 128, kDot4), 2 * kBlockCyclesDot4);
   EXPECT_EQ(TileInputCopyCycles(8, 256), 8 * 256 / 16 * kBeatCycles);
 }
 
