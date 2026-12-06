@@ -133,15 +133,20 @@ TfLiteStatus Layer(TfLiteContext *context, TfLiteNode *node, bool dw) {
   }
   layer = k + 1;
   if (!checking) {
+#if CORALNPU_PERF_COUNTERS
+    // Only with the counters: without them this pass runs exactly as before (#17).
     uint64_t perf0[coralnpu_v2::kPerfCounters], perf[coralnpu_v2::kPerfCounters] = {};
     coralnpu_v2::PerfBegin(perf0);
+#endif
     const uint64_t start    = mcycle_read();
     const TfLiteStatus s    = (dw ? opt_dw : opt_conv)(context, node);
     f2_mnet.layer_cycles[k] = static_cast<uint32_t>(mcycle_read() - start);
+#if CORALNPU_PERF_COUNTERS
     coralnpu_v2::PerfEnd(perf0, perf);
     f2_mnet.layer_mem_stall[k]   = static_cast<uint32_t>(perf[0]);
     f2_mnet.layer_ext_wait[k]    = static_cast<uint32_t>(perf[3]);
     f2_mnet.layer_no_dispatch[k] = static_cast<uint32_t>(perf[6]);
+#endif
     return s;
   }
   TF_LITE_ENSURE_STATUS((dw ? opt_dw : opt_conv)(context, node));
@@ -239,21 +244,27 @@ int main(void) {
   // Pass 1: timed.
   f2_mnet.stage = 2;
   FillInput(input);
+#if CORALNPU_PERF_COUNTERS
   uint64_t perf0[coralnpu_v2::kPerfCounters], perf[coralnpu_v2::kPerfCounters] = {};
   coralnpu_v2::PerfBegin(perf0);
+#endif
   const uint64_t cycles0  = mcycle_read();
   const uint64_t instret0 = minstret_read();
   const TfLiteStatus s1   = interpreter.Invoke();
   const uint64_t cycles   = mcycle_read() - cycles0;
   const uint64_t instret  = minstret_read() - instret0;
+#if CORALNPU_PERF_COUNTERS
   coralnpu_v2::PerfEnd(perf0, perf);
+#endif
   if (s1 != kTfLiteOk)
     return Fail(f2_mnet.stage == 2 ? 0xE2 : f2_mnet.stage);
-  f2_mnet.perf_valid = CORALNPU_PERF_COUNTERS ? 1 : 0;
+#if CORALNPU_PERF_COUNTERS
+  f2_mnet.perf_valid = 1;
   for (int i = 0; i < coralnpu_v2::kPerfCounters; ++i) {
     f2_mnet.perf[2 * i]     = static_cast<uint32_t>(perf[i]);
     f2_mnet.perf[2 * i + 1] = static_cast<uint32_t>(perf[i] >> 32);
   }
+#endif
   f2_mnet.cycles_lo      = static_cast<uint32_t>(cycles);
   f2_mnet.cycles_hi      = static_cast<uint32_t>(cycles >> 32);
   f2_mnet.instret_lo     = static_cast<uint32_t>(instret);
