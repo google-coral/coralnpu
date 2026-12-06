@@ -35,6 +35,7 @@ main() {
   if [[ -z "${id}" ]]; then
     id=$(aws ec2 describe-instances --region "${region}" \
       --filters "Name=tag:Name,Values=${F2_INSTANCE_NAME:-mlxlo-team-5}" \
+      "Name=instance-state-name,Values=pending,running,stopping,stopped" \
       --query 'Reservations[].Instances[].InstanceId' --output text) || exit 1
     [[ "$(wc -w <<< "${id}")" = 1 ]] || { echo "FAILED: expected one instance, got '${id}'"; exit 1; }
   fi

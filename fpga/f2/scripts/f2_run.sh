@@ -33,6 +33,9 @@ main() {
   local agfi=${1} bundle out slot=${4:-0}
   bundle=$(readlink -f "${2}")
   out=$(mkdir -p "${3}" && readlink -f "${3}")
+  # The runs are under sudo; give the results back to the user however the script ends.
+  # shellcheck disable=SC2064  # expand now: ${out} is local to main
+  trap "sudo chown -R $(id -u):$(id -g) $(printf %q "${out}")" EXIT
   exec > >(tee -a "${out}/f2_run.log") 2>&1
   echo "=== start $(date -u +%FT%TZ) agfi=${agfi} bundle=${bundle} slot=${slot}"
 
@@ -51,7 +54,7 @@ main() {
   echo "=== smoke test $(date -u +%FT%TZ)"
   sudo "${loader}" --slot="${slot}" --load_elf="${run}/f2_smoke_test.elf" --verify --start_core \
     --poll_halt=10 --console 2>&1 | tee "${out}/smoke.log"
-  if [[ "${PIPESTATUS[0]}" != 0 ]] || ! grep -q PASS "${out}/smoke.log"; then
+  if [[ "${PIPESTATUS[0]}" != 0 ]] || ! grep -qx 'CONSOLE: PASS' "${out}/smoke.log"; then
     echo "FAILED: smoke test"
     exit 1
   fi
@@ -62,7 +65,6 @@ main() {
     echo "FAILED: MobileNet"
     exit 1
   }
-  sudo chown -R "$(id -u):$(id -g)" "${out}"
   echo "=== done $(date -u +%FT%TZ): smoke test and MobileNet passed; results in ${out}"
 }
 main "$@"

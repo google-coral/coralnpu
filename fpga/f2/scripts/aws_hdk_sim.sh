@@ -42,6 +42,7 @@ main() {
   work=${F2_WORK:-${HOME}/coralnpu-f2}
   logs=${work}/logs
   local runs_arg=${3:-"test_coralnpu_regs AXI_MEMORY_MODEL=1;test_coralnpu_smoke AXI_MEMORY_MODEL=1"}
+  mkdir -p "${logs}"
   exec > >(tee -a "${logs}/hdk_sim.log") 2>&1
   echo "=== start $(date -u +%FT%TZ) package=${pkg} image=${image}"
 

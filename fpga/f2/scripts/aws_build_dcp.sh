@@ -25,6 +25,8 @@
 # It unpacks a fresh CL into the HDK, runs aws_build_dcp_from_cl.py (hours: run it in tmux), and
 # then prints the checkpoint, the post-route timing summary and the warning counts. Logs go to
 # $F2_LOG_DIR (default ~/coralnpu-f2/logs): dcp_<tag>.log, dcp_<tag>_vivado.log.
+# Exits non-zero if the build fails, makes no checkpoint or does not meet timing, so
+# `aws_build_dcp.sh ... && aws_create_afi.sh ...` never turns a failing build into an AFI.
 # F2_DCP_ARGS adds options for aws_build_dcp_from_cl.py, e.g. "--flow SynthCL --no-encrypt" to
 # synthesize only, with readable messages (encrypted sources report errors only as encrypted).
 #
@@ -75,22 +77,33 @@ main() {
   cd "${CL_DIR}/build/scripts" || exit 1
   local -a extra
   read -ra extra <<< "${F2_DCP_ARGS:-}"
-  python3 ./aws_build_dcp_from_cl.py --cl cl_coralnpu --tag "${tag}" "${extra[@]}" > "${vlog}" 2>&1
-  echo "=== build exit $? $(date -u +%FT%TZ)"
+  local failed=0 rc=0
+  python3 ./aws_build_dcp_from_cl.py --cl cl_coralnpu --tag "${tag}" "${extra[@]}" > "${vlog}" 2>&1 || rc=$?
+  echo "=== build exit ${rc} $(date -u +%FT%TZ)"
+  [[ ${rc} = 0 ]] || { echo "FAILED: aws_build_dcp_from_cl.py exited ${rc}"; failed=1; }
 
-  ls -l "${CL_DIR}"/build/checkpoints/*Developer_CL.tar 2> /dev/null || echo "FAILED: no Developer_CL.tar"
+  ls -l "${CL_DIR}"/build/checkpoints/*Developer_CL.tar 2> /dev/null || {
+    echo "FAILED: no Developer_CL.tar"
+    failed=1
+  }
   local rpt
   rpt=$(find "${CL_DIR}/build/reports" -name '*post_route_timing*.rpt' 2> /dev/null | head -1)
   if [[ -n "${rpt}" ]]; then
     echo "timing report: ${rpt}"
     grep -A6 'Design Timing Summary' "${rpt}" | tail -3
     grep -m1 -E 'All user specified timing constraints are met|Timing constraints are not met' "${rpt}"
+    grep -q 'All user specified timing constraints are met' "${rpt}" || {
+      echo "FAILED: timing not met"
+      failed=1
+    }
   else
     echo "FAILED: no post-route timing report"
+    failed=1
   fi
   echo "critical warnings: $(grep -c '^CRITICAL WARNING' "${vlog}"), errors: $(grep -c '^ERROR' "${vlog}")"
   df -h / "${aws_fpga}" | tail -n +2
-  echo "=== done $(date -u +%FT%TZ)"
+  echo "=== done $(date -u +%FT%TZ), $([[ ${failed} = 0 ]] && echo passed || echo FAILED)"
+  return "${failed}"
 }
 main "$@"
 exit
