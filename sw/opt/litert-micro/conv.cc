@@ -1739,6 +1739,26 @@ void ConvPerChannel(const ConvParams &params, const OpDataConvCustom &data,
 // faster from 16 input channels on (1.2x at 16, up to 11.5x at 256).
 static int matrix_engine_min_input_depth = 16;
 
+#if CORALNPU_DOT4
+// With vdot4a (idea 1, #8) the vector unit's pointwise kernel is about 2.5x faster, so it beats the
+// matrix engine on the small pointwise layers too. On the RTL per-layer bench (#8, step 7; vector
+// with dot4 against the matrix engine), it wins on layer 5 (16 -> 32 channels: 619,438 against
+// 900,159 cycles) and layer 7 (32 -> 32: 776,719 against 984,047), and the matrix engine wins once
+// either side reaches 64 channels: layer 10 (32 -> 64: 378,122 against 330,602), layers 12 to 30
+// and the classifier (256 -> 5). So a pointwise layer that vdot4a can run (in_d % 4 == 0) stays on
+// the vector unit while both in_d and out_d are below this.
+constexpr int kDot4VectorMaxDepth = 64;
+
+static bool Dot4VectorIsFaster(const TfLiteConvParams &params, const TfLiteTensor *input,
+                               const TfLiteTensor *filter) {
+  const int in_d  = input->dims->data[3];
+  const int out_d = filter->dims->data[0];
+  return filter->dims->data[1] == 1 && filter->dims->data[2] == 1 &&
+         filter->dims->data[3] == in_d && params.stride_width == 1 && params.stride_height == 1 &&
+         in_d % 4 == 0 && in_d < kDot4VectorMaxDepth && out_d < kDot4VectorMaxDepth;
+}
+#endif  // CORALNPU_DOT4
+
 // Packs the weights for the matrix engine when the layer should run there.
 // Leaves data->vme_weights null otherwise, so ConvEval keeps the vector path.
 static TfLiteStatus PrepareMatrixEngine(TfLiteContext *context, TfLiteNode *node,
@@ -1750,6 +1770,14 @@ static TfLiteStatus PrepareMatrixEngine(TfLiteContext *context, TfLiteNode *node
       data->filter_zero_point != 0) {
     return kTfLiteOk;
   }
+#if CORALNPU_DOT4
+  // A threshold of 0 (every layer on the matrix engine, for tests) overrides the dot4 rule.
+  if (matrix_engine_min_input_depth > 0 &&
+      Dot4VectorIsFaster(*static_cast<const TfLiteConvParams *>(node->builtin_data), input,
+                         filter)) {
+    return kTfLiteOk;
+  }
+#endif  // CORALNPU_DOT4
   const tflite::RuntimeShape filter_shape = tflite::GetTensorShape(filter);
   // Persistent buffers are 16-byte aligned, as ConvVmePrepare requires.
   auto *weights = static_cast<vme::ConvVmeWeights *>(

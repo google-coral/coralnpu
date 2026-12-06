@@ -39,6 +39,9 @@ _MAX_CONV_LAYERS = 32
 # fewer than 16 input channels on the vector unit.
 _CONV_LAYERS = 15
 _MATRIX_LAYERS = [0, 13, 15]
+# With --//sw/opt/litert-micro:dot4, layers 5 and 7 (pointwise, under 64 channels on both sides)
+# also stay on the vector unit, which is faster there with vdot4a (#17).
+_MATRIX_LAYERS_DOT4 = [0, 11, 15]
 
 _SYMBOLS = [
     "conv_layers",
@@ -75,9 +78,15 @@ async def run_mobilenet_engine_select(fixture):
     symbols = await fixture.load_elf_and_lookup_symbols(
         elf_file,
         _SYMBOLS,
-        optional_symbols=["perf_counters_enabled", "invoke_perf"]
+        optional_symbols=[
+            "perf_counters_enabled", "invoke_perf", "dot4_enabled"
+        ]
     )
     perf = _has_perf(symbols)
+    expected_matrix = (
+        _MATRIX_LAYERS_DOT4 if symbols
+        and symbols.get("dot4_enabled") is not None else _MATRIX_LAYERS
+    )
 
     selected = os.environ.get("MOBILENET_ENGINE_RUNS", "")
     runs = [
@@ -145,9 +154,9 @@ async def run_mobilenet_engine_select(fixture):
 
     for i in runs:
         assert conv_layers[i] == _CONV_LAYERS, (_RUNS[i], conv_layers[i])
-        assert matrix_layers[i] == _MATRIX_LAYERS[i], (
+        assert matrix_layers[i] == expected_matrix[i], (
             f"{_RUNS[i]}: {matrix_layers[i]} matrix layers, expected "
-            f"{_MATRIX_LAYERS[i]}; build with "
+            f"{expected_matrix[i]}; build with "
             "--//sw/opt/litert-micro:conv_engine_select"
         )
     first = runs[0]
