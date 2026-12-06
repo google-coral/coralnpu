@@ -123,6 +123,15 @@ parameters:
     datatype: bool
     description: "Enable ZVT BF16 FMM extension"
     paramtype: vlogdefine
+  # Project ideas (#17): the RVV backend's switches, as in the Chisel cores' vopts.
+  DOT4_ON:
+    datatype: bool
+    description: "Idea 1: INT8 dot-product instructions (vdot4a, #8)"
+    paramtype: vlogdefine
+  REQUANT_ON:
+    datatype: bool
+    description: "Idea 2: fused requantization instruction (#9)"
+    paramtype: vlogdefine
 
 targets:
   default: &default_target
@@ -150,6 +159,8 @@ targets:
       - ZVE32F_ON=true
       - ZVT_ON
       - ZVTBF16FMM_ON
+      - DOT4_ON
+      - REQUANT_ON
     tools:
       vivado:
         part: "xcvu47p-fsvh2892-2-e"
@@ -169,6 +180,8 @@ targets:
       - DtcmSizeKBytes
       - ZVT_ON
       - ZVTBF16FMM_ON
+      - DOT4_ON
+      - REQUANT_ON
     tools:
       verilator:
         mode: binary

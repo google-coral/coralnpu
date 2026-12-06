@@ -28,7 +28,17 @@ MAX_LAYERS = 32
 _HEADER = struct.Struct("<11I8b")
 _ARRAYS = [("is_dw", "i"), ("bytes", "i"), ("layer_cycles", "I"),
            ("equal", "i"), ("plus_one", "i"), ("other", "i")]
-SIZE = _HEADER.size + len(_ARRAYS) * 4 * MAX_LAYERS
+# Stall counters (#59), in the order of sw/utils/perf_counters.h.
+PERF_COUNTERS = [
+    "memStall", "lsuFull", "tcmWait", "extWait", "fetchWait", "vecDataWait",
+    "noDispatch", "rvvFull"
+]
+_PERF = struct.Struct(f"<I{2 * len(PERF_COUNTERS)}I")
+_PERF_ARRAYS = ["layer_mem_stall", "layer_ext_wait", "layer_no_dispatch"]
+SIZE = (
+    _HEADER.size + len(_ARRAYS) * 4 * MAX_LAYERS + _PERF.size +
+    len(_PERF_ARRAYS) * 4 * MAX_LAYERS
+)
 
 
 def parse(blob):
@@ -50,6 +60,16 @@ def parse(blob):
     off = _HEADER.size
     for name, fmt in _ARRAYS:
         r[name] = list(struct.unpack_from(f"<{MAX_LAYERS}{fmt}", blob, off))
+        off += 4 * MAX_LAYERS
+    p = _PERF.unpack_from(blob, off)
+    off += _PERF.size
+    r["perf_valid"] = p[0] == 1
+    r["perf"] = {
+        name: p[1 + 2 * i] | p[2 + 2 * i] << 32
+        for i, name in enumerate(PERF_COUNTERS)
+    }
+    for name in _PERF_ARRAYS:
+        r[name] = list(struct.unpack_from(f"<{MAX_LAYERS}I", blob, off))
         off += 4 * MAX_LAYERS
     return r
 
@@ -85,6 +105,14 @@ def report(r):
         f"  {n} conv/dw layers, {sum(r['bytes'][:n])} bytes checked against "
         f"TFLite: +1 (#23 ties) {r['total_plus_one']}, other {r['total_other']}",
     ]
+    if r["perf_valid"]:
+        cyc = max(r["cycles"], 1)
+        lines.append(
+            "  stalls (Invoke): " + ", ".join(
+                f"{name} {v} ({100.0 * v / cyc:.1f}%)"
+                for name, v in r["perf"].items()
+            )
+        )
     conv_dw = sum(r["layer_cycles"][:n])
     lines.append(
         f"  conv/dw cycles {conv_dw} ({100.0 * conv_dw / max(r['cycles'], 1):.1f}% "
@@ -95,7 +123,12 @@ def report(r):
             f"  layer {k:2d} {'dw  ' if r['is_dw'][k] else 'conv'} "
             f"cycles {r['layer_cycles'][k]:10d} bytes {r['bytes'][k]:7d} "
             f"equal {r['equal'][k]:7d} +1 {r['plus_one'][k]:5d} "
-            f"other {r['other'][k]}"
+            f"other {r['other'][k]}" + (
+                f" memStall {r['layer_mem_stall'][k]} "
+                f"extWait {r['layer_ext_wait'][k]} "
+                f"noDispatch {r['layer_no_dispatch'][k]}"
+                if r["perf_valid"] else ""
+            )
         )
     return "\n".join(lines)
 

@@ -843,6 +843,50 @@ string_list_flag(
     ],
 )
 
+# Hardware configurations for #17: each base configuration (vector, matrix) with the RVV backend's
+# idea switches, as FuseSoC flags for cl_coralnpu.core. Idea 1 is DOT4_ON (#8), idea 2 REQUANT_ON
+# (#9). The suffix "" keeps the baseline targets' names (cl_coralnpu_hdk_vector, _matrix).
+#
+# Every F2 configuration uses the highmem subsystem with the memory stall counters (#59), so one
+# AFI gives both cycles and stalls (read with --//sw/utils:read_perf_counters). The counters do not
+# change cycles; they add about 150 LUTs and 510 registers.
+_F2_PERF_SUBSYSTEM = {
+    "vector": "//fpga/ip/coralnpu_chisel_subsystem_highmem_perf",
+    "matrix": "//fpga/ip/coralnpu_chisel_subsystem_matrix_highmem_perf",
+}
+
+_F2_IDEAS = [
+    ("", []),
+    (
+        "_dot4",
+        ["--DOT4_ON=true"],
+    ),
+    (
+        "_requant",
+        ["--REQUANT_ON=true"],
+    ),
+    (
+        "_dot4_requant",
+        [
+            "--DOT4_ON=true",
+            "--REQUANT_ON=true",
+        ],
+    ),
+]
+
+_F2_CL_CONFIGS = [
+    dict(
+        c,
+        chisel_core = _F2_PERF_SUBSYSTEM[c["name"]] + ":" +
+                      _F2_PERF_SUBSYSTEM[c["name"]].split("/")[-1] + ".core",
+        chisel_rtl = _F2_PERF_SUBSYSTEM[c["name"]] + ":rtl_files",
+        idea_flags = flags,
+        suffix = c["suffix"] + idea,
+    )
+    for c in _NEXUS_CONFIGS
+    for idea, flags in _F2_IDEAS
+]
+
 _CL_CORALNPU_NAME_MAP = {
     "build_cl_coralnpu_" + build_type + c["suffix"]: {
         "cores": CORALNPU_SOC_CORES_COMMON + CL_CORALNPU_CORES + [c["chisel_core"]] + (
@@ -858,7 +902,7 @@ _CL_CORALNPU_NAME_MAP = {
             "--ClockFrequencyMhz=" + _F2_CLOCK_FREQUENCY_MHZ,
             "--ItcmSizeKBytes=" + c["itcm"],
             "--DtcmSizeKBytes=" + c["dtcm"],
-        ] + ([] if build_type == "tb" else ["--pnr=none"]) + c["zvt_flags"],
+        ] + ([] if build_type == "tb" else ["--pnr=none"]) + c["zvt_flags"] + c["idea_flags"],
         "target": {
             "synth_only": "synth",
             "elab_only": "elab",
@@ -872,7 +916,7 @@ _CL_CORALNPU_NAME_MAP = {
         "verilator_options": ":verilator_options_cl_coralnpu_tb" if build_type == "tb" else None,
         "make_options": ":make_options" if build_type == "tb" else None,
     }
-    for c in _NEXUS_CONFIGS
+    for c in _F2_CL_CONFIGS
     for build_type in [
         "synth_only",
         "elab_only",
@@ -934,7 +978,7 @@ _CL_HDK_VERIF_SCRIPTS = [
         tags = ["manual"],
         tools = [":export_cl_coralnpu"],
     )
-    for c in _NEXUS_CONFIGS
+    for c in _F2_CL_CONFIGS
 ]
 
 coralnpu_v2_binary(
@@ -972,6 +1016,7 @@ coralnpu_v2_binary(
         "//sw/opt/litert-micro:conv",
         "//sw/opt/litert-micro:depthwise_conv",
         "//sw/utils",
+        "//sw/utils:perf_counters",
         "//tests/cocotb/tutorial/tfmicro:mobilenet_v1_025_224_int8_dummy_lib",
         "@tflite_micro//tensorflow/lite/micro:micro_framework",
         "@tflite_micro//tensorflow/lite/micro:op_resolvers",
@@ -1037,7 +1082,7 @@ coralflow_test(
         main = "f2/python/run_cl_coralnpu_tb.py",
         tags = ["manual"],
     )
-    for c in _NEXUS_CONFIGS
+    for c in _F2_CL_CONFIGS
 ]
 
 # The F2 host loader (#15) against the same testbench: the testbench serves
@@ -1061,7 +1106,7 @@ coralflow_test(
         tags = ["manual"],
         deps = [requirement("pyelftools")],
     )
-    for c in _NEXUS_CONFIGS
+    for c in _F2_CL_CONFIGS
 ]
 
 filegroup(
