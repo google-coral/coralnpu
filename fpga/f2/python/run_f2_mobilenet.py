@@ -44,6 +44,27 @@ def symbol(elf_path, name):
     return syms[0]["st_value"]
 
 
+def runfile(r, path):
+    """Finds a file of this repo in the runfiles, under Bazel or in a copied bundle.
+
+    This script is <runfiles>/_main/fpga/f2/python/run_f2_mobilenet.py, so the runfiles tree is
+    four levels up. Look there first: in a bundle copied out of bazel-bin
+    (fpga/f2/scripts/build_f2_artifacts.sh), the runfiles manifest still points into the build
+    machine's Bazel cache, and the repo's module name does not resolve.
+    """
+    root = os.path.dirname(os.path.abspath(__file__))
+    for _ in range(4):
+        root = os.path.dirname(root)
+    candidates = [os.path.join(root, "_main", path)]
+    candidates += [
+        r.Rlocation(f"{repo}/{path}") for repo in ("coralnpu_hw", "_main")
+    ]
+    for found in candidates:
+        if found and os.path.exists(found):
+            return found
+    return None
+
+
 def main():
     r = runfiles.Create()
     parser = argparse.ArgumentParser(description=__doc__)
@@ -52,12 +73,9 @@ def main():
     where.add_argument("--pci_bdf", help="application PF, e.g. 0000:34:00.0")
     where.add_argument("--sim_socket", help="local testbench (+host_socket)")
     parser.add_argument(
-        "--loader",
-        default=r.Rlocation("coralnpu_hw/sw/utils/f2_loader/f2_loader")
+        "--loader", default=runfile(r, "sw/utils/f2_loader/f2_loader")
     )
-    parser.add_argument(
-        "--elf", default=r.Rlocation("coralnpu_hw/fpga/f2_mobilenet.elf")
-    )
+    parser.add_argument("--elf", default=runfile(r, "fpga/f2_mobilenet.elf"))
     parser.add_argument(
         "--poll_halt",
         type=float,
@@ -72,6 +90,10 @@ def main():
         help="more f2_loader flags, for example --extra=--spi_half=3"
     )
     args = parser.parse_args()
+    if not args.loader or not args.elf:
+        raise SystemExit(
+            "f2_loader or f2_mobilenet.elf not found in the runfiles: pass --loader and --elf"
+        )
 
     if args.slot is not None:
         target = [f"--slot={args.slot}"]

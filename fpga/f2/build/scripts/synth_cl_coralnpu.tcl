@@ -30,6 +30,21 @@ read_verilog -sv [list \
   ${src_post_enc_dir}/cl_coralnpu.sv \
 ]
 
+# sh_ddr with DDR_PRESENT=1 is encrypted and instantiates IP that the CL must read
+# (hdk/docs/Supported_DDR_Modes.md): one of the four DDR4 controller cores, chosen by the
+# USE_*_DDR_DIMM defines (none here; read all four, as the HDK examples do), and the AXI clock
+# converters. Without them synthesis fails inside sh_ddr with only "Error generated from encrypted
+# envelope" (sh_ddr.sv lines 39 and 533). The set was found by elaborating sh_ddr alone.
+print "Reading CL IP blocks"
+read_ip [list \
+  ${HDK_IP_SRC_DIR}/cl_ddr4_32g/cl_ddr4_32g.xci \
+  ${HDK_IP_SRC_DIR}/cl_ddr4_32g_ap/cl_ddr4_32g_ap.xci \
+  ${HDK_IP_SRC_DIR}/cl_ddr4/cl_ddr4.xci \
+  ${HDK_IP_SRC_DIR}/cl_ddr4_64g_ap/cl_ddr4_64g_ap.xci \
+  ${HDK_IP_SRC_DIR}/cl_axi_clock_converter/cl_axi_clock_converter.xci \
+  ${HDK_IP_SRC_DIR}/cl_axi_clock_converter_light/cl_axi_clock_converter_light.xci \
+]
+
 print "Reading user constraints"
 read_xdc [list \
   ${constraints_dir}/cl_synth_user.xdc \

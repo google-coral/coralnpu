@@ -2,6 +2,8 @@
 
 This directory holds the custom logic (CL) that puts the CoralNPU SoC on an AWS F2 card (VU47P). It wraps `chip_f2` (`fpga/rtl/chip_f2.sv`, #13) with what the AWS shell needs: the host interface, external memory, clocks and reset (#14). The host software that loads programs and reads results is `f2_loader` (`sw/utils/f2_loader`, #15).
 
+To deploy on F2 (which machine runs which step, the DCP, the AFI, loading and running), see [`F2_DEPLOYMENT.md`](F2_DEPLOYMENT.md).
+
 ## Structure
 
 | Block | File | Role |
@@ -85,7 +87,7 @@ sudo f2_loader --slot=0 --read_data_addr=0x80000000 --read_data_size=4096 > out.
 1. **Timed:** the optimized conv and depthwise kernels, with `mcycle` and `minstret` around `Invoke` and the cycles of each conv and depthwise layer.
 2. **Checked:** the same input again; each conv and depthwise layer is compared byte by byte with TFLite's reference kernel. The only difference allowed is TFLite's value plus one (rounding ties, #23), and both passes must give the same output checksum.
 
-The tensor arena is in the 4 MB SRAM at `0x2000_0000`, in a section that is not loaded, so the image is about 510 KB. The results are in the `f2_mnet` block (layout in `f2_mobilenet.py`). A short summary goes on the console, and `f2_result` is `0x600DF00D` on a pass.
+The tensor arena is in the 4 MB SRAM at `0x2000_0000`, in a section that is not loaded, so the image is about 510 KB. The results are in the `f2_mnet` block (layout in `python/f2_mobilenet.py`). A short summary goes on the console, and `f2_result` is `0x600DF00D` on a pass.
 
 On F2, with the AFI loaded:
 
@@ -111,6 +113,8 @@ bazel test //sw/utils/f2_loader:all                   # f2_loader unit tests
 The test is tagged manual. Building the simulator takes several minutes.
 
 ## Connecting to the AWS instance
+
+This section is about the build instance. [`F2_DEPLOYMENT.md`](F2_DEPLOYMENT.md#2-connecting-to-the-instance) covers the AWS API and switching the instance between the build and F2 types.
 
 The team's EC2 instance is reached over SSH with the team's key pair (`mlxlo-team-5.pem`). Each person keeps the key in their own location. Never commit it.
 

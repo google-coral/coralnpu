@@ -25,7 +25,7 @@
 namespace f2 {
 
 struct ElfSegment {
-  uint32_t addr;              // p_paddr, as fpga/f2/tb/elf_to_f2_image.py uses
+  uint32_t addr;              // p_paddr, as fpga/f2/python/elf_to_f2_image.py uses
   std::vector<uint8_t> data;  // the p_filesz bytes; .bss is cleared by the program
 };
 

@@ -55,7 +55,7 @@ constexpr size_t kMaxLayerSize = 512 * 1024;  // the largest conv/dw output at 2
 
 extern "C" {
 
-// Host-visible results, one block. Keep the layout in step with fpga/f2/tb/f2_mobilenet.py.
+// Host-visible results, one block. Keep the layout in step with fpga/f2/python/f2_mobilenet.py.
 struct F2Mnet {
   uint32_t magic;      // kMagic once the program started
   uint32_t stage;      // progress: 1 setup, 2 timed pass, 3 checked pass, 4 done; 0xE0+ errors

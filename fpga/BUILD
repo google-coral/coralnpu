@@ -889,8 +889,8 @@ template_rule(
 
 py_binary(
     name = "export_cl_coralnpu",
-    srcs = ["f2/build/scripts/export_cl_coralnpu.py"],
-    main = "f2/build/scripts/export_cl_coralnpu.py",
+    srcs = ["f2/python/export_cl_coralnpu.py"],
+    main = "f2/python/export_cl_coralnpu.py",
 )
 
 _CL_HDK_DESIGN = [
@@ -916,6 +916,7 @@ _CL_HDK_VERIF_SCRIPTS = [
         srcs = [
             ":build_cl_coralnpu_elab_only" + c["suffix"],
             "f2/build/constraints/cl_coralnpu_timing.xdc",
+            "f2/build/scripts/encrypt.tcl",
             "f2/build/scripts/synth_cl_coralnpu.tcl",
         ] + _CL_HDK_DESIGN + _CL_HDK_TESTS + _CL_HDK_VERIF_SCRIPTS,
         outs = ["cl_coralnpu" + c["suffix"] + ".tar.gz"],
@@ -925,7 +926,7 @@ _CL_HDK_VERIF_SCRIPTS = [
             "/synth-vivado/com.google.coralnpu_fpga_cl_coralnpu_0.1.tcl",
             "--out $@",
             "--design " + " ".join(["$(location %s)" % f for f in _CL_HDK_DESIGN]),
-            "--scripts $(location f2/build/scripts/synth_cl_coralnpu.tcl)",
+            "--scripts $(location f2/build/scripts/synth_cl_coralnpu.tcl) $(location f2/build/scripts/encrypt.tcl)",
             "--timing_xdc $(location f2/build/constraints/cl_coralnpu_timing.xdc)",
             "--tests " + " ".join(["$(location %s)" % f for f in _CL_HDK_TESTS]),
             "--verif_scripts " + " ".join(["$(location %s)" % f for f in _CL_HDK_VERIF_SCRIPTS]),
@@ -946,8 +947,8 @@ coralnpu_v2_binary(
 
 py_binary(
     name = "elf_to_f2_image",
-    srcs = ["f2/tb/elf_to_f2_image.py"],
-    main = "f2/tb/elf_to_f2_image.py",
+    srcs = ["f2/python/elf_to_f2_image.py"],
+    main = "f2/python/elf_to_f2_image.py",
     deps = [requirement("pyelftools")],
 )
 
@@ -960,7 +961,7 @@ genrule(
 )
 
 # Full MobileNet on F2 (#16): timed with the optimized kernels, then every conv and depthwise layer
-# checked against TFLite's reference kernel, in one run. Results in f2_mnet (f2/f2_mobilenet.py).
+# checked against TFLite's reference kernel, in one run. Results in f2_mnet (f2/python/f2_mobilenet.py).
 coralnpu_v2_binary(
     name = "f2_mobilenet",
     srcs = ["sw/f2_mobilenet.cc"],
@@ -979,25 +980,25 @@ coralnpu_v2_binary(
 
 py_library(
     name = "f2_mobilenet_results",
-    srcs = ["f2/f2_mobilenet.py"],
-    imports = ["f2"],
+    srcs = ["f2/python/f2_mobilenet.py"],
+    imports = ["f2/python"],
 )
 
 py_binary(
     name = "f2_mobilenet_report",
-    srcs = ["f2/f2_mobilenet.py"],
-    main = "f2/f2_mobilenet.py",
+    srcs = ["f2/python/f2_mobilenet.py"],
+    main = "f2/python/f2_mobilenet.py",
 )
 
 # On F2: sudo bazel-bin/fpga/run_f2_mobilenet --slot=0 --out_dir=<dir> (f2/README.md).
 py_binary(
     name = "run_f2_mobilenet",
-    srcs = ["f2/run_f2_mobilenet.py"],
+    srcs = ["f2/python/run_f2_mobilenet.py"],
     data = [
         ":f2_mobilenet.elf",
         "//sw/utils/f2_loader",
     ],
-    main = "f2/run_f2_mobilenet.py",
+    main = "f2/python/run_f2_mobilenet.py",
     deps = [
         ":f2_mobilenet_results",
         "@bazel_tools//tools/python/runfiles",
@@ -1007,10 +1008,10 @@ py_binary(
 
 coralflow_test(
     name = "f2_mobilenet_test",
-    srcs = ["f2/f2_mobilenet_test.py"],
+    srcs = ["f2/python/f2_mobilenet_test.py"],
     elf = ":f2_mobilenet.elf",
     highmem = True,
-    main = "f2/f2_mobilenet_test.py",
+    main = "f2/python/f2_mobilenet_test.py",
     tags = ["manual"],
     targets = ["npusim"],
     deps = [
@@ -1024,7 +1025,7 @@ coralflow_test(
     py_test(
         name = "cl_coralnpu_tb" + c["suffix"] + "_test",
         size = "large",
-        srcs = ["f2/tb/run_cl_coralnpu_tb.py"],
+        srcs = ["f2/python/run_cl_coralnpu_tb.py"],
         args = [
             "$(location :build_cl_coralnpu_tb" + c["suffix"] + ")",
             "$(location :f2_smoke_test_image)",
@@ -1033,7 +1034,7 @@ coralflow_test(
             ":build_cl_coralnpu_tb" + c["suffix"],
             ":f2_smoke_test_image",
         ],
-        main = "f2/tb/run_cl_coralnpu_tb.py",
+        main = "f2/python/run_cl_coralnpu_tb.py",
         tags = ["manual"],
     )
     for c in _NEXUS_CONFIGS
@@ -1045,7 +1046,7 @@ coralflow_test(
     py_test(
         name = "cl_coralnpu_tb" + c["suffix"] + "_loader_test",
         size = "large",
-        srcs = ["f2/tb/run_f2_loader_tb.py"],
+        srcs = ["f2/python/run_f2_loader_tb.py"],
         args = [
             "$(location :build_cl_coralnpu_tb" + c["suffix"] + ")",
             "$(location //sw/utils/f2_loader)",
@@ -1056,7 +1057,7 @@ coralflow_test(
             ":f2_smoke_test.elf",
             "//sw/utils/f2_loader",
         ],
-        main = "f2/tb/run_f2_loader_tb.py",
+        main = "f2/python/run_f2_loader_tb.py",
         tags = ["manual"],
         deps = [requirement("pyelftools")],
     )
