@@ -22,6 +22,7 @@ MPACT_RISCV_PATCH_FILES = [
     "mpact_riscv_vstart_trap.patch",
     "mpact_riscv_widening_reduction.patch",
     "mpact_riscv_zvt_alignment.patch",
+    "mpact_riscv_vslide_unsigned_offset.patch",
 ]
 
 MPACT_RISCV_PATCHES = [

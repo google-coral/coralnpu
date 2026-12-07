@@ -74,6 +74,9 @@ template_rule(
         "vslide_boundary_test": {
             "srcs": ["vslide_boundary_test.cc"],
         },
+        "vslide_unsigned_offset_test": {
+            "srcs": ["vslide_unsigned_offset_test.S"],
+        },
         "vstart_store": {
             "srcs": ["vstart_store.S"],
         },
@@ -179,6 +182,7 @@ filegroup(
         "vsetvl_test.elf",
         "vslide.elf",
         "vslide_boundary_test.elf",
+        "vslide_unsigned_offset_test.elf",
         "vstart_store.elf",
         "vstart_test.elf",
         "vwredsumu_test.elf",

@@ -2895,5 +2895,67 @@ async def core_mini_rvv_mask_tail_test(fixture):
     )
 
 
+@coralflow_test
+async def core_mini_vslide_unsigned_offset_test(fixture):
+    """Test unsigned high-bit slide offsets and out-of-range vslideup vstart."""
+    r = runfiles.Create()
+    elf_path = r.Rlocation(
+        "coralnpu_hw/tests/cocotb/rvv/vslide_unsigned_offset_test.elf"
+    )
+    await fixture.load_elf_and_lookup_symbols(
+        elf_path,
+        [
+            "slidedown_result",
+            "slidedown_masked_result",
+            "slideup_result",
+            "slideup_vstart_after",
+            "slideup_mstatus_vlmax",
+            "slideup_mstatus_vlmax_p1",
+            "slideup_mstatus_max",
+        ],
+    )
+    await fixture.run_to_halt()
+
+    slidedown_result = (await fixture.read("slidedown_result",
+                                           16)).view(np.uint32)
+    np.testing.assert_array_equal(
+        slidedown_result,
+        np.zeros(4, dtype=np.uint32),
+        err_msg="vslidedown.vx with 0xFFFFFFFF offset must write zeros",
+    )
+
+    slidedown_masked = (await fixture.read("slidedown_masked_result",
+                                           16)).view(np.uint32)
+    np.testing.assert_array_equal(
+        slidedown_masked,
+        np.array([0xAAAAAAAA, 0, 0xCCCCCCCC, 0], dtype=np.uint32),
+        err_msg="masked vslidedown.vx with 0xFFFFFFFF offset mismatch",
+    )
+
+    slideup_result = (await fixture.read("slideup_result", 16)).view(np.uint32)
+    np.testing.assert_array_equal(
+        slideup_result,
+        np.array([0xAAAAAAAA, 0xBBBBBBBB, 0xCCCCCCCC, 0xDDDDDDDD],
+                 dtype=np.uint32),
+        err_msg="out-of-range vslideup.vx must preserve destination",
+    )
+
+    vstart_after = int(await fixture.read_word("slideup_vstart_after"))
+    assert vstart_after == 0, (
+        f"out-of-range vslideup.vx must clear vstart, got {vstart_after}"
+    )
+
+    for sym in (
+            "slideup_mstatus_vlmax",
+            "slideup_mstatus_vlmax_p1",
+            "slideup_mstatus_max",
+    ):
+        mstatus = int(await fixture.read_word(sym))
+        vs = (mstatus >> 9) & 0x3
+        assert vs == 0x3, (
+            f"{sym}: expected mstatus.VS=Dirty (3), got {vs} (mstatus={hex(mstatus)})"
+        )
+
+
 if __name__ == "__main__":
     coralflow_main()

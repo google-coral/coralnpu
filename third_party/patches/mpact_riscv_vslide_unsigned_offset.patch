@@ -1,0 +1,81 @@
+diff --git a/riscv/riscv_vector_permute_instructions.cc b/riscv/riscv_vector_permute_instructions.cc
+index c9e7f58..6320dd7 100644
+--- a/riscv/riscv_vector_permute_instructions.cc
++++ b/riscv/riscv_vector_permute_instructions.cc
+@@ -172,8 +172,8 @@ void Vrgatherei16(Instruction* inst) {
+ 
+ // This helper function handles the vector slide up/down instructions.
+ template <typename Vd>
+-void VSlideHelper(RiscVVectorState* rv_vector, Instruction* inst, int offset,
+-                  bool is_down) {
++void VSlideHelper(RiscVVectorState* rv_vector, Instruction* inst,
++                  uint64_t offset, bool is_down) {
+   if (rv_vector->vector_exception()) return;
+   int num_elements = rv_vector->vector_length();
+   int elements_per_vector =
+@@ -215,7 +215,7 @@ void VSlideHelper(RiscVVectorState* rv_vector, Instruction* inst, int offset,
+       if (mask_value) {
+         if (is_down) {
+           uint64_t src_idx = (uint64_t)vector_index + offset;
+-          if (src_idx < rv_vector->max_vector_length()) {
++          if (src_idx < static_cast<uint64_t>(rv_vector->max_vector_length())) {
+             dest_span[i] =
+                 generic::GetInstructionSource<Vd>(inst, 0, (int)src_idx);
+           } else {
+@@ -243,18 +243,16 @@ void Vslideup(Instruction* inst) {
+   auto* rv_vector = static_cast<RiscVState*>(inst->state())->rv_vector();
+   int sew = rv_vector->selected_element_width();
+   auto offset = generic::GetInstructionSource<ValueType>(inst, 1, 0);
+-  int int_offset = static_cast<int>(offset);
+-  if (offset > rv_vector->max_vector_length()) return;
+   // Slide up amount is positive.
+   switch (sew) {
+     case 1:
+-      return VSlideHelper<uint8_t>(rv_vector, inst, int_offset, false);
++      return VSlideHelper<uint8_t>(rv_vector, inst, offset, false);
+     case 2:
+-      return VSlideHelper<uint16_t>(rv_vector, inst, int_offset, false);
++      return VSlideHelper<uint16_t>(rv_vector, inst, offset, false);
+     case 4:
+-      return VSlideHelper<uint32_t>(rv_vector, inst, int_offset, false);
++      return VSlideHelper<uint32_t>(rv_vector, inst, offset, false);
+     case 8:
+-      return VSlideHelper<uint64_t>(rv_vector, inst, int_offset, false);
++      return VSlideHelper<uint64_t>(rv_vector, inst, offset, false);
+     default:
+       rv_vector->set_vector_exception();
+       LOG(ERROR) << "Illegal SEW value";
+diff --git a/riscv/test/riscv_vector_permute_instructions_test.cc b/riscv/test/riscv_vector_permute_instructions_test.cc
+index ab91e61..1e0dd56 100644
+--- a/riscv/test/riscv_vector_permute_instructions_test.cc
++++ b/riscv/test/riscv_vector_permute_instructions_test.cc
+@@ -288,7 +288,9 @@ void SlideHelper(RiscVVectorPermuteInstructionsTest* tester, Instruction* inst,
+   // Try 20 different shift values randomly.
+   for (int num = 0; num < 20; num++) {
+     RV32Register::ValueType shift_value =
+-        absl::Uniform(absl::IntervalClosed, tester->bitgen(), 0, 2 * vlen);
++        (num == 19) ? 0xffffffffU
++                    : absl::Uniform(absl::IntervalClosed, tester->bitgen(), 0,
++                                    2 * vlen);
+     tester->SetRegisterValues<RV32Register::ValueType>(
+         {{kRs1Name, shift_value}});
+     // Initialize the destination register set.
+@@ -309,7 +311,7 @@ void SlideHelper(RiscVVectorPermuteInstructionsTest* tester, Instruction* inst,
+       T dst = tester->vreg()[kVd + value_reg_offset]->data_buffer()->Get<T>(
+           value_elem_index);
+       if (is_slide_up) {  // For slide up instruction.
+-        if ((i < shift_value) || (!mask_value)) {
++        if ((static_cast<uint64_t>(i) < shift_value) || (!mask_value)) {
+           // If it's an inactive element, or the index is less than the shift
+           // amount, the element is unchanged.
+           T value = static_cast<T>(i);
+@@ -324,7 +326,8 @@ void SlideHelper(RiscVVectorPermuteInstructionsTest* tester, Instruction* inst,
+         }
+       } else {  // This is slide down.
+         if (mask_value) {
+-          if (i + shift_value >= max_vlen) {
++          if (static_cast<uint64_t>(i) + shift_value >=
++              static_cast<uint64_t>(max_vlen)) {
+             // Active elements originating beyond max_vlen are 0.
+             EXPECT_EQ(0, dst) << "indx: " << i;
+           } else {
