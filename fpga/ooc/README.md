@@ -60,6 +60,8 @@ The target clock is **50 MHz (20 ns)**. Upstream builds its vector bitstreams at
 ## What the flow does, and why
 
 - `ooc_synth.tcl` synthesizes in out-of-context mode with the RVV defines from `RVV_CORE_MINI_AXI_VOPTS` (`hdl/chisel/src/coralnpu/flags.bzl`) plus `FPGA_XILINX`, as in upstream's FPGA synth target (`fpga/coralnpu_soc.core`). Leave `FPGA_XILINX` on. It makes `ClockGate` a `BUFGCE` and puts the `multi_fifo` storage in LUTRAM. Without it the clock gate is a latch and a LUT that drives 67k registers over general routing, and hold fails by about 4.7 ns.
+- `TB_SUPPORT` is off (from #17). It turns on the RVV backend's RVVI trace for co-simulation, which drives no logic the core runs. With the matrix engine the trace also keeps a flip-flop copy of the matrix tiles (`zvt_mt_fpga.sv`, `shadow_mt`, 32k registers). Numbers measured before this change include the trace logic, so compare a configuration only with a baseline from the same setting.
+- The top module is the netlist's file name, so the matrix subsystem (`CoralNPUChiselSubsystemMatrix.sv`) runs without editing the script.
 - `ooc_impl.tcl` inserts a `BUFG` on `io_clk_i`, so the clock uses the global clock network as it would in a real top level. Out of context the port has no buffer otherwise.
 - Placement uses `AltSpreadLogic_high` and routing uses `AlternateCLBRouting`. With the default directives the router left 13k to 100k nets unrouted in the congested `score/lsu` logic.
 - The routed checkpoint and its reports are written before the last `phys_opt_design`, because Vivado 2023.2 has crashed in that step (SIGSEGV in `librdi_route.so`). If a run crashes there, the results are already saved.

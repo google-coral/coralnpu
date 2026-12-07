@@ -144,7 +144,13 @@ F2_RUN_NAME=dot4 fpga/f2/scripts/build_f2_artifacts.sh ~/f2/dot4 vector_dot4 \
   --//sw/opt/litert-micro:rvv_conv --//sw/opt/litert-micro:dot4 --//sw/utils:read_perf_counters
 ```
 
-Build the DCPs one at a time on the m7a: synthesis alone uses about 15 GB of its 30 GB of memory. Then run every configuration in one F2 session. The f2.6xlarge has one FPGA, so they run one after another on slot 0:
+Build the DCPs one at a time on the m7a: synthesis alone uses about 15 GB of its 30 GB of memory. `aws_build_dcps.sh` builds them in a row, about 2 h 15 min each, keeps each checkpoint and its reports in `~/coralnpu-f2/dcps/<commit>_<config>/`, and then shuts the instance down, which stops it. It first checks that the instance stops rather than terminates on shutdown. Check each build's timing before making its AFI:
+
+```bash
+tmux new -s dcps 'scripts/aws_build_dcps.sh cl_coralnpu_vector_<commit>.tar.gz cl_coralnpu_vector_dot4_<commit>.tar.gz ...'
+```
+
+Then run every configuration in one F2 session. The f2.6xlarge has one FPGA, so they run one after another on slot 0:
 
 ```bash
 cat > runs.txt <<'LIST'

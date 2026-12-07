@@ -100,10 +100,13 @@ parameters:
     description: "Use Xilinx FPGA primitives"
     default: false
     paramtype: vlogdefine
+  # The RVV backend's RVVI trace for co-simulation (RVVI_ON). It drives no logic the core runs, so
+  # FPGA builds leave it off; with the matrix engine it also copies the matrix tiles into flip-flops.
+  # No default: Edalize writes a false bool as TB_SUPPORT=0, which `ifdef still sees as on, so the
+  # only way to set it is --TB_SUPPORT=true.
   TB_SUPPORT:
     datatype: bool
     description: "Enable TB support in RVV"
-    default: true
     paramtype: vlogdefine
   VLEN_128:
     datatype: bool
@@ -154,7 +157,7 @@ targets:
       - DtcmSizeKBytes
       - USE_GENERIC=true
       - FPGA_XILINX=true
-      - TB_SUPPORT=true
+      - TB_SUPPORT
       - VLEN_128=true
       - ZVE32F_ON=true
       - ZVT_ON
