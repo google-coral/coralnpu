@@ -90,10 +90,10 @@ parameters:
     description: "Use Xilinx FPGA primitives"
     default: false
     paramtype: vlogdefine
+  # The RVV backend's RVVI trace for co-simulation; off on the FPGA, as in cl_coralnpu.core.
   TB_SUPPORT:
     datatype: bool
     description: "Enable TB support in RVV"
-    default: true
     paramtype: vlogdefine
   VLEN_128:
     datatype: bool
@@ -136,7 +136,7 @@ targets:
       - AddrWidth
       - USE_GENERIC=true
       - FPGA_XILINX=true
-      - TB_SUPPORT=true
+      - TB_SUPPORT
       - VLEN_128=true
       - ZVE32F_ON=true
       - ZVT_ON

@@ -855,16 +855,6 @@ _F2_PERF_SUBSYSTEM = {
     "matrix": "//fpga/ip/coralnpu_chisel_subsystem_matrix_highmem_perf",
 }
 
-# TB_SUPPORT (the RVV backend's RVVI trace for co-simulation) only for vector. In the matrix
-# configuration it also keeps a flip-flop copy of the matrix tiles (zvt_mt_fpga shadow_mt, 32k
-# registers) and a 16k-bit read mux, and Vivado's elaboration of the CL grows from 11.8 GB to
-# 31.7 GB: the AWS build instance (32 GB) runs out of memory. The trace drives no logic the
-# core runs, so cycles do not change.
-_F2_TB_FLAGS = {
-    "vector": ["--TB_SUPPORT=true"],
-    "matrix": [],
-}
-
 _F2_IDEAS = [
     ("", []),
     (
@@ -892,7 +882,6 @@ _F2_CL_CONFIGS = [
         chisel_rtl = _F2_PERF_SUBSYSTEM[c["name"]] + ":rtl_files",
         idea_flags = flags,
         suffix = c["suffix"] + idea,
-        tb_flags = _F2_TB_FLAGS[c["name"]],
     )
     for c in _NEXUS_CONFIGS
     for idea, flags in _F2_IDEAS
@@ -913,7 +902,7 @@ _CL_CORALNPU_NAME_MAP = {
             "--ClockFrequencyMhz=" + _F2_CLOCK_FREQUENCY_MHZ,
             "--ItcmSizeKBytes=" + c["itcm"],
             "--DtcmSizeKBytes=" + c["dtcm"],
-        ] + ([] if build_type == "tb" else ["--pnr=none"] + c["tb_flags"]) + c["zvt_flags"] + c["idea_flags"],
+        ] + ([] if build_type == "tb" else ["--pnr=none"]) + c["zvt_flags"] + c["idea_flags"],
         "target": {
             "synth_only": "synth",
             "elab_only": "elab",

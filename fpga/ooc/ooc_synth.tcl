@@ -10,7 +10,8 @@ set period  [expr {[llength $argv] > 2 ? [lindex $argv 2] : 20.000}]
 set extra   [expr {[llength $argv] > 3 ? [lindex $argv 3] : {}}]
 set sdir    [expr {[llength $argv] > 4 ? [lindex $argv 4] : {}}]
 set part    xcvu47p-fsvh2892-2-e
-set top     CoralNPUChiselSubsystem
+# The top is the module the netlist is named after (CoralNPUChiselSubsystem, ...Matrix, ...).
+set top     [file rootname [file tail $sv]]
 set root    [file normalize [file join [file dirname [info script]] .. ..]]
 
 file mkdir $outdir
@@ -18,7 +19,9 @@ file mkdir $outdir
 # FPGA_XILINX as in upstream's FPGA synth target (fpga/coralnpu_soc.core). FPGA_XILINX
 # turns ClockGate into a BUFGCE and the multi_fifo storage into LUTRAM; without it the
 # clock gate is a latch + LUT driving ~67k registers on fabric and hold fails.
-set defs [concat {USE_GENERIC TB_SUPPORT VLEN_128 ZVE32F_ON SYNTHESIS FPGA_XILINX} $extra]
+# TB_SUPPORT is left out: it turns on the RVVI trace for co-simulation (RVVI_ON), which drives no
+# logic the core runs and with the matrix engine copies the matrix tiles into 32k flip-flops.
+set defs [concat {USE_GENERIC VLEN_128 ZVE32F_ON SYNTHESIS FPGA_XILINX} $extra]
 set incs [list \
   [file join $root hdl verilog rvv inc] \
   [file join $root hdl verilog rvv design] \
