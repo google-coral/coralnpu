@@ -12,6 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+load("@rules_cc//cc:defs.bzl", "cc_library", "cc_test")
+load("//rules:verilator.bzl", "verilator_cc_library")
 load("//rules:verilog.bzl", "verilog_library")
 
 exports_files(
@@ -62,4 +64,38 @@ cc_library(
     hdrs = ["sram_backdoor.h"],
     visibility = ["//visibility:public"],
     deps = ["@verilator//:svdpi"],
+)
+
+verilog_library(
+    name = "sram_test_harness",
+    testonly = True,
+    srcs = ["SramTestHarness.sv"],
+    deps = [
+        ":Sram",
+        ":clock_gate",
+    ],
+)
+
+verilator_cc_library(
+    name = "sram_test_harness_verilator",
+    testonly = True,
+    module = ":sram_test_harness",
+    module_top = "SramTestHarness",
+    systemc = False,
+    trace = False,
+    vopts = [
+        "-Wall",
+        "-Wno-UNUSEDPARAM",
+    ],
+)
+
+cc_test(
+    name = "sram_test",
+    size = "small",
+    srcs = ["sram_test.cc"],
+    deps = [
+        ":sram_backdoor",
+        ":sram_test_harness_verilator",
+        "@com_google_googletest//:gtest",
+    ],
 )

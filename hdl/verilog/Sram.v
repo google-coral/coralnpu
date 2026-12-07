@@ -358,7 +358,11 @@ module Sram #(
       sram_write(backdoor_handle, 32'(addr), wdata, {16'b0, wmask});
     end
     if (enable & ~write) begin
-      sram_read(backdoor_handle, 32'(addr), rdata_reg);
+      // Read into a temporary and assign non-blockingly so DPI output writes
+      // cannot race ahead of NBA sampling across ClockGate domains.
+      bit [127:0] rdata_tmp;
+      sram_read(backdoor_handle, 32'(addr), rdata_tmp);
+      rdata_reg <= rdata_tmp;
     end
   end
 `else
