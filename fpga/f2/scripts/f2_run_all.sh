@@ -69,7 +69,7 @@ main() {
 
   exec > >(tee -a "${out}/f2_run_all.log") 2>&1
   echo "=== start $(date -u +%FT%TZ): ${#names[@]} runs from ${list}, slot ${slot}"
-  local i status failed=0 t0 secs report summary=()
+  local i status failed=0 t0 secs report watts summary=()
   for i in "${!names[@]}"; do
     name=${names[${i}]}
     echo
@@ -83,7 +83,8 @@ main() {
     fi
     secs=$((SECONDS - t0))
     report=$(head -1 "${out}/${name}/mobilenet/report.txt" 2> /dev/null)
-    summary+=("$(printf '%-16s %-4s %5ss  %s  %s' "${name}" "${status}" "${secs}" "${agfis[${i}]}" "${report:--}")")
+    watts=$(awk '/Max measured:/ {print $3; exit}' "${out}/${name}/power_mobilenet.txt" 2> /dev/null)
+    summary+=("$(printf '%-16s %-4s %5ss  %s  Vccint max %sW  %s' "${name}" "${status}" "${secs}" "${agfis[${i}]}" "${watts:--}" "${report:--}")")
   done
 
   {

@@ -120,6 +120,7 @@ scripts/f2_run.sh agfi-... f2_run_<commit>.tar.gz results/<commit>-vector
 - It loads the AFI on slot 0 and checks that it is loaded. Loading replaces whatever was on the slot.
 - It runs the smoke test with `f2_loader`. `f2_loader` maps BAR0 through sysfs, so it needs no AWS SDK (see [`README.md`](README.md#host-software-f2_loader)).
 - It then runs MobileNet with `run_f2_mobilenet`, which saves `run.log`, `f2_mnet.bin` and `report.txt`.
+- It saves the Shell's metrics before and after MobileNet (`fpga-describe-local-image -C`, then `-M`) as `power_idle.txt` and `power_mobilenet.txt`. They include the FPGA's Vccint power from the card's microcontroller: last, average and max, in whole watts. That covers the whole FPGA, Shell included, so it is a check on the chip, not a way to compare ideas, which differ by tens of milliwatts in the out-of-context estimates.
 - It stops at the first failure.
 
 ### Several configurations in one session
@@ -163,7 +164,7 @@ F2_REPEAT_FIRST=1 scripts/f2_run_all.sh runs.txt results/
 ```
 
 - `f2_run_all.sh` runs `f2_run.sh` for each line into `results/<name>/`. A failed configuration does not stop the others.
-- It prints a summary of pass or fail, run time and the MobileNet cycles and instructions, and writes it to `results/summary.txt`.
+- It prints a summary of pass or fail, run time, the maximum Vccint power during MobileNet and the MobileNet cycles and instructions, and writes it to `results/summary.txt`.
 - With `F2_REPEAT_FIRST=1` it runs the first configuration again at the end, to check that nothing drifted during the session.
 
 Copy the results back (`scp -r`), then **stop the instance**. Switch it back to m7a.2xlarge before the next build.
