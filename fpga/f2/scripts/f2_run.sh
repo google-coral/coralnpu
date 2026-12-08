@@ -23,6 +23,8 @@
 #
 # Loading replaces whatever is on the slot. Results: <results dir>/smoke.log and the MobileNet
 # run.log, f2_mnet.bin and report.txt. Exits non-zero if the AFI does not load or a run fails.
+# power_idle.txt and power_mobilenet.txt hold the Shell's metrics with the FPGA's Vccint power in
+# whole watts, from load to just before MobileNet and during MobileNet (cleared on read in between).
 # Stop the instance afterwards (aws_instance.sh stop).
 
 main() {
@@ -59,12 +61,18 @@ main() {
     exit 1
   fi
 
+  # Power: -C reads and clears the metrics, so the second read covers only the MobileNet run.
+  # A failed read only loses the power numbers, not the run.
+  sudo fpga-describe-local-image -S "${slot}" -C 2>&1 | tee "${out}/power_idle.txt" > /dev/null
   echo "=== MobileNet $(date -u +%FT%TZ)"
   sudo "${run}/run_f2_mobilenet" --slot="${slot}" --out_dir="${out}/mobilenet" \
     --loader="${loader}" --elf="${run}/run_f2_mobilenet.runfiles/_main/fpga/f2_mobilenet.elf" || {
     echo "FAILED: MobileNet"
     exit 1
   }
+  sudo fpga-describe-local-image -S "${slot}" -M 2>&1 | tee "${out}/power_mobilenet.txt" > /dev/null
+  echo "=== Vccint power during MobileNet"
+  grep -A3 'Power consumption' "${out}/power_mobilenet.txt" || echo "(not reported)"
   echo "=== done $(date -u +%FT%TZ): smoke test and MobileNet passed; results in ${out}"
 }
 main "$@"
