@@ -25,6 +25,12 @@
 # run.log, f2_mnet.bin and report.txt. Exits non-zero if the AFI does not load or a run fails.
 # power_idle.txt and power_mobilenet.txt hold the Shell's metrics with the FPGA's Vccint power in
 # whole watts, from load to just before MobileNet and during MobileNet (cleared on read in between).
+#
+# Power soak (#17): with F2_SOAK_SEC=<seconds>, once MobileNet has passed, the program runs again
+# with the optimized model repeated for about that long (run_f2_mobilenet --soak, no checked pass),
+# into <results dir>/soak. power_soak.txt holds the metrics over that run, and
+# power_soak_samples.txt the Vccint power read every 2 s during it. A failed soak is reported but
+# does not fail the configuration.
 # Stop the instance afterwards (aws_instance.sh stop).
 
 main() {
@@ -73,7 +79,37 @@ main() {
   sudo fpga-describe-local-image -S "${slot}" -M 2>&1 | tee "${out}/power_mobilenet.txt" > /dev/null
   echo "=== Vccint power during MobileNet"
   grep -A3 'Power consumption' "${out}/power_mobilenet.txt" || echo "(not reported)"
+  [[ "${F2_SOAK_SEC:-0}" -gt 0 ]] && soak "${slot}" "${out}" "${run}" "${loader}"
   echo "=== done $(date -u +%FT%TZ): smoke test and MobileNet passed; results in ${out}"
+}
+
+# Runs the optimized model for about F2_SOAK_SEC seconds and reads the FPGA's power meanwhile.
+soak() {
+  local slot=${1} out=${2} run=${3} loader=${4} cycles n sampler
+  cycles=$(awk 'NR == 1 {print $2}' "${out}/mobilenet/report.txt")
+  [[ "${cycles}" =~ ^[0-9]+$ ]] || { echo "SOAK FAILED: no cycle count in report.txt"; return; }
+  # Runs at 50 MHz, rounded up.
+  n=$(((F2_SOAK_SEC * 50000000 + cycles - 1) / cycles))
+  echo "=== soak $(date -u +%FT%TZ): ${n} runs of ${cycles} cycles, about ${F2_SOAK_SEC} s"
+  sudo fpga-describe-local-image -S "${slot}" -C 2>&1 | tee "${out}/power_presoak.txt" > /dev/null
+  while :; do
+    printf '%s %s\n' "$(date -u +%T)" "$(sudo fpga-describe-local-image -S "${slot}" -M 2> /dev/null \
+      | awk '/Last measured/ {print $3; exit}')"
+    sleep 2
+  done > "${out}/power_soak_samples.txt" &
+  sampler=$!
+  if sudo "${run}/run_f2_mobilenet" --slot="${slot}" --out_dir="${out}/soak" --soak="${n}" \
+    --loader="${loader}" --elf="${run}/run_f2_mobilenet.runfiles/_main/fpga/f2_mobilenet.elf"; then
+    echo "=== soak passed $(date -u +%FT%TZ)"
+  else
+    echo "SOAK FAILED (MobileNet results above are unaffected)"
+  fi
+  kill "${sampler}" 2> /dev/null
+  wait "${sampler}" 2> /dev/null
+  sudo fpga-describe-local-image -S "${slot}" -M 2>&1 | tee "${out}/power_soak.txt" > /dev/null
+  echo "=== Vccint power during the soak (samples: watts and count)"
+  grep -A3 'Power consumption' "${out}/power_soak.txt" || echo "(not reported)"
+  awk '$2 != "" {print $2}' "${out}/power_soak_samples.txt" | sort -n | uniq -c
 }
 main "$@"
 exit

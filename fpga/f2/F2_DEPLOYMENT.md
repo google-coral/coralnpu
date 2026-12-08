@@ -166,6 +166,7 @@ F2_REPEAT_FIRST=1 scripts/f2_run_all.sh runs.txt results/
 - `f2_run_all.sh` runs `f2_run.sh` for each line into `results/<name>/`. A failed configuration does not stop the others.
 - It prints a summary of pass or fail, run time, the maximum Vccint power during MobileNet and the MobileNet cycles and instructions, and writes it to `results/summary.txt`.
 - With `F2_REPEAT_FIRST=1` it runs the first configuration again at the end, to check that nothing drifted during the session.
+- A fourth column `soak=<seconds>` adds a power soak to that line: after MobileNet passes, `f2_run.sh` runs the optimized model again for about that long (`run_f2_mobilenet --soak=N`, which repeats the timed pass instead of the checked one, each run checked against the first run's checksum) and reads the Vccint power every 2 s meanwhile (`power_soak.txt`, `power_soak_samples.txt`). It shows the FPGA's power with the core busy rather than mostly loading or idle. The readings are whole watts, so use it to compare the vector and matrix images, not ideas on the same image.
 
 Copy the results back (`scp -r`), then **stop the instance**. Switch it back to m7a.2xlarge before the next build.
 
