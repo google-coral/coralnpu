@@ -1456,6 +1456,12 @@ class LsuSuperSlot(p: Parameters) extends Module {
           .toSeq ++ Seq(
           // Masked vector loads must see mask to determine if elements are active.
           (isVector && uop.masked.getOrElse(false.B)) -> LsuCellState.W_DATA
+        ) ++ Seq(
+          // An unmasked store has no data for cells in [endCell, unreachableCell)
+          // and writeback never covers them, so W_WB could never reach DONE
+          // (the only W_WB exit is doWb).  Complete them immediately, same as
+          // the tile branch above.
+          uop.store -> LsuCellState.DONE
         )
       )
 
