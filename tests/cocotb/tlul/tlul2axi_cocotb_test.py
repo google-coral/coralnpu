@@ -191,6 +191,7 @@ async def test_put_request(dut):
 
     assert dut.io_tl_d_valid.value, "TL D_VALID should be high"
     assert dut.io_tl_d_bits_opcode.value == TLUL_OpcodeD.AccessAck, "TL D_OPCODE should be AccessAck"
+    assert dut.io_tl_d_bits_size.value == test_size, "TL D_SIZE is incorrect"
     assert dut.io_tl_d_bits_source.value == test_source, "TL D_SOURCE is incorrect"
     assert not dut.io_tl_d_bits_error.value, "TL D_ERROR should be low"
     dut.io_tl_d_ready.value = 0
@@ -275,6 +276,7 @@ async def test_get_request(dut):
 
     assert dut.io_tl_d_valid.value, "TL D_VALID should be high"
     assert dut.io_tl_d_bits_opcode.value == TLUL_OpcodeD.AccessAckData, "TL D_OPCODE should be AccessAckData"
+    assert dut.io_tl_d_bits_size.value == test_size, "TL D_SIZE is incorrect"
     assert dut.io_tl_d_bits_source.value == test_source, "TL D_SOURCE is incorrect"
     assert dut.io_tl_d_bits_data.value == test_data, "TL D_DATA is incorrect"
     assert not dut.io_tl_d_bits_error.value, "TL D_ERROR should be low"
@@ -379,6 +381,7 @@ async def test_backpressure(dut):
 
     assert dut.io_tl_d_valid.value, "TL D_VALID should be high"
     assert dut.io_tl_d_bits_opcode.value == TLUL_OpcodeD.AccessAck, "TL D_OPCODE should be AccessAck"
+    assert dut.io_tl_d_bits_size.value == test_size, "TL D_SIZE is incorrect"
     assert dut.io_tl_d_bits_source.value == test_source, "TL D_SOURCE is incorrect"
     assert not dut.io_tl_d_bits_error.value, "TL D_ERROR should be low"
     dut.io_tl_d_ready.value = 0
@@ -453,6 +456,8 @@ async def test_put_then_get(dut):
 
     await RisingEdge(dut.clock)
     dut.io_axi_write_resp_valid.value = 1
+    dut.io_axi_write_resp_bits_id.value = put_source
+    dut.io_axi_write_resp_bits_resp.value = 0
     await wait_for_signal(
         dut.clock, dut.io_axi_write_resp_ready, timeout_cycles
     )
@@ -462,6 +467,8 @@ async def test_put_then_get(dut):
     await RisingEdge(dut.clock)
     assert dut.io_tl_d_valid.value, "TL D_VALID should be high for Put"
     assert dut.io_tl_d_bits_opcode.value == TLUL_OpcodeD.AccessAck, "TL D_OPCODE should be AccessAck for Put"
+    assert dut.io_tl_d_bits_size.value == put_size, "TL D_SIZE is incorrect for Put"
+    assert dut.io_tl_d_bits_source.value == put_source, "TL D_SOURCE is incorrect for Put"
     dut.io_tl_d_ready.value = 0
 
     #
@@ -484,7 +491,9 @@ async def test_put_then_get(dut):
 
     await RisingEdge(dut.clock)
     dut.io_axi_read_data_valid.value = 1
+    dut.io_axi_read_data_bits_id.value = get_source
     dut.io_axi_read_data_bits_data.value = get_data
+    dut.io_axi_read_data_bits_resp.value = 0
     await wait_for_signal(
         dut.clock, dut.io_axi_read_data_ready, timeout_cycles
     )
@@ -494,6 +503,8 @@ async def test_put_then_get(dut):
     await RisingEdge(dut.clock)
     assert dut.io_tl_d_valid.value, "TL D_VALID should be high for Get"
     assert dut.io_tl_d_bits_opcode.value == TLUL_OpcodeD.AccessAckData, "TL D_OPCODE should be AccessAckData for Get"
+    assert dut.io_tl_d_bits_size.value == get_size, "TL D_SIZE is incorrect for Get"
+    assert dut.io_tl_d_bits_source.value == get_source, "TL D_SOURCE is incorrect for Get"
     dut.io_tl_d_ready.value = 0
 
     # Allow a few extra cycles for waveform viewing.
@@ -544,3 +555,44 @@ async def test_instr_type_to_prot_mapping(dut):
         dut.io_axi_read_data_valid.value = 0
         dut.io_tl_d_ready.value = 0
         await ClockCycles(dut.clock, 2)
+
+
+@cocotb.test()
+async def test_ooo_mixed_size_reads(dut):
+    """Verifies out-of-order read responses preserve per-ID TL size."""
+    clock = Clock(dut.clock, 10, unit="us")
+    cocotb.start_soon(clock.start())
+
+    await reset_dut(dut)
+    dut.io_axi_read_addr_ready.value = 1
+    dut.io_axi_write_addr_ready.value = 0
+    dut.io_axi_write_data_ready.value = 0
+    dut.io_axi_write_resp_valid.value = 0
+    dut.io_axi_read_data_valid.value = 0
+
+    # Issue two Get requests with distinct IDs and distinct sizes.
+    await tl_send_get(dut, address=0x80000000, source=3, size=4)
+    await tl_send_get(dut, address=0x80000040, source=7, size=2)
+    await ClockCycles(dut.clock, 3)
+
+    # Return ID 7 first, then ID 3 (out of order).
+    dut.io_tl_d_ready.value = 1
+    for resp_id, expected_size, resp_data in [
+        (7, 2, 0xAABBCCDD),
+        (3, 4, 0x1122334455667788),
+    ]:
+        dut.io_axi_read_data_valid.value = 1
+        dut.io_axi_read_data_bits_id.value = resp_id
+        dut.io_axi_read_data_bits_data.value = resp_data
+        dut.io_axi_read_data_bits_resp.value = 0
+        dut.io_axi_read_data_bits_last.value = 1
+        await wait_for_signal(dut.clock, dut.io_axi_read_data_ready, 1000)
+        dut.io_axi_read_data_valid.value = 0
+
+        await wait_for_signal(dut.clock, dut.io_tl_d_valid, 1000)
+        assert int(dut.io_tl_d_bits_source.value) == resp_id
+        assert int(dut.io_tl_d_bits_size.value) == expected_size
+        assert int(dut.io_tl_d_bits_data.value) == resp_data
+        assert not dut.io_tl_d_bits_error.value
+    dut.io_tl_d_ready.value = 0
+    await ClockCycles(dut.clock, 2)

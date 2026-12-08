@@ -31,6 +31,7 @@ TLUL2AXI_TESTCASES = [
     "test_backpressure",
     "test_put_then_get",
     "test_instr_type_to_prot_mapping",
+    "test_ooo_mixed_size_reads",
 ]
 # END_TESTCASES_FOR_tlul2axi_cocotb_test
 
