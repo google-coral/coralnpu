@@ -29,6 +29,11 @@
 //
 // With --//sw/utils:read_perf_counters, pass 1 also reads the memory stall counters (#59) around
 // Invoke and around each layer. Only F2 builds with the counters have them (#17: all of them).
+//
+// Power soak (#17): when the host sets f2_soak to N > 0 before starting the core, pass 2 is
+// replaced by N more runs of the optimized model, each with pass 1's input and each checked
+// against pass 1's checksum, so that the FPGA's power can be read while the core is busy. The
+// correctness check is the normal run of the same bundle; pass 1's numbers are unchanged.
 
 #include <cstddef>
 #include <cstdint>
@@ -85,11 +90,19 @@ struct F2Mnet {
   uint32_t layer_mem_stall[kMaxLayers];           // per layer: memStall
   uint32_t layer_ext_wait[kMaxLayers];            //   extWait
   uint32_t layer_no_dispatch[kMaxLayers];         //   noDispatch
+  // Power soak (#17); zero unless f2_soak was set.
+  uint32_t soak_runs;       // runs finished
+  uint32_t soak_cycles_lo;  // mcycle over all of them
+  uint32_t soak_cycles_hi;
+  uint32_t soak_bad;  // runs whose output checksum differs from pass 1's
 };
 
 volatile uint32_t f2_result = 0;
 // The host (or the npusim test, which has no UART) can clear this before starting the core.
 volatile uint32_t f2_uart_enable                                    = 1;
+// The host sets this to N > 0 for a power soak (see the top of this file). In .data: startup
+// clears .bss after the host has written it.
+volatile uint32_t f2_soak __attribute__((section(".data")))         = 0;
 F2Mnet f2_mnet __attribute__((section(".data"), aligned(16), used)) = {};
 
 uint8_t tensor_arena[kArenaSize] __attribute__((section(".extbss"), aligned(16)));
@@ -106,6 +119,7 @@ Invoke opt_dw   = nullptr;
 Invoke ref_conv = nullptr;
 Invoke ref_dw   = nullptr;
 bool checking   = false;  // pass 2
+bool soaking    = false;  // soak runs: the optimized kernels only, nothing recorded
 int layer       = 0;
 
 void Puts(const char *s) {
@@ -126,6 +140,8 @@ uint32_t Fnv(const int8_t *data, size_t bytes) {
 }
 
 TfLiteStatus Layer(TfLiteContext *context, TfLiteNode *node, bool dw) {
+  if (soaking)
+    return (dw ? opt_dw : opt_conv)(context, node);
   const int k = layer;
   if (k >= kMaxLayers) {
     f2_mnet.stage = 0xE3;
@@ -281,6 +297,38 @@ int main(void) {
   Puts("\r\nchecksum ");
   PutHex(f2_mnet.checksum_timed);
   Puts("\r\n");
+
+  const uint32_t soak = f2_soak;
+  if (soak != 0) {
+    f2_mnet.stage        = 5;
+    soaking              = true;
+    const uint64_t soak0 = mcycle_read();
+    for (uint32_t i = 0; i < soak; ++i) {
+      FillInput(input);
+      if (interpreter.Invoke() != kTfLiteOk)
+        return Fail(0xE7);
+      if (Fnv(output->data.int8, output->bytes) != f2_mnet.checksum_timed)
+        ++f2_mnet.soak_bad;
+      f2_mnet.soak_runs = i + 1;
+    }
+    const uint64_t soak_cycles = mcycle_read() - soak0;
+    f2_mnet.soak_cycles_lo     = static_cast<uint32_t>(soak_cycles);
+    f2_mnet.soak_cycles_hi     = static_cast<uint32_t>(soak_cycles >> 32);
+    Puts("soak ");
+    PutHex(f2_mnet.soak_runs);
+    Puts(" cycles ");
+    PutHex(f2_mnet.soak_cycles_hi);
+    PutHex(f2_mnet.soak_cycles_lo);
+    Puts(" bad ");
+    PutHex(f2_mnet.soak_bad);
+    Puts("\r\n");
+    f2_mnet.stage = 6;
+    if (f2_mnet.soak_bad != 0)
+      return Fail(0xE8);
+    f2_result = kPass;
+    Puts("PASS\r\n");
+    return 0;
+  }
 
   // Pass 2: checked against TFLite. Invoke reuses the arena, so the input is filled again.
   f2_mnet.stage = 3;

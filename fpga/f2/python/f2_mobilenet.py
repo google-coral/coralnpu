@@ -35,10 +35,13 @@ PERF_COUNTERS = [
 ]
 _PERF = struct.Struct(f"<I{2 * len(PERF_COUNTERS)}I")
 _PERF_ARRAYS = ["layer_mem_stall", "layer_ext_wait", "layer_no_dispatch"]
+# Power soak (#17): runs, cycles lo and hi, runs with a wrong checksum.
+_SOAK = struct.Struct("<4I")
 SIZE = (
     _HEADER.size + len(_ARRAYS) * 4 * MAX_LAYERS + _PERF.size +
-    len(_PERF_ARRAYS) * 4 * MAX_LAYERS
+    len(_PERF_ARRAYS) * 4 * MAX_LAYERS + _SOAK.size
 )
+CLOCK_HZ = 50_000_000  # the core clock on F2
 
 
 def parse(blob):
@@ -71,13 +74,28 @@ def parse(blob):
     for name in _PERF_ARRAYS:
         r[name] = list(struct.unpack_from(f"<{MAX_LAYERS}I", blob, off))
         off += 4 * MAX_LAYERS
+    s = _SOAK.unpack_from(blob, off)
+    r["soak_runs"] = s[0]
+    r["soak_cycles"] = s[1] | s[2] << 32
+    r["soak_bad"] = s[3]
     return r
 
 
-def check(r):
+def check(r, soak=0):
+    """Lists what is wrong. With soak=N, expects a power soak of N runs instead of pass 2."""
     errors = []
     if r["magic"] != MAGIC:
         errors.append(f"magic {r['magic']:#x}: the program did not start")
+    if soak:
+        if r["stage"] != 6:
+            errors.append(f"stage {r['stage']:#x}: the soak did not finish")
+        if r["soak_runs"] != soak:
+            errors.append(f"soak: {r['soak_runs']} of {soak} runs")
+        if r["soak_bad"]:
+            errors.append(
+                f"soak: {r['soak_bad']} runs with a wrong output checksum"
+            )
+        return errors
     if r["stage"] != 4:
         errors.append(f"stage {r['stage']:#x}: the program did not finish")
     if r["layers"] == 0:
@@ -105,6 +123,12 @@ def report(r):
         f"  {n} conv/dw layers, {sum(r['bytes'][:n])} bytes checked against "
         f"TFLite: +1 (#23 ties) {r['total_plus_one']}, other {r['total_other']}",
     ]
+    if r["soak_runs"]:
+        lines.append(
+            f"  soak: {r['soak_runs']} runs, {r['soak_cycles']} cycles "
+            f"({r['soak_cycles'] / CLOCK_HZ:.1f} s at 50 MHz), "
+            f"{r['soak_bad']} with a wrong checksum"
+        )
     if r["perf_valid"]:
         cyc = max(r["cycles"], 1)
         lines.append(

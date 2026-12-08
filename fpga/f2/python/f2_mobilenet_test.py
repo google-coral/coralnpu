@@ -49,5 +49,27 @@ async def run_f2_mobilenet(fixture):
     assert result == F2_PASS, f"f2_result {result:#010x}"
 
 
+@coralflow_test()
+async def run_f2_mobilenet_soak(fixture):
+    """The power soak path (#17): pass 1, then two more runs instead of pass 2."""
+    r = runfiles.Create()
+    elf_file = r.Rlocation("coralnpu_hw/fpga/f2_mobilenet.elf")
+    await fixture.load_elf_and_lookup_symbols(
+        elf_file, ["f2_result", "f2_uart_enable", "f2_soak", "f2_mnet"]
+    )
+    await fixture.write_word("f2_uart_enable", 0)
+    await fixture.write_word("f2_soak", 2)
+    await fixture.run_to_halt(timeout_cycles=40_000_000_000)
+    blob = await fixture.read(
+        "f2_mnet", size=f2_mobilenet.SIZE, dtype=np.uint8
+    )
+    results = f2_mobilenet.parse(bytes(blob))
+    print(f2_mobilenet.report(results), flush=True)
+    errors = f2_mobilenet.check(results, soak=2)
+    assert not errors, "\n".join(errors)
+    result = await fixture.read_word("f2_result")
+    assert result == F2_PASS, f"f2_result {result:#010x}"
+
+
 if __name__ == "__main__":
     coralflow_main()

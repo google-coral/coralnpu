@@ -29,6 +29,11 @@
 #   B-tiling  agfi-0123...  f2_run_<commit>-tiling.tar.gz
 #   1         agfi-4567...  f2_run_<commit>.tar.gz
 #
+# An optional fourth column, soak=<seconds>, adds a power soak of about that long to that line
+# (F2_SOAK_SEC in f2_run.sh); the repeat of the first line has none:
+#
+#   B         agfi-0123...  f2_run_<commit>.tar.gz  soak=60
+#
 # Each configuration's results go to <results dir>/<name>/. A failed configuration does not stop
 # the others. With F2_REPEAT_FIRST=1 the first line runs again at the end (as <name>-repeat), to
 # check that nothing drifted during the session. Prints a summary (also in summary.txt) and exits
@@ -45,13 +50,15 @@ main() {
   here=$(dirname "$(readlink -f "${0}")")
   [[ -f "${list}" ]] || { echo "FAILED: no run list ${list}"; exit 1; }
 
-  local -a names agfis bundles
-  local name agfi bundle rest list_dir
+  local -a names agfis bundles soaks
+  local name agfi bundle opt rest list_dir sec
   list_dir=$(dirname "${list}")
-  while read -r name agfi bundle rest; do
+  while read -r name agfi bundle opt rest; do
     [[ -z "${name}" || "${name}" == \#* ]] && continue
-    if [[ -z "${bundle}" || -n "${rest}" ]]; then
-      echo "FAILED: bad line in ${list}: ${name} ${agfi} ${bundle} ${rest}"
+    sec=0
+    [[ "${opt}" =~ ^soak=([0-9]+)$ ]] && sec=${BASH_REMATCH[1]}
+    if [[ -z "${bundle}" || -n "${rest}" || (-n "${opt}" && "${sec}" == 0) ]]; then
+      echo "FAILED: bad line in ${list}: ${name} ${agfi} ${bundle} ${opt} ${rest}"
       exit 1
     fi
     [[ "${bundle}" == /* ]] || bundle=${list_dir}/${bundle}
@@ -59,12 +66,14 @@ main() {
     names+=("${name}")
     agfis+=("${agfi}")
     bundles+=("${bundle}")
+    soaks+=("${sec}")
   done < "${list}"
   [[ ${#names[@]} -gt 0 ]] || { echo "FAILED: ${list} lists no configurations"; exit 1; }
   if [[ "${F2_REPEAT_FIRST:-0}" == 1 ]]; then
     names+=("${names[0]}-repeat")
     agfis+=("${agfis[0]}")
     bundles+=("${bundles[0]}")
+    soaks+=(0)
   fi
 
   exec > >(tee -a "${out}/f2_run_all.log") 2>&1
@@ -75,7 +84,8 @@ main() {
     echo
     echo "##### ${name}: ${agfis[${i}]} $(basename "${bundles[${i}]}")"
     t0=${SECONDS}
-    if "${here}/f2_run.sh" "${agfis[${i}]}" "${bundles[${i}]}" "${out}/${name}" "${slot}"; then
+    if F2_SOAK_SEC=${soaks[${i}]} "${here}/f2_run.sh" "${agfis[${i}]}" "${bundles[${i}]}" \
+      "${out}/${name}" "${slot}"; then
       status=PASS
     else
       status=FAIL
@@ -83,8 +93,12 @@ main() {
     fi
     secs=$((SECONDS - t0))
     report=$(head -1 "${out}/${name}/mobilenet/report.txt" 2> /dev/null)
-    watts=$(awk '/Max measured:/ {print $3; exit}' "${out}/${name}/power_mobilenet.txt" 2> /dev/null)
-    summary+=("$(printf '%-16s %-4s %5ss  %s  Vccint max %sW  %s' "${name}" "${status}" "${secs}" "${agfis[${i}]}" "${watts:--}" "${report:--}")")
+    watts=$(awk '/Max measured:/ {print $3 "W"; exit}' "${out}/${name}/power_mobilenet.txt" 2> /dev/null)
+    if [[ -f "${out}/${name}/power_soak.txt" ]]; then
+      watts+=" (soak: max $(awk '/Max measured:/ {print $3; exit}' "${out}/${name}/power_soak.txt")W,"
+      watts+=" avg $(awk '/Average:/ {print $2; exit}' "${out}/${name}/power_soak.txt")W)"
+    fi
+    summary+=("$(printf '%-16s %-4s %5ss  %s  Vccint max %s  %s' "${name}" "${status}" "${secs}" "${agfis[${i}]}" "${watts:--}" "${report:--}")")
   done
 
   {

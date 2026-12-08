@@ -84,6 +84,13 @@ def main():
     )
     parser.add_argument("--out_dir", default="f2_mobilenet_results")
     parser.add_argument(
+        "--soak",
+        type=int,
+        default=0,
+        help="power soak: run the optimized model this many more times "
+        "instead of the checked pass (#17)"
+    )
+    parser.add_argument(
         "--extra",
         action="append",
         default=[],
@@ -103,12 +110,18 @@ def main():
         target = [f"--sim_socket={args.sim_socket}"]
     result_addr = symbol(args.elf, "f2_result")
     mnet_addr = symbol(args.elf, "f2_mnet")
+    soak = []
+    if args.soak:
+        soak = [
+            f"--write_word_addr=0x{symbol(args.elf, 'f2_soak'):x}",
+            f"--write_word_val={args.soak}"
+        ]
     os.makedirs(args.out_dir, exist_ok=True)
 
     run = [
         args.loader, *target, f"--load_elf={args.elf}", "--verify",
         "--start_core", f"--poll_halt={args.poll_halt}",
-        f"--read_word_addr=0x{result_addr:x}", "--console", *args.extra
+        f"--read_word_addr=0x{result_addr:x}", "--console", *soak, *args.extra
     ]
     print(" ".join(run), flush=True)
     p1 = subprocess.run(
@@ -141,7 +154,7 @@ def main():
         f.write(p2.stdout)
 
     results = f2_mobilenet.parse(p2.stdout)
-    errors = f2_mobilenet.check(results)
+    errors = f2_mobilenet.check(results, args.soak)
     m = re.search(r"DATA_WORD: 0x([0-9a-f]{8})", p1.stdout)
     if not m or int(m.group(1), 16) != F2_PASS:
         errors.append(f"f2_result: {m.group(0) if m else 'not read'}")
