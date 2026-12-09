@@ -568,6 +568,7 @@ template_rule(
         "core_mini_axi_cc_library": {
             "extra_outs": [
                 "VCoreMiniAxi_parameters.h",
+                "VCoreMiniAxi_parameters.json",
                 "CoreMiniAxi.zip",
             ],
             "gen_flags": [
@@ -585,6 +586,7 @@ template_rule(
         "core_mini_dma_axi_cc_library": {
             "extra_outs": [
                 "VCoreMiniDmaAxi_parameters.h",
+                "VCoreMiniDmaAxi_parameters.json",
                 "CoreMiniDmaAxi.zip",
             ],
             "gen_flags": [
@@ -603,6 +605,7 @@ template_rule(
         "core_mini_verification_axi_cc_library": {
             "extra_outs": [
                 "VCoreMiniVerificationAxi_parameters.h",
+                "VCoreMiniVerificationAxi_parameters.json",
                 "CoreMiniVerificationAxi.zip",
             ],
             "gen_flags": [
@@ -629,6 +632,7 @@ chisel_cc_library(
     emit_class = "coralnpu.EmitCore",
     extra_outs = [
         "VCoreMiniHighmemAxi_parameters.h",
+        "VCoreMiniHighmemAxi_parameters.json",
         "CoreMiniHighmemAxi.zip",
     ],
     gen_flags = [
@@ -651,6 +655,7 @@ chisel_cc_library(
     emit_class = "coralnpu.EmitCore",
     extra_outs = [
         "VCoreMini_ITCM512KB_DTCM512KBAxi_parameters.h",
+        "VCoreMini_ITCM512KB_DTCM512KBAxi_parameters.json",
         "CoreMini_ITCM512KB_DTCM512KBAxi.zip",
     ],
     gen_flags = [
@@ -716,6 +721,7 @@ template_rule(
             "verilog_file_path": "RvvCoreMiniTlul.sv",
             "extra_outs": [
                 "VRvvCoreMiniTlul_parameters.h",
+                "VRvvCoreMiniTlul_parameters.json",
                 "RvvCoreMiniTlul.zip",
             ],
             "gen_flags": [
@@ -732,6 +738,7 @@ template_rule(
             "verilog_file_path": "RvvCoreMiniAxi.sv",
             "extra_outs": [
                 "VRvvCoreMiniAxi_parameters.h",
+                "VRvvCoreMiniAxi_parameters.json",
                 "RvvCoreMiniAxi.zip",
             ],
             "gen_flags": [
@@ -745,6 +752,7 @@ template_rule(
             "verilog_file_path": "RvvCoreMiniVerificationAxi.sv",
             "extra_outs": [
                 "VRvvCoreMiniVerificationAxi_parameters.h",
+                "VRvvCoreMiniVerificationAxi_parameters.json",
                 "RvvCoreMiniVerificationAxi.zip",
             ],
             "gen_flags": [
@@ -756,6 +764,7 @@ template_rule(
         "rvv_core_mini_highmem_axi_cc_library": {
             "extra_outs": [
                 "VRvvCoreMiniHighmemAxi_parameters.h",
+                "VRvvCoreMiniHighmemAxi_parameters.json",
                 "RvvCoreMiniHighmemAxi.zip",
             ],
             "gen_flags": [
@@ -769,6 +778,7 @@ template_rule(
         "rvv_core_mini_itcm512kb_dtcm512kb_axi_cc_library": {
             "extra_outs": [
                 "VRvvCoreMini_ITCM512KB_DTCM512KBAxi_parameters.h",
+                "VRvvCoreMini_ITCM512KB_DTCM512KBAxi_parameters.json",
                 "RvvCoreMini_ITCM512KB_DTCM512KBAxi.zip",
             ],
             "gen_flags": [
@@ -805,6 +815,7 @@ template_rule(
             "verilog_file_path": "VmeCoreMiniAxi.sv",
             "extra_outs": [
                 "VVmeCoreMiniAxi_parameters.h",
+                "VVmeCoreMiniAxi_parameters.json",
                 "VmeCoreMiniAxi.zip",
             ],
             "gen_flags": [
@@ -818,6 +829,7 @@ template_rule(
             "verilog_file_path": "VmeCoreMiniVerificationAxi.sv",
             "extra_outs": [
                 "VVmeCoreMiniVerificationAxi_parameters.h",
+                "VVmeCoreMiniVerificationAxi_parameters.json",
                 "VmeCoreMiniVerificationAxi.zip",
             ],
             "gen_flags": [
@@ -830,6 +842,7 @@ template_rule(
         "vme_core_mini_highmem_axi_cc_library": {
             "extra_outs": [
                 "VVmeCoreMiniHighmemAxi_parameters.h",
+                "VVmeCoreMiniHighmemAxi_parameters.json",
                 "VmeCoreMiniHighmemAxi.zip",
             ],
             "gen_flags": [
@@ -844,6 +857,7 @@ template_rule(
             "verilog_file_path": "VmeCoreMiniVerificationHighmemAxi.sv",
             "extra_outs": [
                 "VVmeCoreMiniVerificationHighmemAxi_parameters.h",
+                "VVmeCoreMiniVerificationHighmemAxi_parameters.json",
                 "VmeCoreMiniVerificationHighmemAxi.zip",
             ],
             "gen_flags": [

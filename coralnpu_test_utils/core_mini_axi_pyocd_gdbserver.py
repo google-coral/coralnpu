@@ -12,6 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import json
+import os
 import socket
 import queue
 import subprocess
@@ -72,9 +74,59 @@ class CoreMiniAxiProbe(DebugProbe):
         self._protocol = protocol
 
 
+def load_dut_parameters(core_mini_axi) -> dict[str, bool | int]:
+    """Loads DUT parameters from the generated V<Top>_parameters.json file."""
+    hdl_toplevel = os.environ.get('CORALFLOW_HDL_TOPLEVEL') or getattr(
+        getattr(core_mini_axi, 'dut', None), '_name', ''
+    )
+    if not hdl_toplevel:
+        raise FileNotFoundError(
+            'Unable to determine DUT toplevel for parameters JSON lookup.'
+        )
+    r = runfiles.Create()
+    rel_path = f'coralnpu_hw/hdl/chisel/src/coralnpu/V{hdl_toplevel}_parameters.json'
+    json_path = r.Rlocation(rel_path) if r is not None else None
+    if not json_path or not os.path.isfile(json_path):
+        raise FileNotFoundError(
+            f'Parameters JSON not found in runfiles: {rel_path}'
+        )
+    with open(json_path, 'r', encoding='utf-8') as f:
+        return json.load(f)
+
+
+def build_memory_map(
+    core_mini_axi, params: dict[str, bool | int] | None = None
+) -> MemoryMap:
+    """Builds the pyOCD MemoryMap from DUT parameters and core_mini_axi."""
+    if params is None:
+        params = load_dut_parameters(core_mini_axi)
+
+    regions: list[RamRegion] = []
+    itcm_size = int(params.get('itcmSizeBytes', 0))
+    if params.get('enableItcm', True) and itcm_size > 0:
+        itcm_base = int(params.get('itcmBaseAddr', 0))
+        regions.append(
+            RamRegion(itcm_base, itcm_base + itcm_size - 1, itcm_size)
+        )
+
+    dtcm_size = int(params.get('dtcmSizeBytes', 0))
+    if dtcm_size > 0:
+        dtcm_base = int(params.get('dtcmBaseAddr', 0))
+        regions.append(
+            RamRegion(dtcm_base, dtcm_base + dtcm_size - 1, dtcm_size)
+        )
+
+    ext_size = len(core_mini_axi.memory)
+    if params.get('enableAxiInstructionFetch', False) and ext_size > 0:
+        ext_base = int(core_mini_axi.memory_base_addr)
+        regions.append(RamRegion(ext_base, ext_base + ext_size - 1, ext_size))
+
+    return MemoryMap(regions)
+
+
 class CoreMiniAxiCore(object):
 
-    def __init__(self, session):
+    def __init__(self, session, dut, params=None):
         self.session = session
         self._core_registers = CoreRegistersIndex()
         self._core_registers.add_group([
@@ -330,10 +382,7 @@ class CoreMiniAxiCore(object):
                 'r7', 7, 32, 'int', 'general', 7, 'org.gnu.gdb.arm.core'
             ),
         ])
-        self._memory_map = MemoryMap([
-            RamRegion(0, 0x1FFF, 0x2000),
-            RamRegion(0x10000, 0x17FFF, 0x8000),
-        ])
+        self._memory_map = build_memory_map(dut, params)
 
     @property
     def core_registers(self) -> CoreRegistersIndex:
@@ -358,9 +407,9 @@ class CoreMiniAxiCore(object):
 
 class CoreMiniAxiContext(DebugContext):
 
-    def __init__(self, parent, session, dut, target):
+    def __init__(self, parent, session, dut, target, params=None):
         self._parent = parent
-        self._core = CoreMiniAxiCore(session)
+        self._core = CoreMiniAxiCore(session, dut, params=params)
         self.dut = dut
         self.target = target
         self._halted = False
@@ -393,9 +442,11 @@ class CoreMiniAxiAccessPort(object):
 
 class CoreMiniAxiTarget(Target):
 
-    def __init__(self, session, dut, q, q_rsp):
+    def __init__(self, session, dut, q, q_rsp, params=None):
         super().__init__(session)
-        self._context = CoreMiniAxiContext(None, session, dut, self)
+        self._context = CoreMiniAxiContext(
+            None, session, dut, self, params=params
+        )
         self.ap = CoreMiniAxiAccessPort()
         self.aps = {0: self.ap}
         self.dut = dut
@@ -526,18 +577,18 @@ class CoreMiniAxiTarget(Target):
 
 class CoreMiniAxiBoard(Board):
 
-    def __init__(self, session, dut, q, q_rsp):
+    def __init__(self, session, dut, q, q_rsp, params=None):
         self._session = session
-        self.target = CoreMiniAxiTarget(session, dut, q, q_rsp)
+        self.target = CoreMiniAxiTarget(session, dut, q, q_rsp, params=params)
         self._delegate = None
 
 
 class CoreMiniAxiSession(Session):
 
-    def __init__(self, dut, q, q_rsp, notify_cb, options=None):
+    def __init__(self, dut, q, q_rsp, notify_cb, options=None, params=None):
         super().__init__(None, options=options)
         self._probe = CoreMiniAxiProbe(self)
-        self._board = CoreMiniAxiBoard(self, dut, q, q_rsp)
+        self._board = CoreMiniAxiBoard(self, dut, q, q_rsp, params=params)
         self._q = q
         self._q_rsp = q_rsp
         self._notify_cb = notify_cb
@@ -554,8 +605,9 @@ class CoreMiniAxiSession(Session):
 
 class CoreMiniAxiGDBServer(object):
 
-    def __init__(self, core_mini_axi):
+    def __init__(self, core_mini_axi, params=None):
         self.core_mini_axi = core_mini_axi
+        self.params = params
         self.finish = queue.Queue()
 
     async def run(self, elf, gdb_commands):
@@ -614,7 +666,8 @@ class CoreMiniAxiGDBServer(object):
             options={
                 'gdbserver_port': gdb_port,
                 'telnet_port': telnet_port,
-            }
+            },
+            params=self.params,
         )
         session.open()
         gdb_server = GDBServer(session=session)

@@ -188,9 +188,15 @@ object EmitCore extends App {
   }
 
   val headerStr = EmitParametersHeader(p)
+  val jsonStr   = EmitParametersJson(p)
   val options   = common.ChiselEmitterOptions(
     defines = defines.toSeq,
-    extraFilesGen = Some(name => Map(s"V${name}_parameters.h" -> headerStr))
+    extraFilesGen = Some(name =>
+      Map(
+        s"V${name}_parameters.h"    -> headerStr,
+        s"V${name}_parameters.json" -> jsonStr
+      )
+    )
   )
 
   common.ChiselEmitter.emit(core, chiselArgs.toArray, options)

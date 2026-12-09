@@ -629,8 +629,40 @@ class CoreAxiInstructionFetchSpec extends AnyFreeSpec with ChiselSim {
     val headerTrue = EmitParametersHeader(pTrue)
     assert(headerTrue.contains("#define KP_enableAxiInstructionFetch  true"))
 
+    val jsonTrue = EmitParametersJson(pTrue)
+    assert(jsonTrue.contains("\"enableAxiInstructionFetch\": true"))
+
     val headerFalse = EmitParametersHeader(pFalse)
     assert(headerFalse.contains("#define KP_enableAxiInstructionFetch  false"))
+
+    val jsonFalse = EmitParametersJson(pFalse)
+    assert(jsonFalse.contains("\"enableAxiInstructionFetch\": false"))
+
+    val pDefault      = new Parameters(MemoryRegions.default)
+    val headerDefault = EmitParametersHeader(pDefault)
+    assert(headerDefault.contains("#define KP_itcmBaseAddr 0x0"))
+    assert(headerDefault.contains("#define KP_itcmSizeBytes 0x2000"))
+    assert(headerDefault.contains("#define KP_dtcmBaseAddr 0x10000"))
+    assert(headerDefault.contains("#define KP_dtcmSizeBytes 0x8000"))
+
+    val jsonDefault = EmitParametersJson(pDefault)
+    assert(jsonDefault.contains("\"itcmBaseAddr\": 0"))
+    assert(jsonDefault.contains("\"itcmSizeBytes\": 8192"))
+    assert(jsonDefault.contains("\"dtcmBaseAddr\": 65536"))
+    assert(jsonDefault.contains("\"dtcmSizeBytes\": 32768"))
+
+    val pHighmem      = new Parameters(MemoryRegions.highmem(1024, 1024))
+    val headerHighmem = EmitParametersHeader(pHighmem)
+    assert(headerHighmem.contains("#define KP_itcmBaseAddr 0x0"))
+    assert(headerHighmem.contains("#define KP_itcmSizeBytes 0x100000"))
+    assert(headerHighmem.contains("#define KP_dtcmBaseAddr 0x100000"))
+    assert(headerHighmem.contains("#define KP_dtcmSizeBytes 0x100000"))
+
+    val jsonHighmem = EmitParametersJson(pHighmem)
+    assert(jsonHighmem.contains("\"itcmBaseAddr\": 0"))
+    assert(jsonHighmem.contains("\"itcmSizeBytes\": 1048576"))
+    assert(jsonHighmem.contains("\"dtcmBaseAddr\": 1048576"))
+    assert(jsonHighmem.contains("\"dtcmSizeBytes\": 1048576"))
   }
 
   "CoreAxi elaborates with enableAxiInstructionFetch false" in {

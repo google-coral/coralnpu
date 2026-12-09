@@ -232,9 +232,18 @@ class Parameters(var m: Seq[MemoryRegion] = Seq(), val hartId: Int = 0, var xlen
   }
 }
 
+import scala.collection.mutable.ArrayBuffer
 import scala.reflect.runtime.{universe => ru}
-object EmitParametersHeader {
-  def apply(p: Parameters): String = {
+
+private[coralnpu] case class ParamEntry(
+  name: String,
+  rawName: String,
+  value: Any,
+  hex: Boolean = false
+)
+
+object EmitParameters {
+  def collect(p: Parameters): Seq[ParamEntry] = {
     val mirror         = ru.runtimeMirror(ru.getClass.getClassLoader)
     val instanceMirror = mirror.reflect(p)
     val symbol         = instanceMirror.symbol
@@ -243,23 +252,15 @@ object EmitParametersHeader {
       case t: (ru.TermSymbol @unchecked) if t.isVal || t.isVar => t
     }
 
-    var builder = new StringBuilder()
-    builder = builder.append("#ifndef CORALNPU_PARAMETERS_H_\n")
-    builder = builder.append("#define CORALNPU_PARAMETERS_H_\n")
-    builder = builder.append("\n")
-    builder = builder.append("#include <stdbool.h>\n")
-    builder = builder.append("\n")
+    val entries = ArrayBuffer[ParamEntry]()
     fields.foreach { x =>
       val fieldMirror = instanceMirror.reflectField(x.asTerm)
       val fieldType   = x.asTerm.typeSignature
       val value       = fieldMirror.get
-      val ctype       = fieldType match {
-        case t if t =:= ru.typeOf[Int]     => Some("int")
-        case t if t =:= ru.typeOf[Boolean] => Some("bool")
-        case _                             => None
-      }
-      if (ctype != None) {
-        builder = builder.append(s"#define KP_${x.name} ${value}\n")
+      val supported   = fieldType =:= ru.typeOf[Int] || fieldType =:= ru.typeOf[Boolean]
+      if (supported) {
+        val rawName = x.name.toString
+        entries += ParamEntry(rawName.trim, rawName, value)
       }
     }
     val dynamicDefines = Seq(
@@ -273,9 +274,45 @@ object EmitParametersHeader {
       ("exposeDebugPorts", p.shouldExposeDebugPorts)
     )
     dynamicDefines.foreach { case (name, value) =>
-      builder = builder.append(s"#define KP_${name} ${value}\n")
+      entries += ParamEntry(name, name, value)
     }
-    builder = builder.append("#endif\n")
+    p.m.find(_.memType == MemoryRegionType.IMEM).foreach { r =>
+      entries += ParamEntry("itcmBaseAddr", "itcmBaseAddr", r.memStart, hex = true)
+      entries += ParamEntry("itcmSizeBytes", "itcmSizeBytes", r.memSize, hex = true)
+    }
+    p.m.find(_.memType == MemoryRegionType.DMEM).foreach { r =>
+      entries += ParamEntry("dtcmBaseAddr", "dtcmBaseAddr", r.memStart, hex = true)
+      entries += ParamEntry("dtcmSizeBytes", "dtcmSizeBytes", r.memSize, hex = true)
+    }
+    entries.toSeq
+  }
+}
+
+object EmitParametersHeader {
+  def apply(p: Parameters): String = {
+    val builder = new StringBuilder()
+    builder.append("#ifndef CORALNPU_PARAMETERS_H_\n")
+    builder.append("#define CORALNPU_PARAMETERS_H_\n")
+    builder.append("\n")
+    builder.append("#include <stdbool.h>\n")
+    builder.append("\n")
+    EmitParameters.collect(p).foreach { entry =>
+      val valStr = entry.value match {
+        case i: Int if entry.hex => f"0x${i}%x"
+        case other               => other.toString
+      }
+      builder.append(s"#define KP_${entry.rawName} ${valStr}\n")
+    }
+    builder.append("#endif\n")
     builder.result()
+  }
+}
+
+object EmitParametersJson {
+  def apply(p: Parameters): String = {
+    val entries = EmitParameters.collect(p).map { entry =>
+      s"""  "${entry.name}": ${entry.value}"""
+    }
+    entries.mkString("{\n", ",\n", "\n}\n")
   }
 }

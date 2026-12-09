@@ -125,7 +125,10 @@ def _emit_rtl_target(
     eff_shards = _effective_shard_count(raw_shards, testcases) if clamp_shards else raw_shards
     if eff_shards != None:
         single_kwargs["shard_count"] = eff_shards
-    env = ["CORALFLOW_SUITE=" + name] + list(extra_env)
+    env = [
+        "CORALFLOW_SUITE=" + name,
+        "CORALFLOW_HDL_TOPLEVEL=" + hdl_toplevel,
+    ] + list(extra_env)
     if testcases:
         env.append("CORALFLOW_TESTCASE=" + ",".join([
             _parse_testcase(tc, size)[0]
@@ -133,6 +136,9 @@ def _emit_rtl_target(
         ]))
     if excluded_testcases:
         env.append("CORALFLOW_EXCLUDE_TESTCASE=" + ",".join(excluded_testcases))
+    target_data = _unique(
+        list(data) + ["//hdl/chisel/src/coralnpu:V{}_parameters.json".format(hdl_toplevel)],
+    ) if hdl_toplevel in _TOPLEVEL_MODELS else data
     target_size = _effective_size(size, testcases)
     if sim == "vcs":
         target_size = _VCS_SIZE_UPGRADE.get(target_size, target_size)
@@ -146,7 +152,7 @@ def _emit_rtl_target(
         seed = "42",
         size = target_size,
         deps = deps,
-        data = data,
+        data = target_data,
         test_args = base_test_args,
         tags = test_tags,
         extra_env = env,

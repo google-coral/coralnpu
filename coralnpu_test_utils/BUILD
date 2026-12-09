@@ -111,8 +111,17 @@ py_library(
     visibility = ["//visibility:public"],
     deps = [
         requirement("cocotb"),
+        requirement("pyelftools"),
         requirement("pyocd"),
         "@bazel_tools//tools/python/runfiles",
+    ],
+)
+
+py_test(
+    name = "core_mini_axi_pyocd_gdbserver_test",
+    srcs = ["core_mini_axi_pyocd_gdbserver_test.py"],
+    deps = [
+        ":core_mini_axi_pyocd_gdbserver",
     ],
 )
 
