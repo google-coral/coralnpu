@@ -86,8 +86,11 @@ set_false_path -to [get_ports -quiet {io_halted io_fault io_wfi}]
 set_false_path -from [get_ports -quiet {io_dm_req_valid io_dm_req_bits_* io_dm_rsp_ready}]
 set_false_path -to   [get_ports -quiet {io_dm_req_ready io_dm_rsp_valid io_dm_rsp_bits_*}]
 
-# Asynchronous soft-reset flops (CoreCSR.resetReg[0] and DebugModule.dmcontrol[1])
-set soft_rst_pins [get_pins -hier -quiet {*/*dmcontrol*1*/Q */*resetReg*0*/Q}]
+# Asynchronous soft-reset flops (CoreTlulCSR.resetReg[0] and DebugModule.dmcontrol[1]).
+# Match clock pins (valid OpenSTA -from startpoints without STA-1554), both
+# hierarchical (/) and flattened (.) names, and exact bit indices so Yosys cell
+# suffixes (e.g. $_DFFE_PN0P_ / $_DFFE_PN1P_) do not over-match other bits.
+set soft_rst_pins [get_pins -hier -quiet {*dmcontrol[1]*/CLK *resetReg[0]*/CLK}]
 if {[llength $soft_rst_pins] > 0} {
   set_false_path -from $soft_rst_pins
 }
