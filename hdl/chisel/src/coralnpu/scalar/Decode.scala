@@ -973,7 +973,6 @@ class DispatchV2(p: Parameters) extends Dispatch(p) {
         d.sh     -> MakeValid(true.B, LsuOp.SH),
         d.sw     -> MakeValid(true.B, LsuOp.SW),
         d.sd     -> MakeValid(true.B, LsuOp.SD),
-        d.wfi    -> MakeValid(true.B, LsuOp.FENCEI),
         d.fencei -> MakeValid(true.B, LsuOp.FENCEI)
       ) ++ Option
         .when(p.enableFloat) {
@@ -1124,7 +1123,7 @@ class DispatchV2(p: Parameters) extends Dispatch(p) {
 
     // -------------------------------------------------------------------------
     // WFI
-    // wfi instruction is handled by the bru and lsu.
+    // wfi instruction is handled by the bru.
 
     // -------------------------------------------------------------------------
     // Fence

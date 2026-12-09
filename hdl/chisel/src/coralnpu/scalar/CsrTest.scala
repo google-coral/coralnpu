@@ -39,7 +39,6 @@ class CsrSpec extends AnyFreeSpec with ChiselSim {
     dut.io.bru.in.mtval.bits.poke(0.U)
     dut.io.bru.in.halt.poke(false.B)
     dut.io.bru.in.fault.poke(false.B)
-    dut.io.bru.in.wfi.poke(false.B)
     dut.io.counters.nRetired.poke(0.U)
     dut.io.dm.debug_req.poke(false.B)
     dut.io.dm.resume_req.poke(false.B)
@@ -772,7 +771,6 @@ class CsrSpec extends AnyFreeSpec with ChiselSim {
       dut.io.bru.in.mtval.bits.poke(0.U)
       dut.io.bru.in.halt.poke(false.B)
       dut.io.bru.in.fault.poke(false.B)
-      dut.io.bru.in.wfi.poke(false.B)
       dut.io.counters.nRetired.poke(0.U)
       dut.io.irq.poke(false.B)
       dut.io.dm.debug_req.poke(false.B)
@@ -824,98 +822,154 @@ class CsrSpec extends AnyFreeSpec with ChiselSim {
     }
   }
 
-  "BRU Trap mtval Behavior" in {
+  "BRU Operations" in {
     simulate(new Bru(p, first = true)) { dut =>
-      dut.io.req.valid.poke(false.B)
-      dut.io.req.bits.fwd.poke(false.B)
-      dut.io.req.bits.op.poke(BruOp.JAL)
-      dut.io.req.bits.pc.poke(0.U)
-      dut.io.req.bits.target.poke(0.U)
-      dut.io.req.bits.link.poke(0.U)
-      dut.io.req.bits.inst.poke(0.U)
-      dut.io.csr.get.out.mode.poke(CsrMode.Machine)
-      dut.io.csr.get.out.mepc.poke(0.U)
-      dut.io.csr.get.out.mtvec.poke("h00000100".U)
-      dut.io.csr.get.out.interrupt.poke(false.B)
-      dut.io.csr.get.out.interrupt_cause.poke(0.U)
-      dut.io.rs1.valid.poke(true.B)
-      dut.io.rs1.data.poke(0.U)
-      dut.io.rs2.valid.poke(true.B)
-      dut.io.rs2.data.poke(0.U)
-      dut.io.target.data.poke(0.U)
-      dut.io.fault_manager.get.valid.poke(false.B)
-      dut.io.fault_manager.get.bits.mepc.poke(0.U)
-      dut.io.fault_manager.get.bits.mcause.poke(0.U)
-      dut.io.fault_manager.get.bits.mtval.poke(0.U)
-      dut.io.fault_manager.get.bits.decode.poke(false.B)
-      dut.io.fault_manager.get.bits.is_rvv.get.poke(false.B)
-      dut.io.fault_manager.get.bits.rob_tag.get.poke(0.U)
-      dut.io.fault_manager.get.bits.vstart.get.valid.poke(false.B)
-      dut.io.fault_manager.get.bits.vstart.get.bits.poke(0.U)
-      dut.clock.step()
+      def resetBru(): Unit = {
+        dut.reset.poke(true.B)
+        dut.io.req.valid.poke(false.B)
+        dut.io.req.bits.fwd.poke(false.B)
+        dut.io.req.bits.op.poke(BruOp.JAL)
+        dut.io.req.bits.pc.poke(0.U)
+        dut.io.req.bits.target.poke(0.U)
+        dut.io.req.bits.link.poke(0.U)
+        dut.io.req.bits.inst.poke(0.U)
+        dut.io.csr.get.out.mode.poke(CsrMode.Machine)
+        dut.io.csr.get.out.mepc.poke(0.U)
+        dut.io.csr.get.out.mtvec.poke("h00000100".U)
+        dut.io.csr.get.out.interrupt.poke(false.B)
+        dut.io.csr.get.out.interrupt_cause.poke(0.U)
+        dut.io.csr.get.out.wfi_wakeup.poke(false.B)
+        dut.io.rs1.valid.poke(true.B)
+        dut.io.rs1.data.poke(0.U)
+        dut.io.rs2.valid.poke(true.B)
+        dut.io.rs2.data.poke(0.U)
+        dut.io.target.data.poke(0.U)
+        dut.io.fault_manager.get.valid.poke(false.B)
+        dut.io.fault_manager.get.bits.mepc.poke(0.U)
+        dut.io.fault_manager.get.bits.mcause.poke(0.U)
+        dut.io.fault_manager.get.bits.mtval.poke(0.U)
+        dut.io.fault_manager.get.bits.decode.poke(false.B)
+        dut.io.fault_manager.get.bits.is_rvv.get.poke(false.B)
+        dut.io.fault_manager.get.bits.rob_tag.get.poke(0.U)
+        dut.io.fault_manager.get.bits.vstart.get.valid.poke(false.B)
+        dut.io.fault_manager.get.bits.vstart.get.bits.poke(0.U)
+        dut.clock.step()
+        dut.reset.poke(false.B)
+        dut.clock.step()
+      }
 
-      // 1. ECALL must write 0 to mtval
-      dut.io.req.valid.poke(true.B)
-      dut.io.req.bits.op.poke(BruOp.ECALL)
-      dut.io.req.bits.pc.poke("h00000200".U)
-      dut.clock.step()
-      dut.io.req.valid.poke(false.B)
-      assert(dut.io.csr.get.in.mcause.valid.peek().litToBoolean)
-      assert(dut.io.csr.get.in.mcause.bits.peek().litValue == 11)
-      assert(
-        dut.io.csr.get.in.mtval.valid.peek().litToBoolean,
-        "ECALL must assert mtval.valid"
-      )
-      assert(
-        dut.io.csr.get.in.mtval.bits.peek().litValue == 0,
-        s"ECALL must write 0 to mtval, got 0x${dut.io.csr.get.in.mtval.bits.peek().litValue.toString(16)}"
-      )
+      // Trap mtval behavior
+      {
+        resetBru()
 
-      // 2. EBREAK must write 0 to mtval
-      dut.io.req.valid.poke(true.B)
-      dut.io.req.bits.op.poke(BruOp.EBREAK)
-      dut.io.req.bits.pc.poke("h00000204".U)
-      dut.clock.step()
-      dut.io.req.valid.poke(false.B)
-      assert(dut.io.csr.get.in.mcause.valid.peek().litToBoolean)
-      assert(dut.io.csr.get.in.mcause.bits.peek().litValue == 25)
-      assert(
-        dut.io.csr.get.in.mtval.valid.peek().litToBoolean,
-        "EBREAK must assert mtval.valid"
-      )
-      assert(
-        dut.io.csr.get.in.mtval.bits.peek().litValue == 0,
-        s"EBREAK must write 0 to mtval, got 0x${dut.io.csr.get.in.mtval.bits.peek().litValue.toString(16)}"
-      )
+        // 1. ECALL must write 0 to mtval
+        dut.io.req.valid.poke(true.B)
+        dut.io.req.bits.op.poke(BruOp.ECALL)
+        dut.io.req.bits.pc.poke("h00000200".U)
+        dut.clock.step()
+        dut.io.req.valid.poke(false.B)
+        assert(dut.io.csr.get.in.mcause.valid.peek().litToBoolean)
+        assert(dut.io.csr.get.in.mcause.bits.peek().litValue == 11)
+        assert(
+          dut.io.csr.get.in.mtval.valid.peek().litToBoolean,
+          "ECALL must assert mtval.valid"
+        )
+        assert(
+          dut.io.csr.get.in.mtval.bits.peek().litValue == 0,
+          s"ECALL must write 0 to mtval, got 0x${dut.io.csr.get.in.mtval.bits.peek().litValue.toString(16)}"
+        )
 
-      // 3. Asynchronous interrupt taken on an interruptible op must write 0 to mtval
-      dut.io.req.valid.poke(true.B)
-      dut.io.req.bits.op.poke(BruOp.JAL)
-      dut.io.req.bits.pc.poke("h00000208".U)
-      dut.clock.step()
-      dut.io.req.valid.poke(false.B)
-      dut.io.csr.get.out.interrupt.poke(true.B)
-      dut.io.csr.get.out.interrupt_cause.poke("h80000007".U)
-      assert(dut.io.csr.get.in.mcause.valid.peek().litToBoolean)
-      assert(dut.io.csr.get.in.mcause.bits.peek().litValue == BigInt("80000007", 16))
-      assert(
-        dut.io.csr.get.in.mtval.valid.peek().litToBoolean,
-        "Interrupt entry must assert mtval.valid"
-      )
-      assert(
-        dut.io.csr.get.in.mtval.bits.peek().litValue == 0,
-        s"Interrupt entry must write 0 to mtval, got 0x${dut.io.csr.get.in.mtval.bits.peek().litValue.toString(16)}"
-      )
-      dut.io.csr.get.out.interrupt.poke(false.B)
+        // 2. EBREAK must write 0 to mtval
+        dut.io.req.valid.poke(true.B)
+        dut.io.req.bits.op.poke(BruOp.EBREAK)
+        dut.io.req.bits.pc.poke("h00000204".U)
+        dut.clock.step()
+        dut.io.req.valid.poke(false.B)
+        assert(dut.io.csr.get.in.mcause.valid.peek().litToBoolean)
+        assert(dut.io.csr.get.in.mcause.bits.peek().litValue == 25)
+        assert(
+          dut.io.csr.get.in.mtval.valid.peek().litToBoolean,
+          "EBREAK must assert mtval.valid"
+        )
+        assert(
+          dut.io.csr.get.in.mtval.bits.peek().litValue == 0,
+          s"EBREAK must write 0 to mtval, got 0x${dut.io.csr.get.in.mtval.bits.peek().litValue.toString(16)}"
+        )
 
-      // 4. FaultManager exception must forward fault_manager.mtval
-      dut.io.fault_manager.get.valid.poke(true.B)
-      dut.io.fault_manager.get.bits.mepc.poke("h00000300".U)
-      dut.io.fault_manager.get.bits.mcause.poke(2.U)
-      dut.io.fault_manager.get.bits.mtval.poke("hdeadbeef".U)
-      assert(dut.io.csr.get.in.mtval.valid.peek().litToBoolean)
-      assert(dut.io.csr.get.in.mtval.bits.peek().litValue == BigInt("deadbeef", 16))
-      dut.io.fault_manager.get.valid.poke(false.B)
+        // 3. Asynchronous interrupt taken on an interruptible op must write 0 to mtval
+        dut.io.req.valid.poke(true.B)
+        dut.io.req.bits.op.poke(BruOp.JAL)
+        dut.io.req.bits.pc.poke("h00000208".U)
+        dut.clock.step()
+        dut.io.req.valid.poke(false.B)
+        dut.io.csr.get.out.interrupt.poke(true.B)
+        dut.io.csr.get.out.interrupt_cause.poke("h80000007".U)
+        assert(dut.io.csr.get.in.mcause.valid.peek().litToBoolean)
+        assert(dut.io.csr.get.in.mcause.bits.peek().litValue == BigInt("80000007", 16))
+        assert(
+          dut.io.csr.get.in.mtval.valid.peek().litToBoolean,
+          "Interrupt entry must assert mtval.valid"
+        )
+        assert(
+          dut.io.csr.get.in.mtval.bits.peek().litValue == 0,
+          s"Interrupt entry must write 0 to mtval, got 0x${dut.io.csr.get.in.mtval.bits.peek().litValue.toString(16)}"
+        )
+        dut.io.csr.get.out.interrupt.poke(false.B)
+
+        // 4. FaultManager exception must forward fault_manager.mtval
+        dut.io.fault_manager.get.valid.poke(true.B)
+        dut.io.fault_manager.get.bits.mepc.poke("h00000300".U)
+        dut.io.fault_manager.get.bits.mcause.poke(2.U)
+        dut.io.fault_manager.get.bits.mtval.poke("hdeadbeef".U)
+        assert(dut.io.csr.get.in.mtval.valid.peek().litToBoolean)
+        assert(dut.io.csr.get.in.mtval.bits.peek().litValue == BigInt("deadbeef", 16))
+        dut.io.fault_manager.get.valid.poke(false.B)
+      }
+
+      // WFI entry, interrupt preemption, and wakeup branch
+      {
+        resetBru()
+
+        // 1. WFI entry interlocks dispatch without taking a branch on entry, then latches wfi
+        dut.io.req.valid.poke(true.B)
+        dut.io.req.bits.op.poke(BruOp.WFI)
+        dut.io.req.bits.pc.poke("h00000200".U)
+        dut.clock.step()
+        dut.io.req.valid.poke(false.B)
+        dut.io.wfi.get.expect(false.B)
+        dut.io.interlock.get.expect(true.B)
+        dut.io.taken.valid.expect(false.B)
+
+        // Next cycle: wfi state is latched in Bru
+        dut.clock.step()
+        dut.io.wfi.get.expect(true.B)
+        dut.io.taken.valid.expect(false.B)
+
+        // 2. Wakeup from WFI asserts a branch to the latched pc + 4 resume address and clears wfi
+        dut.io.csr.get.out.wfi_wakeup.poke(true.B)
+        dut.io.taken.valid.expect(true.B)
+        dut.io.taken.bits.expect("h00000204".U)
+        dut.clock.step()
+        dut.io.csr.get.out.wfi_wakeup.poke(false.B)
+        dut.io.wfi.get.expect(false.B)
+        dut.io.taken.valid.expect(false.B)
+
+        // 3. Interrupt coinciding with WFI execution preempts WFI and traps to mtvec
+        dut.io.req.valid.poke(true.B)
+        dut.io.req.bits.op.poke(BruOp.WFI)
+        dut.io.req.bits.pc.poke("h00000208".U)
+        dut.clock.step()
+        dut.io.req.valid.poke(false.B)
+        dut.io.csr.get.out.interrupt.poke(true.B)
+        dut.io.csr.get.out.interrupt_cause.poke("h8000000b".U)
+        dut.io.taken.valid.expect(true.B)
+        dut.io.taken.bits.expect("h00000100".U)
+        dut.io.csr.get.in.mepc.valid.expect(true.B)
+        dut.io.csr.get.in.mepc.bits.expect("h00000208".U)
+        dut.clock.step()
+        dut.io.csr.get.out.interrupt.poke(false.B)
+        dut.io.wfi.get.expect(false.B)
+      }
     }
   }
 }

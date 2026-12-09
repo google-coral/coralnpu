@@ -227,7 +227,6 @@ class CsrBruIO(p: Parameters) extends Bundle {
     val mtval  = Valid(UInt(p.xlen.W))
     val halt   = Output(Bool())
     val fault  = Output(Bool())
-    val wfi    = Output(Bool())
   }
   val out = new Bundle {
     val mode            = Input(CsrMode())
@@ -235,6 +234,7 @@ class CsrBruIO(p: Parameters) extends Bundle {
     val mtvec           = Input(UInt(p.programCounterBits.W))
     val interrupt       = Input(Bool())
     val interrupt_cause = Input(UInt(p.xlen.W))
+    val wfi_wakeup      = Input(Bool())
   }
   def defaults() = {
     out.mode            := CsrMode.Machine
@@ -242,6 +242,7 @@ class CsrBruIO(p: Parameters) extends Bundle {
     out.mtvec           := 0.U
     out.interrupt       := false.B
     out.interrupt_cause := 0.U
+    out.wfi_wakeup      := false.B
   }
 }
 
@@ -272,7 +273,6 @@ class Csr(p: Parameters) extends Module {
     // Pipeline Control.
     val halted = Output(Bool())
     val fault  = Output(Bool())
-    val wfi    = Output(Bool())
     val irq    = Input(Bool())
     val dm     = new Bundle {
       val debug_req           = Input(Bool())
@@ -312,7 +312,6 @@ class Csr(p: Parameters) extends Module {
   // Pipeline Control.
   val halted = RegInit(false.B)
   val fault  = RegInit(false.B)
-  val wfi    = RegInit(false.B)
 
   // Machine(0)/Debug(2) Mode.
   val mode = RegInit(CsrMode.Machine)
@@ -477,13 +476,12 @@ class Csr(p: Parameters) extends Module {
   val mtip_pending = io.timer_irq && mie(7)
   val meip_pending = io.irq && mie(11)
   val msip_pending = io.software_irq && mie(3)
-  wfi := Mux(wfi, !(mtip_pending || meip_pending || msip_pending || io.dm.debug_req), io.bru.in.wfi)
 
-  io.halted := halted
-  io.fault  := fault
-  io.wfi    := wfi
+  io.halted             := halted
+  io.fault              := fault
+  io.bru.out.wfi_wakeup := mtip_pending || meip_pending || msip_pending || io.dm.debug_req
 
-  assert(!(io.fault && !io.halted && !io.wfi))
+  assert(!(io.fault && !io.halted))
 
   // Register state.
   val rs1 = io.rs1.data

@@ -149,7 +149,9 @@ class SCore(p: Parameters) extends Module {
   // Decode
   // Decode/Dispatch
   dispatch.io.inst <> fetch.io.inst.lanes
-  dispatch.io.halted := csr.io.halted || csr.io.wfi || csr.io.dm.debug_mode || csr.io.dm.entering_debug_mode
+  dispatch.io.halted := csr.io.halted || bru(
+    0
+  ).io.wfi.get || csr.io.dm.debug_mode || csr.io.dm.entering_debug_mode
   dispatch.io.lsuActive        := lsu.io.active
   dispatch.io.lsuQueueCapacity := lsu.io.queueCapacity
   dispatch.io.scoreboard.comb  := regfile.io.scoreboard.comb
@@ -263,7 +265,7 @@ class SCore(p: Parameters) extends Module {
   // Status
   io.halted           := csr.io.halted
   io.fault            := csr.io.fault
-  io.wfi              := csr.io.wfi
+  io.wfi              := bru(0).io.wfi.get
   csr.io.irq          := io.irq
   csr.io.timer_irq    := io.timer_irq
   csr.io.software_irq := io.software_irq
