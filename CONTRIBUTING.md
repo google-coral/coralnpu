@@ -29,6 +29,12 @@ use GitHub pull requests for this purpose. Consult
 [GitHub Help](https://help.github.com/articles/about-pull-requests/) for more
 information on using pull requests.
 
+## Style Guides
+
+- **Chisel**: Follow the
+  [CoralNPU Chisel Style Guide](doc/chisel_style_guide.md) for Chisel RTL and
+  `ChiselSim` unit tests.
+
 ## Lint and Quality Checks
 
 Before sending a pull request, run the following verification scripts:

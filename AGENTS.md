@@ -56,6 +56,15 @@ CoralNPU CI runs [`utils/run_linters.sh`](utils/run_linters.sh) on every change 
 - **Markdown (`*.md`)**: `mdl` using `.markdown_style.rb`, which requires 2-space indentation for unordered lists and ordered numbering for ordered lists (check only; fix violations manually).
 - **Bzlmod Lockfile (`MODULE.bazel.lock`)**: When Bazel files change, the script runs `bazel mod deps --lockfile_mode=error` (or `--lockfile_mode=update` with `--fix`) and verifies that `MODULE.bazel.lock` has no unstaged or uncommitted changes.
 
+## Chisel Style and Testing
+
+Follow [doc/chisel_style_guide.md](doc/chisel_style_guide.md) when writing or
+refactoring Chisel RTL and `ChiselSim` unit tests. Key conventions include
+static single assignment with `Mux*` instead of `when`, initialized registers
+(`RegInit`/`VecInit`), `require` for elaboration checks vs. `assert` for
+hardware invariants, ordered collections for hermetic elaboration, and
+batching `ChiselSim` tests into one `simulate` block per DUT parameterization.
+
 ## Waveform Traces and Debugging
 
 Simulations in this repository generate `.fst` (Fast Signal Trace) waveforms.
