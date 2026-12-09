@@ -613,6 +613,138 @@ class CsrSpec extends AnyFreeSpec with ChiselSim {
         assert(csrRead(0xc02) == BigInt("ddeeff00", 16), "instret write must not mutate minstret")
         assert(csrRead(0xc82) == BigInt("99aabbcc", 16), "instreth write must not mutate minstreth")
       }
+
+      // 6. Debug CSR read/write handling (dpc, dcsr, and debug_pc)
+      {
+        dut.reset.poke(true.B)
+        dut.clock.step()
+        dut.reset.poke(false.B)
+        initDut(dut)
+        dut.io.dm.current_pc.poke("h20000100".U)
+        dut.clock.step()
+
+        // Enter debug mode via haltreq; dpc should capture current_pc
+        dut.io.dm.debug_req.poke(true.B)
+        dut.clock.step()
+        dut.io.dm.debug_req.poke(false.B)
+        assert(dut.io.dm.debug_mode.peek().litToBoolean, "Must enter debug mode")
+
+        // CSRRC with rs1=0 (DM read of dpc = 0x7b1) must return dpc and NOT assert debug_pc.valid
+        dut.io.req.valid.poke(true.B)
+        dut.io.req.bits.op.poke(CsrOp.CSRRC)
+        dut.io.req.bits.index.poke(0x7b1.U) // dpc
+        dut.io.req.bits.addr.poke(0.U)
+        dut.io.req.bits.rs1.poke(0.U)
+        dut.io.rs1.data.poke(0.U)
+        dut.clock.step()
+        dut.io.req.valid.poke(false.B)
+        assert(dut.io.rd.valid.peek().litToBoolean)
+        assert(
+          dut.io.rd.bits.data.peek().litValue == BigInt("20000100", 16),
+          s"dpc read must return 0x20000100, got 0x${dut.io.rd.bits.data.peek().litValue.toString(16)}"
+        )
+        assert(
+          !dut.io.dm.debug_pc.valid.peek().litToBoolean,
+          "dpc read (CSRRC rs1=0) must NOT assert io.dm.debug_pc.valid"
+        )
+
+        // CSRRW with rs1!=0 (DM write of dpc = 0x7b1) in debug mode must update dpc and assert debug_pc.valid
+        dut.io.req.valid.poke(true.B)
+        dut.io.req.bits.op.poke(CsrOp.CSRRW)
+        dut.io.req.bits.index.poke(0x7b1.U)
+        dut.io.req.bits.rs1.poke(1.U)
+        dut.io.rs1.data.poke("h20000240".U)
+        dut.clock.step()
+        dut.io.req.valid.poke(false.B)
+        assert(
+          dut.io.dm.debug_pc.valid.peek().litToBoolean,
+          "dpc write in debug mode must assert io.dm.debug_pc.valid"
+        )
+        assert(
+          dut.io.dm.debug_pc.bits.peek().litValue == BigInt("20000240", 16),
+          s"debug_pc.bits must be 0x20000240, got 0x${dut.io.dm.debug_pc.bits.peek().litValue.toString(16)}"
+        )
+        dut.clock.step()
+        // Read back dpc via CSRRS rs1=0 to confirm update
+        dut.io.req.valid.poke(true.B)
+        dut.io.req.bits.op.poke(CsrOp.CSRRS)
+        dut.io.req.bits.index.poke(0x7b1.U)
+        dut.io.req.bits.rs1.poke(0.U)
+        dut.io.rs1.data.poke(0.U)
+        dut.clock.step()
+        dut.io.req.valid.poke(false.B)
+        assert(
+          dut.io.rd.bits.data.peek().litValue == BigInt("20000240", 16),
+          s"updated dpc readback must be 0x20000240, got 0x${dut.io.rd.bits.data.peek().litValue.toString(16)}"
+        )
+        assert(!dut.io.dm.debug_pc.valid.peek().litToBoolean)
+
+        // Write dcsr (0x7b0) with upper fields set: debugver=4, extcause=3, ebreakm=1, step=1, prv=3 -> 0x43008007
+        dut.io.req.valid.poke(true.B)
+        dut.io.req.bits.op.poke(CsrOp.CSRRW)
+        dut.io.req.bits.index.poke(0x7b0.U) // dcsr
+        dut.io.req.bits.rs1.poke(1.U)
+        dut.io.rs1.data.poke("h43008007".U)
+        dut.clock.step()
+        dut.io.req.valid.poke(false.B)
+        dut.clock.step()
+
+        // First CSRRC rs1=0 read of dcsr must return 0x43008007
+        dut.io.req.valid.poke(true.B)
+        dut.io.req.bits.op.poke(CsrOp.CSRRC)
+        dut.io.req.bits.index.poke(0x7b0.U)
+        dut.io.req.bits.rs1.poke(0.U)
+        dut.io.rs1.data.poke(0.U)
+        dut.clock.step()
+        dut.io.req.valid.poke(false.B)
+        assert(
+          dut.io.rd.bits.data.peek().litValue == BigInt("43008007", 16),
+          s"dcsr first readback must be 0x43008007, got 0x${dut.io.rd.bits.data.peek().litValue.toString(16)}"
+        )
+        // Step so any accidental register write would settle, then read again
+        dut.clock.step()
+        dut.io.req.valid.poke(true.B)
+        dut.io.req.bits.op.poke(CsrOp.CSRRC)
+        dut.io.req.bits.index.poke(0x7b0.U)
+        dut.io.req.bits.rs1.poke(0.U)
+        dut.io.rs1.data.poke(0.U)
+        dut.clock.step()
+        dut.io.req.valid.poke(false.B)
+        assert(
+          dut.io.rd.bits.data.peek().litValue == BigInt("43008007", 16),
+          s"dcsr second readback must remain 0x43008007, got 0x${dut.io.rd.bits.data.peek().litValue.toString(16)}"
+        )
+
+        // Reset and check that a CSRRS rs1=0 read of dpc coinciding with entering_debug_mode still captures current_pc
+        dut.reset.poke(true.B)
+        dut.clock.step()
+        dut.reset.poke(false.B)
+        initDut(dut)
+        dut.io.dm.current_pc.poke("h00001234".U)
+        // Issue CSRRS rs1=0 on dpc so it sits in req during the cycle debug_req is asserted
+        dut.io.req.valid.poke(true.B)
+        dut.io.req.bits.op.poke(CsrOp.CSRRS)
+        dut.io.req.bits.index.poke(0x7b1.U)
+        dut.io.req.bits.rs1.poke(0.U)
+        dut.io.rs1.data.poke(0.U)
+        dut.clock.step()
+        dut.io.req.valid.poke(false.B)
+        dut.io.dm.debug_req.poke(true.B)
+        dut.clock.step()
+        dut.io.dm.debug_req.poke(false.B)
+        assert(dut.io.dm.debug_mode.peek().litToBoolean)
+        dut.io.req.valid.poke(true.B)
+        dut.io.req.bits.op.poke(CsrOp.CSRRS)
+        dut.io.req.bits.index.poke(0x7b1.U)
+        dut.io.req.bits.rs1.poke(0.U)
+        dut.io.rs1.data.poke(0.U)
+        dut.clock.step()
+        dut.io.req.valid.poke(false.B)
+        assert(
+          dut.io.rd.bits.data.peek().litValue == BigInt("00001234", 16),
+          s"dpc read coinciding with entering_debug_mode must still capture 0x00001234, got 0x${dut.io.rd.bits.data.peek().litValue.toString(16)}"
+        )
+      }
     }
   }
 

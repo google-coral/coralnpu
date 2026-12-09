@@ -164,6 +164,31 @@ class Dcsr(p: Parameters) extends Bundle {
   }
 }
 
+object Dcsr {
+  def fromWord(p: Parameters, word: UInt): Dcsr = {
+    val dcsr = Wire(new Dcsr(p))
+    dcsr.debugver  := word(31, 28)
+    dcsr.extcause  := word(26, 24)
+    dcsr.cetrig    := word(19)
+    dcsr.pelp      := word(18)
+    dcsr.ebreakvs  := word(17)
+    dcsr.ebreakvu  := word(16)
+    dcsr.ebreakm   := word(15)
+    dcsr.ebreaks   := word(13)
+    dcsr.ebreaku   := word(12)
+    dcsr.stepie    := word(11)
+    dcsr.stopcount := word(10)
+    dcsr.stoptime  := word(9)
+    dcsr.cause     := word(8, 6)
+    dcsr.v         := word(5)
+    dcsr.mprven    := word(4)
+    dcsr.nmip      := word(3)
+    dcsr.step      := word(2)
+    dcsr.prv       := word(1, 0)
+    dcsr
+  }
+}
+
 /* For details, see The RISC-V Debug Specification v1.0, chapter 5.7.2 */
 class Tdata1(p: Parameters) extends Bundle {
   val data         = UInt(p.xlen.W)
@@ -785,21 +810,21 @@ class Csr(p: Parameters) extends Module {
         newDcsr.prv      := 3.U(2.W)
         newDcsr
       },
-      (req.valid && dcsrEn) -> wdata.asTypeOf(new Dcsr(p))
+      (is_csr_write && dcsrEn) -> Dcsr.fromWord(p, wdata)
     )
   )
   val dpc_value = Mux(newCause === DebugCause.step, io.dm.next_pc, io.dm.current_pc)
   dpc := MuxCase(
     dpc,
     Seq(
-      (req.valid && dpcEn) -> wdata,
-      entering_debug_mode  -> dpc_value
+      (is_csr_write && dpcEn) -> wdata,
+      entering_debug_mode     -> dpc_value
     )
   )
   io.dm.debug_pc := MuxCase(
     MakeInvalid(UInt(p.fetchAddrBits.W)),
     Seq(
-      (req.valid && dpcEn && mode === CsrMode.Debug) -> MakeValid(wdata)
+      (is_csr_write && dpcEn && mode === CsrMode.Debug) -> MakeValid(wdata)
     )
   )
 
