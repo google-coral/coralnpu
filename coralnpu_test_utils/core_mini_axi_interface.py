@@ -225,6 +225,37 @@ def _compute_beat_cycles(
     return max(1, (tx_bytes + ext_bytes - 1) // ext_bytes)
 
 
+def _compute_read_beat_span(
+    start_addr: int,
+    size: int,
+    burst_len: int,
+    burst: int,
+    beat_idx: int,
+) -> tuple[int, int] | None:
+    """Computes (beat_addr, transfer_bytes) for one AXI read burst beat."""
+    if beat_idx < 0 or size < 0 or burst_len < 0:
+        return None
+    beat_bytes = 1 << size
+    aligned_start = (start_addr >> size) << size
+    aligned_upper = ((start_addr >> size) + 1) << size
+    if beat_idx == 0:
+        if burst not in (AxiBurst.FIXED, AxiBurst.INCR, AxiBurst.WRAP):
+            return None
+        return start_addr, aligned_upper - start_addr
+    if burst == AxiBurst.FIXED:
+        return start_addr, aligned_upper - start_addr
+    if burst == AxiBurst.INCR:
+        return aligned_start + beat_idx * beat_bytes, beat_bytes
+    if burst == AxiBurst.WRAP:
+        total_bytes = beat_bytes * (burst_len + 1)
+        wrap_base = (start_addr // total_bytes) * total_bytes
+        offset_in_wrap = (
+            aligned_start - wrap_base + beat_idx * beat_bytes
+        ) % total_bytes
+        return wrap_base + offset_in_wrap, beat_bytes
+    return None
+
+
 def _read_byte_masks(
     addr: int,
     size: int,
@@ -839,7 +870,7 @@ class CoreMiniAxiInterface:
                 self.axi_slave_write_data.clear_valid()
 
     def _emit_read_beat(self, ardata: dict, beat_idx: int) -> None:
-        data = self.read_memory(ardata)
+        data = self.read_memory(ardata, beat_idx=beat_idx)
         if data is None:
             rdata = {
                 "id": ardata["id"],
@@ -1714,16 +1745,29 @@ class CoreMiniAxiInterface:
                 self.memory[line_start + i] = flat_data[i]
         return True
 
-    def read_memory(self, raddr):
-        addr = int(raddr["addr"])
-        size = (2**raddr["size"])
-        if addr < self.memory_base_addr or addr >= (self.memory_base_addr +
-                                                    len(self.memory)):
+    def read_memory(self, raddr, beat_idx: int = 0):
+        start_addr = int(raddr["addr"])
+        size = int(raddr["size"])
+        burst_len = int(raddr.get("len", 0))
+        burst = int(raddr.get("burst", AxiBurst.INCR))
+        span = _compute_read_beat_span(
+            start_addr,
+            size,
+            burst_len,
+            burst,
+            beat_idx,
+        )
+        if span is None:
             return None
-        offset = (addr - self.memory_base_addr)
-        data = self.memory[offset:offset + size]
+        beat_addr, transfer_bytes = span
+        mem_end = self.memory_base_addr + len(self.memory)
+        if (beat_addr < self.memory_base_addr
+                or (beat_addr + transfer_bytes) > mem_end):
+            return None
+        offset = beat_addr - self.memory_base_addr
+        data = self.memory[offset:offset + transfer_bytes]
         padded_data = pad_to_multiple(data, 16)
-        line_shift = addr % 16
+        line_shift = beat_addr % 16
         return np.roll(padded_data.view(np.uint8), line_shift)
 
     async def execute_from(self, start_pc):
