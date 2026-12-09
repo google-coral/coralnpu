@@ -429,7 +429,7 @@ class DispatchV2(p: Parameters) extends Dispatch(p) {
   val isBranch = decodedInsts.map(_.isCondBr())
   io.branch := isBranch
   val branched        = isBranch.scan(false.B)(_ || _)
-  val branchInterlock = (0 until p.instructionLanes).map(i => branched(i))
+  val branchInterlock = (0 until p.instructionLanes).map(i => !branched(i))
 
   // ---------------------------------------------------------------------------
   // Scalar Scoreboard
@@ -725,8 +725,8 @@ class DispatchV2(p: Parameters) extends Dispatch(p) {
   // Undef
   // Ensure undef op is only handled in the first slot
   val undefInterlock = (0 until p.instructionLanes).map(i =>
-    if (i == 0) { false.B }
-    else { decodedInsts(i).undef }
+    if (i == 0) { true.B }
+    else { !decodedInsts(i).undef }
   )
 
   // ---------------------------------------------------------------------------
@@ -790,7 +790,7 @@ class DispatchV2(p: Parameters) extends Dispatch(p) {
       !writeAfterWrite(i) &&      // Avoid WAW hazards
       !floatReadAfterWrite(i) &&  // Avoid RAW hazards
       !floatWriteAfterWrite(i) && // Avoid WAW hazards
-      !branchInterlock(i) &&      // Only branch/alu can be dispatched after a branch
+      branchInterlock(i) &&       // Only branch/alu can be dispatched after a branch
       drainLsuInterlock(i) &&     // Don't dispatch if LSU drain interlocked
       drainFetchInterlock(i) &&   // Don't dispatch if fetch drain interlocked
       slot0Interlock(i) &&        // Special instructions execute out of slot 0 only
@@ -804,7 +804,7 @@ class DispatchV2(p: Parameters) extends Dispatch(p) {
       // rvvLsuInterlock(i) &&  // Dispatch only one Rvv LsuOp
       lsuInterlock(i) &&                     // Ensure lsu instructions can be dispatched into queue
       rvvInterlock(i) &&                     // Ensure rvv instructions can be dispatched into queue
-      !undefInterlock(i) &&                  // Ensure undef is only dispatched from first slot
+      undefInterlock(i) &&                   // Ensure undef is only dispatched from first slot
       (i.U < io.retirement_buffer_nSpace) && // Retirement buffer needs space for our slot
       !io.retirement_buffer_trap_pending &&  // Stall dispatch when a trap is pending
       (!decodedInsts(i)
