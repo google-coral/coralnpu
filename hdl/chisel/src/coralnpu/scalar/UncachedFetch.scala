@@ -100,8 +100,9 @@ class FetchReorderBuffer(
     val busResp = Flipped(Valid(new ResponseWithTxid()))
     val commit  = Decoupled(new ResponseWithAddr())
     // Allocator should always have space for what it allocated.
-    val freeTxid = Valid(UInt(txidBits.W))
-    val flush    = Input(Bool())
+    val freeTxid        = Valid(UInt(txidBits.W))
+    val oldestFetchAddr = Output(Valid(UInt(addrBits.W)))
+    val flush           = Input(Bool())
   })
 
   class State extends Bundle {
@@ -303,9 +304,13 @@ class FetchReorderBuffer(
   assert(s5State.commonPrecondition)
   state := s5State
 
-  io.newTx.ready  := s5Ready
-  io.commit.valid := s2Valid
-  io.commit.bits  := s2Src.queue(0).asResponse
+  io.newTx.ready     := s5Ready
+  io.commit.valid    := s2Valid
+  io.commit.bits     := s2Src.queue(0).asResponse
+  io.oldestFetchAddr := MakeValid(
+    state.nCancelled < state.nElem,
+    state.queue(state.nCancelled(indexWidth - 1, 0)).addr
+  )
   val freeTxidUsage = VecInit(Seq(s1Reject, s2Commit, s4Discard)).count(x => x)
   assert(freeTxidUsage <= 1.U)
   io.freeTxid := MuxUpTo1H(
@@ -324,10 +329,11 @@ class FetchReorderBuffer(
 // `FetchControl`.
 class Fetcher(p: Parameters) extends Module {
   val io = IO(new Bundle {
-    val ctrl    = Flipped(Irrevocable(UInt(p.fetchAddrBits.W)))
-    val flushTx = Input(Bool())
-    val fetch   = Decoupled(new FetchResponse(p))
-    val tlul    = new TLULHost2Device[NoUser, NoUser](p.tlParams)
+    val ctrl            = Flipped(Irrevocable(UInt(p.fetchAddrBits.W)))
+    val flushTx         = Input(Bool())
+    val fetch           = Decoupled(new FetchResponse(p))
+    val oldestFetchAddr = Output(Valid(UInt(p.fetchAddrBits.W)))
+    val tlul            = new TLULHost2Device[NoUser, NoUser](p.tlParams)
   })
 
   val lsb = log2Ceil(p.fetchDataBits / 8)
@@ -387,6 +393,7 @@ class Fetcher(p: Parameters) extends Module {
     _.inst  -> UIntToVec(reorderBuffer.io.commit.bits.resp.data, p.instructionBits),
     _.fault -> reorderBuffer.io.commit.bits.resp.fault
   )
+  io.oldestFetchAddr := reorderBuffer.io.oldestFetchAddr
 }
 
 class FetchControl(p: Parameters) extends Module {
@@ -401,6 +408,8 @@ class FetchControl(p: Parameters) extends Module {
     val fetchAddr     = Irrevocable(UInt(p.fetchAddrBits.W))
     val flushTx       = Output(Bool())
     val bufferRequest = DecoupledVectorIO(new FetchInstruction(p), p.fetchInstrSlots)
+    val inFlightValid = Output(Bool())
+    val nextPc        = Output(UInt(p.fetchAddrBits.W))
   })
 
   val lsb = log2Ceil(p.fetchDataBits / 8)
@@ -544,6 +553,9 @@ class FetchControl(p: Parameters) extends Module {
 
   io.fetchAddr <> MakeIrrevocable(fetch)
   io.flushTx := ongoingBranchOrFlush || pendingJump || newJump
+  val inFlightValid = !ongoingBranchOrFlush && !pendingJump
+  io.inFlightValid := inFlightValid
+  io.nextPc        := Mux(inFlightValid && ongoingFetch.valid, ongoingFetch.bits, pcNext)
 }
 
 class UncachedFetch(p: Parameters) extends FetchUnit(p) {
@@ -584,7 +596,14 @@ class UncachedFetch(p: Parameters) extends FetchUnit(p) {
   instructionBuffer.io.flush := io.iflush.valid || branch.valid || io.debug_pc.valid
 
   val pc = RegInit(0.U(p.fetchAddrBits.W))
-  pc       := Mux(instructionBuffer.io.out(0).valid, instructionBuffer.io.out(0).bits.addr, pc)
-  io.pc    := pc
+  pc        := Mux(instructionBuffer.io.out(0).valid, instructionBuffer.io.out(0).bits.addr, pc)
+  io.pc     := pc
+  io.nextPc := MuxCase(
+    ctrl.io.nextPc,
+    Seq(
+      instructionBuffer.io.out(0).valid -> instructionBuffer.io.out(0).bits.addr,
+      (ctrl.io.inFlightValid && fetcher.io.oldestFetchAddr.valid) -> fetcher.io.oldestFetchAddr.bits
+    )
+  )
   io.fault := ctrl.io.fetchFault
 }

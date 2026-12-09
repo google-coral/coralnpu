@@ -471,6 +471,38 @@ class FetchReorderBufferSpec extends AnyFreeSpec with ChiselSim {
         expectNewTxReady(dut, true)
         dut.clock.step()
       }
+
+      // oldestFetchAddr
+      {
+        resetDut(dut)
+        dut.io.oldestFetchAddr.valid.expect(false.B)
+
+        // Enqueue two transactions with unmasked fetch addresses
+        enqueueTx(dut, 1.U, 0x20000004.U)
+        dut.io.oldestFetchAddr.valid.expect(true.B)
+        dut.io.oldestFetchAddr.bits.expect(0x20000004.U)
+
+        enqueueTx(dut, 2.U, 0x20000020.U)
+        dut.io.oldestFetchAddr.valid.expect(true.B)
+        dut.io.oldestFetchAddr.bits.expect(0x20000004.U)
+
+        // Flush and simultaneously enqueue a new transaction for Tx 3
+        setFlush(dut, true)
+        pokeNewTx(dut, 3.U, 0x2000010c.U)
+        dut.clock.step()
+        setFlush(dut, false)
+        dut.io.newTx.valid.poke(false.B)
+
+        // Oldest non-cancelled transaction must be Tx 3
+        dut.io.oldestFetchAddr.valid.expect(true.B)
+        dut.io.oldestFetchAddr.bits.expect(0x2000010c.U)
+
+        // Flushing with no new transaction leaves only cancelled entries
+        setFlush(dut, true)
+        dut.clock.step()
+        setFlush(dut, false)
+        dut.io.oldestFetchAddr.valid.expect(false.B)
+      }
     }
   }
 

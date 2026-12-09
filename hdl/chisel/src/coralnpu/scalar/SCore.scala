@@ -244,12 +244,12 @@ class SCore(p: Parameters) extends Module {
   io.dm.csr_rd := MakeValid(csr.io.rd.valid, csr.io.rd.bits.data)
   val bruTaken   = bru(0).io.actually_taken
   val realTarget = bru(0).io.real_target
-  // In single-step mode, we break *before* the instruction at `dispatch.io.inst(0).bits.addr`
-  // executes. Therefore, `nextInstPC` should point to this address so that upon resumption,
-  // this instruction is executed.
-  val nextInstPC = Mux(bruTaken, realTarget, dispatch.io.inst(0).bits.addr)
+  // In single-step mode, we break *before* the next architectural instruction
+  // executes. Therefore, `nextInstPC` should point to this address so that upon
+  // resumption, this instruction is executed.
+  val nextInstPC = Mux(bruTaken, realTarget, fetch.io.nextPc)
 
-  csr.io.dm.current_pc := dispatch.io.inst(0).bits.addr
+  csr.io.dm.current_pc := fetch.io.nextPc
   csr.io.dm.next_pc    := nextInstPC
 
   val stepTriggered    = (!csr.io.dm.debug_mode && csr.io.dm.dcsr_step && dispatch.io.inst(0).fire)

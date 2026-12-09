@@ -174,4 +174,67 @@ class FetchControlSpec extends AnyFreeSpec with ChiselSim {
       }
     }
   }
+
+  "UncachedFetch Operations" in {
+    simulate(new UncachedFetch(p)) { dut =>
+      def resetFetch(pcStart: UInt): Unit = {
+        for (i <- 0 until p.csrInCount) {
+          dut.io.csr.value(i).poke(0.U)
+        }
+        dut.io.csr.value(0).poke(pcStart)
+        dut.io.debug_pc.valid.poke(false.B)
+        dut.io.debug_pc.bits.poke(0.U)
+        dut.io.iflush.valid.poke(false.B)
+        dut.io.iflush.pcNext.poke(0.U)
+        for (i <- 0 until p.instructionLanes) {
+          dut.io.branch(i).valid.poke(false.B)
+          dut.io.branch(i).bits.poke(0.U)
+          dut.io.inst.lanes(i).ready.poke(false.B)
+        }
+        dut.io.linkPort.valid.poke(false.B)
+        dut.io.tlul.a.ready.poke(false.B)
+        dut.io.tlul.d.valid.poke(false.B)
+        dut.io.tlul.d.bits.error.poke(false.B)
+        dut.io.tlul.d.bits.data.poke(0.U)
+        dut.io.tlul.d.bits.source.poke(0.U)
+        dut.reset.poke(true.B)
+        dut.clock.step()
+        dut.reset.poke(false.B)
+      }
+
+      // nextPc
+      {
+        // 1. On cycle 0 out of reset, nextPc already exposes pcStart (word-aligned)
+        resetFetch(0x20000004.U)
+        dut.io.nextPc.expect(0x20000004.U)
+
+        // 2. While TL-UL A is backpressured (ongoingFetch), nextPc stays at unmasked 0x20000004
+        dut.clock.step()
+        dut.io.tlul.a.valid.expect(true.B)
+        dut.io.nextPc.expect(0x20000004.U)
+
+        // Accept first fetch into reorderBuffer; speculative fetch for +0x20 starts while
+        // oldestFetchAddr keeps nextPc at the in-flight unmasked address 0x20000004.
+        dut.io.tlul.a.ready.poke(true.B)
+        dut.clock.step()
+        dut.io.tlul.a.ready.poke(false.B)
+        dut.io.nextPc.expect(0x20000004.U)
+
+        // 3. Branch redirect immediately updates nextPc and ignores stale in-flight fetches
+        dut.io.branch(0).valid.poke(true.B)
+        dut.io.branch(0).bits.poke(0x20000108.U)
+        dut.io.nextPc.expect(0x20000108.U)
+        dut.clock.step()
+        dut.io.branch(0).valid.poke(false.B)
+        dut.io.nextPc.expect(0x20000108.U)
+
+        // 4. debug_pc redirect updates nextPc on the following cycle
+        dut.io.debug_pc.valid.poke(true.B)
+        dut.io.debug_pc.bits.poke(0x2000030c.U)
+        dut.clock.step()
+        dut.io.debug_pc.valid.poke(false.B)
+        dut.io.nextPc.expect(0x2000030c.U)
+      }
+    }
+  }
 }
