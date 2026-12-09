@@ -153,6 +153,7 @@ class SCore(p: Parameters) extends Module {
     0
   ).io.wfi.get || csr.io.dm.debug_mode || csr.io.dm.entering_debug_mode
   dispatch.io.lsuActive        := lsu.io.active
+  dispatch.io.fetchActive      := fetch.io.active
   dispatch.io.lsuQueueCapacity := lsu.io.queueCapacity
   dispatch.io.scoreboard.comb  := regfile.io.scoreboard.comb
   dispatch.io.scoreboard.regd  := regfile.io.scoreboard.regd

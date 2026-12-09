@@ -20,10 +20,11 @@ import common._
 import bus._
 
 class PredecodeOutput(p: Parameters) extends Bundle {
-  val insts     = Vec(p.fetchInstrSlots, new FetchInstruction(p))
-  val count     = UInt(4.W)
-  val nextPc    = UInt(p.instructionBits.W)
-  val hasJumped = Bool()
+  val insts      = Vec(p.fetchInstrSlots, new FetchInstruction(p))
+  val count      = UInt(4.W)
+  val nextPc     = UInt(p.instructionBits.W)
+  val hasJumped  = Bool()
+  val hasStopped = Bool()
 }
 
 class FetchResponse(p: Parameters) extends Bundle {
@@ -333,6 +334,7 @@ class Fetcher(p: Parameters) extends Module {
     val flushTx         = Input(Bool())
     val fetch           = Decoupled(new FetchResponse(p))
     val oldestFetchAddr = Output(Valid(UInt(p.fetchAddrBits.W)))
+    val active          = Output(Bool())
     val tlul            = new TLULHost2Device[NoUser, NoUser](p.tlParams)
   })
 
@@ -386,6 +388,17 @@ class Fetcher(p: Parameters) extends Module {
   txidAllocator.io.free.valid := reorderBuffer.io.freeTxid.valid
   txidAllocator.io.free.bits  := reorderBuffer.io.freeTxid.bits
 
+  val outstanding = RegInit(0.U(log2Ceil(maxConcurrentTx + 1).W))
+  val tlDFire     = io.tlul.d.fire
+  outstanding := MuxCase(
+    outstanding,
+    Seq(
+      (ibusAddrFire && !tlDFire) -> (outstanding + 1.U),
+      (!ibusAddrFire && tlDFire) -> (outstanding - 1.U)
+    )
+  )
+  io.active := (outstanding =/= 0.U) || io.ctrl.valid
+
   io.fetch.valid := reorderBuffer.io.commit.valid
   io.fetch.bits  := MakeWireBundle[FetchResponse](
     new FetchResponse(p),
@@ -429,6 +442,17 @@ class FetchControl(p: Parameters) extends Module {
     MakeValid(valid, target)
   }
 
+  def IsStopFetch(inst: UInt): Bool = {
+    val jalr   = inst === BitPat("b????????????_?????_000_?????_1100111")
+    val ecall  = inst === BitPat("b000000000000_00000_000_00000_1110011")
+    val ebreak = inst === BitPat("b000000000001_00000_000_00000_1110011")
+    val mpause = inst === BitPat("b000010000000_00000_000_00000_1110011")
+    val mret   = inst === BitPat("b001100000010_00000_000_00000_1110011")
+    val wfi    = inst === BitPat("b000100000101_00000_000_00000_1110011")
+    val fencei = inst === BitPat("b0000_0000_0000_00000_001_00000_0001111")
+    jalr || ecall || ebreak || mpause || mret || wfi || fencei
+  }
+
   def Predecode(fetchResponse: FetchResponse): PredecodeOutput = {
     val addr = fetchResponse.addr
     val lsb  = log2Ceil(p.fetchDataBits / 8)
@@ -443,12 +467,14 @@ class FetchControl(p: Parameters) extends Module {
 
     val validsIn = VecInit.tabulate(p.fetchInstrSlots)(i => i.U < p.fetchInstrSlots.U - startElem)
     val jumped   = VecInit.tabulate(p.fetchInstrSlots)(i => validsIn(i) && branchTargets(i).valid)
-    val firstJumpOH = VecInit(PriorityEncoderOH(jumped))
-
-    // Have we jumped before the instruction i
-    val hasJumpedBefore = VecInit(jumped.scan(false.B)(_ || _).take(p.fetchInstrSlots))
-
-    val validsOut = VecInit.tabulate(p.fetchInstrSlots)(i => validsIn(i) && !hasJumpedBefore(i))
+    val stopped  = VecInit.tabulate(p.fetchInstrSlots)(i => validsIn(i) && IsStopFetch(insts(i)))
+    val cfEnd    = VecInit.tabulate(p.fetchInstrSlots)(i => jumped(i) || stopped(i))
+    val hasEndedBefore = VecInit(cfEnd.scan(false.B)(_ || _).take(p.fetchInstrSlots))
+    val validsOut      = VecInit.tabulate(p.fetchInstrSlots)(i => validsIn(i) && !hasEndedBefore(i))
+    val effectiveJumped  = VecInit.tabulate(p.fetchInstrSlots)(i => jumped(i) && !hasEndedBefore(i))
+    val effectiveStopped =
+      VecInit.tabulate(p.fetchInstrSlots)(i => stopped(i) && !hasEndedBefore(i))
+    val firstJumpOH = VecInit(PriorityEncoderOH(effectiveJumped))
 
     val nextFetchPc = MuxUpTo1H(
       Cat(baseAddr + 1.U, 0.U(lsb.W)),
@@ -462,12 +488,13 @@ class FetchControl(p: Parameters) extends Module {
           new FetchInstruction(p),
           _.addr    -> addrs(i),
           _.inst    -> insts(i),
-          _.brchFwd -> jumped(i)
+          _.brchFwd -> effectiveJumped(i)
         )
       ),
-      _.count     -> validsOut.count(x => x),
-      _.nextPc    -> nextFetchPc,
-      _.hasJumped -> jumped.reduce(_ || _)
+      _.count      -> validsOut.count(x => x),
+      _.nextPc     -> nextFetchPc,
+      _.hasJumped  -> effectiveJumped.reduce(_ || _),
+      _.hasStopped -> effectiveStopped.reduce(_ || _)
     )
 
     result
@@ -502,11 +529,17 @@ class FetchControl(p: Parameters) extends Module {
   // PC is initialized with the CSR value below upon leaving reset.
   val pc = RegInit(MakeInvalid(UInt(32.W)))
 
+  val newStop      = writeToBuffer && predecode.hasStopped
+  val fetchStopped = RegInit(false.B)
+  fetchStopped := (fetchStopped || newStop) && !currentBranchOrFlush
+
   // Past branch or flush doesn't block us from initiating new fetches.
   val blockNewFetch = !pc.valid || // We're stil in reset.
     currentBranchOrFlush ||
     ongoingFetch.valid ||
-    fetchFaultValid
+    fetchFaultValid ||
+    fetchStopped ||
+    newStop
 
   val pcFetched = RegInit(false.B)
   pcFetched := MuxCase(
@@ -552,8 +585,8 @@ class FetchControl(p: Parameters) extends Module {
   pendingJump := (pendingJump || newJump) && !newFetchInitiated
 
   io.fetchAddr <> MakeIrrevocable(fetch)
-  io.flushTx := ongoingBranchOrFlush || pendingJump || newJump
-  val inFlightValid = !ongoingBranchOrFlush && !pendingJump
+  io.flushTx := ongoingBranchOrFlush || pendingJump || newJump || fetchStopped || newStop
+  val inFlightValid = !ongoingBranchOrFlush && !pendingJump && !fetchStopped
   io.inFlightValid := inFlightValid
   io.nextPc        := Mux(inFlightValid && ongoingFetch.valid, ongoingFetch.bits, pcNext)
 }
@@ -605,5 +638,6 @@ class UncachedFetch(p: Parameters) extends FetchUnit(p) {
       (ctrl.io.inFlightValid && fetcher.io.oldestFetchAddr.valid) -> fetcher.io.oldestFetchAddr.bits
     )
   )
-  io.fault := ctrl.io.fetchFault
+  io.active := fetcher.io.active
+  io.fault  := ctrl.io.fetchFault
 }

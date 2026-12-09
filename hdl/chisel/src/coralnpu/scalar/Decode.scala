@@ -187,9 +187,12 @@ class DecodedInstruction(p: Parameters) extends Bundle {
                                           false.B
                                         })
   }
-  def isMul(): Bool   = { mul || mulh || mulhsu || mulhu || mulw }
-  def isDvu(): Bool   = { div || divu || rem || remu || divw || divuw || remw || remuw }
-  def isFency(): Bool = { fencei || ebreak || wfi || mpause }
+  def isMul(): Bool       = { mul || mulh || mulhsu || mulhu || mulw }
+  def isDvu(): Bool       = { div || divu || rem || remu || divw || divuw || remw || remuw }
+  def drainsFetch(): Bool = { ebreak || wfi || mpause }
+  def drainsLsu(): Bool   = { fencei || drainsFetch() }
+  // Currently identical to drainsLsu() since every instruction that drains fetch also drains LSU.
+  def isFency(): Bool = { drainsLsu() }
 
   // A conditional branch whose target offset has bit 1 set (inst[8]). The target is misaligned,
   // but the branch traps only if it is taken, which Bru decides.
@@ -202,12 +205,8 @@ class DecodedInstruction(p: Parameters) extends Bundle {
     isMisalignedBr()
   }
 
-  // Checks if an instruction is a jump or changes context switch. Instructions
-  // after these should not be executed on the same cycle.
-  def isJump(): Bool = {
-    jal || jalr || ebreak || ecall || mpause ||
-    mret
-  }
+  // Checks if an instruction is an unconditional jump (jal/jalr).
+  def isJump(): Bool = { jal || jalr }
 
   def floatWritesRd(): Bool = { float.map(f => f.valid && f.bits.scalar_rd).getOrElse(false.B) }
   def floatReadsScalarRs1(): Bool = {
@@ -309,8 +308,9 @@ class DecodedInstruction(p: Parameters) extends Bundle {
 class Dispatch(p: Parameters) extends Module {
   val io = IO(new Bundle {
     // Core controls.
-    val halted    = Input(Bool())
-    val lsuActive = Input(Bool()) // lsu active
+    val halted      = Input(Bool())
+    val lsuActive   = Input(Bool()) // lsu active
+    val fetchActive = Input(Bool()) // fetch active
 
     val scoreboard = new Bundle {
       val regd = Input(UInt(32.W))
@@ -414,11 +414,12 @@ class DispatchV2(p: Parameters) extends Dispatch(p) {
   // Determine if there has been a jump in the instruction stream. This can
   // include instructions that trigger context switches. Treat fences as jumps
   // as well.
-  val isJump = decodedInsts.map(x => x.isJump() || x.isFency())
+  val isJump = decodedInsts.map(x => x.isJump() || x.ecall || x.mret || x.isFency())
   // NB: Only consumer of io.jump is ROB, for now.
-  // We really only want "normal" (e.g. not mret or ecall) control-flow instructions here,
-  // not things that also have interesting properties (like fences).
-  io.jump := decodedInsts.map(x => x.isJump() && !x.ecall && !x.mret)
+  // Only report jal/jalr as jumps to ROB (not ecall, mret, ebreak, or mpause), since ROB
+  // waits for a subsequent instruction to verify target continuity on isControlFlow entries
+  // and prefetch stops at non-continuing instructions.
+  io.jump := decodedInsts.map(_.isJump())
   val jumped = isJump.scan(false.B)(_ || _)
 
   // ---------------------------------------------------------------------------
@@ -508,8 +509,9 @@ class DispatchV2(p: Parameters) extends Dispatch(p) {
   }
 
   // ---------------------------------------------------------------------------
-  // Fence interlock
-  val fence = decodedInsts.map(x => x.isFency() && io.lsuActive)
+  // Fence interlocks
+  val drainLsuInterlock   = decodedInsts.map(x => !(x.drainsLsu() && io.lsuActive))
+  val drainFetchInterlock = decodedInsts.map(x => !(x.drainsFetch() && io.fetchActive))
 
   // ---------------------------------------------------------------------------
   // Slot 0 interlock
@@ -789,7 +791,8 @@ class DispatchV2(p: Parameters) extends Dispatch(p) {
       !floatReadAfterWrite(i) &&  // Avoid RAW hazards
       !floatWriteAfterWrite(i) && // Avoid WAW hazards
       !branchInterlock(i) &&      // Only branch/alu can be dispatched after a branch
-      !fence(i) &&                // Don't dispatch if fence interlocked
+      drainLsuInterlock(i) &&     // Don't dispatch if LSU drain interlocked
+      drainFetchInterlock(i) &&   // Don't dispatch if fetch drain interlocked
       slot0Interlock(i) &&        // Special instructions execute out of slot 0 only
       rvvConfigInterlock(i) &&    // Rvv interlock rules
       rvvVstartInterlock(i) &&    // Don't dispatch illegal vstart != 0

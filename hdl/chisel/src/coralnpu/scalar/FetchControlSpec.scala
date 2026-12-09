@@ -27,6 +27,8 @@ class FetchControlSpec extends AnyFreeSpec with ChiselSim {
     dut.reset.poke(false.B)
     dut.io.bufferRequest.nReady.poke(0.U)
     dut.io.csr.value(0).poke(0.U)
+    dut.io.iflush.valid.poke(false.B)
+    dut.io.iflush.bits.poke(0.U)
     dut.io.branch.valid.poke(false.B)
     dut.io.fetchData.valid.poke(false.B)
     dut.io.fetchAddr.ready.poke(false.B)
@@ -172,6 +174,43 @@ class FetchControlSpec extends AnyFreeSpec with ChiselSim {
         dut.io.fetchData.ready.expect(true.B)
         dut.io.bufferRequest.nValid.expect(8.U)
       }
+
+      // StopOnNonContinuing
+      {
+        resetDut(dut)
+        dut.io.csr.value(0).poke(0x20000000.U)
+        dut.clock.step()
+
+        dut.io.bufferRequest.nReady.poke(8.U)
+        // Slot 0 = nop (0x00000013), Slot 1 = ebreak (0x00100073), Slot 2 = jal (0x0200006f)
+        dut.io.fetchData.valid.poke(true.B)
+        dut.io.fetchData.bits.addr.poke(0x20000000.U)
+        for (i <- 0 until dut.io.fetchData.bits.inst.length) {
+          dut.io.fetchData.bits.inst(i).poke("x00000013".U)
+        }
+        dut.io.fetchData.bits.inst(1).poke("x00100073".U) // ebreak
+        dut.io.fetchData.bits.inst(2).poke("x0200006f".U) // jal after ebreak must be suppressed
+        dut.io.bufferRequest.nValid.expect(2.U)
+        dut.io.flushTx.expect(true.B)
+        dut.io.fetchAddr.valid.expect(false.B)
+        dut.clock.step()
+
+        dut.io.fetchData.valid.poke(false.B)
+        // Fetch remains stopped after ebreak commits
+        dut.io.inFlightValid.expect(false.B)
+        dut.io.flushTx.expect(true.B)
+        dut.io.fetchAddr.valid.expect(false.B)
+
+        // An iflush (e.g. wakeup / fence.i) clears fetchStopped and resumes fetch
+        dut.io.iflush.valid.poke(true.B)
+        dut.io.iflush.bits.poke(0x20000008.U)
+        dut.clock.step()
+        dut.io.iflush.valid.poke(false.B)
+        dut.io.fetchAddr.valid.expect(true.B)
+        dut.io.fetchAddr.bits.expect(0x20000008.U)
+        dut.clock.step()
+        dut.io.inFlightValid.expect(true.B)
+      }
     }
   }
 
@@ -234,6 +273,42 @@ class FetchControlSpec extends AnyFreeSpec with ChiselSim {
         dut.clock.step()
         dut.io.debug_pc.valid.poke(false.B)
         dut.io.nextPc.expect(0x2000030c.U)
+      }
+
+      // DrainOnStop
+      {
+        resetFetch(0x20000000.U)
+        dut.clock.step()
+        dut.io.tlul.a.valid.expect(true.B)
+        dut.io.active.expect(true.B)
+        // Accept fetch 0 (source=0)
+        dut.io.tlul.a.ready.poke(true.B)
+        dut.clock.step()
+        // Accept speculative fetch 1 (source=1) while returning fetch 0 (ebreak in slot 0)
+        dut.io.tlul.a.valid.expect(true.B)
+        dut.io.tlul.d.valid.poke(true.B)
+        dut.io.tlul.d.bits.source.poke(0.U)
+        dut.io.tlul.d.bits.data.poke("x00100073".U) // ebreak
+        dut.io.tlul.d.bits.error.poke(false.B)
+        dut.clock.step()
+        dut.io.tlul.a.ready.poke(false.B)
+        dut.io.tlul.d.valid.poke(false.B)
+        // Fetch 0 commits to instructionBuffer with ebreak -> fetchStopped blocks new fetches,
+        // while speculative fetch 1 keeps io.active high until its response arrives.
+        dut.io.tlul.a.valid.expect(false.B)
+        dut.io.active.expect(true.B)
+        dut.clock.step()
+        dut.io.tlul.a.valid.expect(false.B)
+        dut.io.active.expect(true.B)
+        // Returning tlul.d for fetch 1 drains the in-flight transaction and clears io.active
+        dut.io.tlul.d.valid.poke(true.B)
+        dut.io.tlul.d.bits.source.poke(1.U)
+        dut.io.tlul.d.bits.data.poke(0.U)
+        dut.io.tlul.d.bits.error.poke(false.B)
+        dut.clock.step()
+        dut.io.tlul.d.valid.poke(false.B)
+        dut.io.tlul.a.valid.expect(false.B)
+        dut.io.active.expect(false.B)
       }
     }
   }

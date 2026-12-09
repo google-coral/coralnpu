@@ -82,7 +82,6 @@ class RetirementBuffer(p: Parameters, mini: Boolean = false) extends Module {
     // Target storage removed in favor of linkOk check for area optimization
     val linkOk       = Bool()
     val isEcall      = Bool()
-    val isMpause     = Bool()
     val isTile       = Bool()
     val isMtypeWrite = Bool()
   }
@@ -208,7 +207,6 @@ class RetirementBuffer(p: Parameters, mini: Boolean = false) extends Module {
     instr.resetsVstart  := resetsVstart
     instr.linkOk        := linkOk
     instr.isEcall       := (finst.inst === 0x73.U)
-    instr.isMpause      := (finst.inst === 0x08000073.U)
     instr.isTile        := isTile
     instr.isMtypeWrite  := (if (p.enableVme) RvvCompressedInstruction.writesMtype(finst.inst)
                            else false.B)
@@ -678,13 +676,12 @@ class RetirementBuffer(p: Parameters, mini: Boolean = false) extends Module {
 
     // Only allow new data/cf updates if the entry is actually valid in instBuffer
     val newCfDone = validBufferEntry && cfReady
-    val isMpause  = bufferEntry.isMpause
     // Control-flow instructions only trap if their target check fails (!cfMatch).
     // Subsequent decode faults (noFire0Fault) are enqueued as their own buffer entries
     // and retire independently at slot 0 rather than being attributed to the preceding jump.
     val currentTrap = resultBuffer(
       i
-    ).bits.trap || faultingInstr || (validBufferEntry && bufferEntry.trap) || (validBufferEntry && isControlFlow && newCfDone && !cfMatch && !isMpause)
+    ).bits.trap || faultingInstr || (validBufferEntry && bufferEntry.trap) || (validBufferEntry && isControlFlow && newCfDone && !cfMatch)
 
     val trapReady =
       bufferEntry.trap || (isControlFlow && newCfDone) || (faultingInstr && (!bufferEntry.isVector || isRvvFault))

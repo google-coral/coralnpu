@@ -8,6 +8,8 @@ object DispatchTestUtils {
   def initialize(dut: DispatchV2, p: Parameters): Unit = {
     dut.io.halted.poke(false.B)
     dut.io.interlock.poke(false.B)
+    dut.io.lsuActive.poke(false.B)
+    dut.io.fetchActive.poke(false.B)
     dut.io.scoreboard.regd.poke(0.U)
     dut.io.scoreboard.comb.poke(0.U)
     dut.io.lsuQueueCapacity.poke(p.instructionLanes.U)

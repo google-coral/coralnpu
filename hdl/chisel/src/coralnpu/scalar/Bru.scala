@@ -186,7 +186,8 @@ class Bru(p: Parameters, first: Boolean) extends Module {
 
   // This mux contains the subset of ops that are only emitted in pipeline slot 0.
   val interrupt_taken = if (first) {
-    val interruptible = !op.isOneOf(BruOp.ECALL, BruOp.MRET, BruOp.EBREAK, BruOp.FAULT)
+    val interruptible =
+      !op.isOneOf(BruOp.ECALL, BruOp.MRET, BruOp.EBREAK, BruOp.MPAUSE, BruOp.FAULT)
     stateReg.valid && io.csr.get.out.interrupt && interruptible
   } else { false.B }
 
