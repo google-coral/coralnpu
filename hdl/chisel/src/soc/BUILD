@@ -177,13 +177,14 @@ verilator_cocotb_model(
 )
 
 # Highmem defined to be 1024kB itcm and 1024kB dtcm at this time.
-# CSR base address set to 0x200000 for highmem or any non default itcm size
-# (default itcm size is itcm 8 / dtcm 32)
+# CSR base address set to 0x200000 via --memoryMap highmem.
 chisel_cc_library(
     name = "coralnpu_chisel_subsystem_highmem_cc_library",
     chisel_lib = ":coralnpu_chisel_subsystem_lib",
     emit_class = "coralnpu.soc.CoralNPUChiselSubsystemEmitter",
     gen_flags = [
+        "--memoryMap",
+        "highmem",
         "--itcmSizeKBytes",
         "1024",
         "--dtcmSizeKBytes",
@@ -206,6 +207,8 @@ chisel_cc_library(
     chisel_lib = ":coralnpu_chisel_subsystem_lib",
     emit_class = "coralnpu.soc.CoralNPUChiselSubsystemMatrixEmitter",
     gen_flags = [
+        "--memoryMap",
+        "highmem",
         "--itcmSizeKBytes",
         "1024",
         "--dtcmSizeKBytes",
@@ -220,6 +223,8 @@ chisel_cc_library(
     chisel_lib = ":coralnpu_chisel_subsystem_lib",
     emit_class = "coralnpu.soc.CoralNPUChiselSubsystemEmitter",
     gen_flags = [
+        "--memoryMap",
+        "highmem",
         "--itcmSizeKBytes",
         "512",
         "--dtcmSizeKBytes",
@@ -235,6 +240,8 @@ chisel_cc_library(
     emit_class = "coralnpu.soc.CoralNPUChiselSubsystemEmitter",
     gen_flags = [
         "--enableTestHarness",
+        "--memoryMap",
+        "highmem",
         "--itcmSizeKBytes",
         "1024",
         "--dtcmSizeKBytes",
@@ -260,6 +267,8 @@ chisel_cc_library(
     chisel_lib = ":coralnpu_chisel_subsystem_lib",
     emit_class = "coralnpu.soc.CoralNPUChiselSubsystemEmitter",
     gen_flags = [
+        "--memoryMap",
+        "highmem",
         "--itcmSizeKBytes",
         "1024",
         "--dtcmSizeKBytes",
@@ -279,6 +288,8 @@ chisel_cc_library(
     emit_class = "coralnpu.soc.CoralNPUChiselSubsystemEmitter",
     gen_flags = [
         "--enableTestHarness",
+        "--memoryMap",
+        "highmem",
         "--itcmSizeKBytes",
         "1024",
         "--dtcmSizeKBytes",

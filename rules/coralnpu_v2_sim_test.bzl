@@ -134,6 +134,8 @@ def coralnpu_v2_sim_test(
             kwargs["itcm_size_kbytes"] = 1024
         if "dtcm_size_kbytes" not in kwargs:
             kwargs["dtcm_size_kbytes"] = 1024
+    if "memory_map" not in kwargs:
+        kwargs["memory_map"] = "highmem" if highmem else "default"
 
     coralnpu_v2_binary(name = binary_name, srcs = srcs, tags = tags + ["manual"], **kwargs)
 

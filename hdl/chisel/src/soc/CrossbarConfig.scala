@@ -15,8 +15,10 @@
 package coralnpu.soc
 
 import chisel3._
-import coralnpu.Parameters
+import coralnpu.MemoryMap
+import coralnpu.MemoryRegions
 import coralnpu.MemorySize
+import coralnpu.Parameters
 
 /** A simple case class for defining memory regions.
   *
@@ -66,13 +68,18 @@ case class DeviceConfig(
 object CrossbarConfig {
   def apply(
     itcmSize: MemorySize = MemorySize.fromKBytes(Parameters.itcmSizeKBytesDefault),
-    dtcmSize: MemorySize = MemorySize.fromKBytes(Parameters.dtcmSizeKBytesDefault)
+    dtcmSize: MemorySize = MemorySize.fromKBytes(Parameters.dtcmSizeKBytesDefault),
+    memoryMap: MemoryMap = MemoryMap.Default
   ): CrossbarConfig = {
-    new CrossbarConfig(itcmSize, dtcmSize)
+    new CrossbarConfig(itcmSize, dtcmSize, memoryMap)
   }
 }
 
-class CrossbarConfig(itcmSize: MemorySize, dtcmSize: MemorySize) {
+class CrossbarConfig(
+  itcmSize: MemorySize,
+  dtcmSize: MemorySize,
+  val memoryMap: MemoryMap = MemoryMap.Default
+) {
   // List of all host (master) interfaces.
   def hosts(enableTestHarness: Boolean): Seq[HostConfig] = {
     val baseHosts = Seq(
@@ -91,26 +98,10 @@ class CrossbarConfig(itcmSize: MemorySize, dtcmSize: MemorySize) {
     }
   }
 
-  val coralnpu_ranges = {
-    val defaultItcmSize = MemorySize.fromKBytes(Parameters.itcmSizeKBytesDefault)
-    val defaultDtcmSize = MemorySize.fromKBytes(Parameters.dtcmSizeKBytesDefault)
-
-    if (itcmSize == defaultItcmSize && dtcmSize == defaultDtcmSize) {
-      // Default configuration
-      Seq(
-        AddressRange(0x00000000, 0x00002000), // 8kB ITCM
-        AddressRange(0x00010000, 0x00008000), // 32kB DTCM
-        AddressRange(0x00030000, 0x00001000)  // 4kB peripheral space (default peripheral address)
-      )
-    } else {
-      // Custom configuration
-      Seq(
-        AddressRange(0x00000000, itcmSize.bytes),
-        AddressRange(0x00100000, dtcmSize.bytes),
-        AddressRange(0x00200000, 0x00001000) // 4kB peripheral space (custom peripheral address)
-      )
+  val coralnpu_ranges =
+    MemoryRegions.forMap(memoryMap, itcmSize.kBytes, dtcmSize.kBytes).map { r =>
+      AddressRange(r.memStart, r.memSize)
     }
-  }
 
   // List of all device (slave) interfaces with their address maps.
   val devices = Seq(

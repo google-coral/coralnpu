@@ -14,20 +14,34 @@
 
 """Rules for generating linker scripts."""
 
+_MEMORY_MAP_CONFIG = {
+    "default": struct(dtcm_origin = "0x00010000", itcm_max_kbytes = 64, dtcm_max_kbytes = 128),
+    "highmem": struct(dtcm_origin = "0x00100000", itcm_max_kbytes = 1024, dtcm_max_kbytes = 1024),
+}
+
 def _generate_linker_script_impl(ctx):
     """Implementation for the generate_linker_script rule."""
     output_script = ctx.outputs.out
     template = ctx.file.src
 
-    # Default ITCM size is 8KB, DTCM is 32KB.
-    # From //hdl/chisel/src/coralnpu:Parameters.scala
-    itcm_size_kbytes_default = 8
-    dtcm_size_kbytes_default = 32
-    dtcm_origin_default = "0x00010000"
-    dtcm_origin_highmem = "0x00100000"
-    dtcm_origin = dtcm_origin_default
-    if ctx.attr.itcm_size_kbytes != itcm_size_kbytes_default or ctx.attr.dtcm_size_kbytes != dtcm_size_kbytes_default:
-        dtcm_origin = dtcm_origin_highmem
+    memory_map = ctx.attr.memory_map
+    map_cfg = _MEMORY_MAP_CONFIG[memory_map]
+    itcm_kb = ctx.attr.itcm_size_kbytes
+    dtcm_kb = ctx.attr.dtcm_size_kbytes
+    if itcm_kb < 0 or itcm_kb > map_cfg.itcm_max_kbytes:
+        fail("itcm_size_kbytes ({}) must be in 0..{} for memory_map '{}'".format(
+            itcm_kb,
+            map_cfg.itcm_max_kbytes,
+            memory_map,
+        ))
+    if dtcm_kb < 1 or dtcm_kb > map_cfg.dtcm_max_kbytes:
+        fail("dtcm_size_kbytes ({}) must be in 1..{} for memory_map '{}'".format(
+            dtcm_kb,
+            map_cfg.dtcm_max_kbytes,
+            memory_map,
+        ))
+
+    dtcm_origin = map_cfg.dtcm_origin
 
     stack_size_bytes_default = 128
     stack_size = ctx.attr.stack_size_bytes if ctx.attr.stack_size_bytes else stack_size_bytes_default
@@ -47,8 +61,8 @@ def _generate_linker_script_impl(ctx):
         stack_start_spec = ". = ORIGIN(DTCM) + LENGTH(DTCM) - STACK_SIZE;"
 
     substitutions = {
-        "@@ITCM_LENGTH@@": str(ctx.attr.itcm_size_kbytes),
-        "@@DTCM_LENGTH@@": str(ctx.attr.dtcm_size_kbytes),
+        "@@ITCM_LENGTH@@": str(itcm_kb),
+        "@@DTCM_LENGTH@@": str(dtcm_kb),
         "@@DTCM_ORIGIN@@": dtcm_origin,
         "@@STACK_SIZE@@": str(stack_size),
         "@@HEAP_LOCATION@@": heap_location,
@@ -67,8 +81,9 @@ generate_linker_script = rule(
     attrs = {
         "src": attr.label(mandatory = True, allow_single_file = True),
         "out": attr.output(mandatory = True),
-        "itcm_size_kbytes": attr.int(mandatory = True),
+        "itcm_size_kbytes": attr.int(default = 0),
         "dtcm_size_kbytes": attr.int(mandatory = True),
+        "memory_map": attr.string(default = "default", values = ["default", "highmem"]),
         "stack_size_bytes": attr.int(default = 128),
         "heap_size": attr.string(default = ""),
         "heap_location": attr.string(default = "DTCM"),

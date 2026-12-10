@@ -18,6 +18,7 @@ import chisel3._
 import chisel3.util.{log2Ceil, MuxCase}
 import bus._
 import bus.TlulWidthBridge
+import coralnpu.MemoryMap
 import coralnpu.MemorySize
 
 /** A dynamically generated IO bundle for the CoralNPUXbar.
@@ -35,9 +36,10 @@ class CoralNPUXbarIO(
   val deviceParams: Seq[bus.TLULParameters],
   val enableTestHarness: Boolean,
   val itcmSize: MemorySize,
-  val dtcmSize: MemorySize
+  val dtcmSize: MemorySize,
+  val memoryMap: MemoryMap = MemoryMap.Default
 ) extends Bundle {
-  val cfg = CrossbarConfig(itcmSize, dtcmSize)
+  val cfg = CrossbarConfig(itcmSize, dtcmSize, memoryMap)
 
   // --- Host (Master) Ports ---
   val hosts = Flipped(new TLBundleMap(cfg.hosts(enableTestHarness).map(_.name).zip(hostParams)))
@@ -69,18 +71,21 @@ class CoralNPUXbar(
   val deviceParams: Seq[bus.TLULParameters],
   val enableTestHarness: Boolean,
   val itcmSize: MemorySize,
-  val dtcmSize: MemorySize
+  val dtcmSize: MemorySize,
+  val memoryMap: MemoryMap = MemoryMap.Default
 ) extends Module {
   override val desiredName = if (enableTestHarness) "CoralNPUXbarTestHarness" else "CoralNPUXbar"
   // Load the single source of truth for the crossbar configuration.
-  val cfg = CrossbarConfig(itcmSize, dtcmSize)
+  val cfg = CrossbarConfig(itcmSize, dtcmSize, memoryMap)
 
   // Create simple maps from name to index for easy port access.
   val hostMap   = cfg.hosts(enableTestHarness).map(_.name).zipWithIndex.toMap
   val deviceMap = cfg.devices.map(_.name).zipWithIndex.toMap
 
   // Instantiate the dynamically generated IO bundle.
-  val io = IO(new CoralNPUXbarIO(hostParams, deviceParams, enableTestHarness, itcmSize, dtcmSize))
+  val io = IO(
+    new CoralNPUXbarIO(hostParams, deviceParams, enableTestHarness, itcmSize, dtcmSize, memoryMap)
+  )
 
   // Find all unique clock domains from the config, excluding the main one.
   val asyncDeviceDomains = cfg.devices.map(_.clockDomain).distinct.filter(_ != "main")

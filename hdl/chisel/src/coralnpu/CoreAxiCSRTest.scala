@@ -663,6 +663,38 @@ class CoreAxiInstructionFetchSpec extends AnyFreeSpec with ChiselSim {
     assert(jsonHighmem.contains("\"itcmSizeBytes\": 1048576"))
     assert(jsonHighmem.contains("\"dtcmBaseAddr\": 1048576"))
     assert(jsonHighmem.contains("\"dtcmSizeBytes\": 1048576"))
+
+    assert(MemoryMap.parse("default") == MemoryMap.Default)
+    assert(MemoryMap.parse("HIGHMEM") == MemoryMap.Highmem)
+    intercept[IllegalArgumentException] {
+      MemoryMap.parse("invalid")
+    }
+
+    val defaultCustom = MemoryRegions.forMap(MemoryMap.Default, 16, 64)
+    assert(defaultCustom.find(_.memType == MemoryRegionType.IMEM).get.memStart == 0x00000000)
+    assert(defaultCustom.find(_.memType == MemoryRegionType.IMEM).get.memSize == 16 * 1024)
+    assert(defaultCustom.find(_.memType == MemoryRegionType.DMEM).get.memStart == 0x00010000)
+    assert(defaultCustom.find(_.memType == MemoryRegionType.DMEM).get.memSize == 64 * 1024)
+    assert(defaultCustom.find(_.memType == MemoryRegionType.Peripheral).get.memStart == 0x00030000)
+
+    val highmemSmall = MemoryRegions.forMap(MemoryMap.Highmem, 8, 32)
+    assert(highmemSmall.find(_.memType == MemoryRegionType.DMEM).get.memStart == 0x00100000)
+    assert(highmemSmall.find(_.memType == MemoryRegionType.DMEM).get.memSize == 32 * 1024)
+    assert(highmemSmall.find(_.memType == MemoryRegionType.Peripheral).get.memStart == 0x00200000)
+
+    val noItcmDefault = MemoryRegions.forMap(MemoryMap.Default, 1024, 32, includeItcm = false)
+    assert(noItcmDefault.find(_.memType == MemoryRegionType.IMEM).isEmpty)
+    assert(noItcmDefault.find(_.memType == MemoryRegionType.DMEM).get.memStart == 0x00010000)
+
+    intercept[IllegalArgumentException] {
+      MemoryRegions.forMap(MemoryMap.Default, 128, 32)
+    }
+    intercept[IllegalArgumentException] {
+      MemoryRegions.forMap(MemoryMap.Default, 8, 256)
+    }
+    intercept[IllegalArgumentException] {
+      MemoryRegions.forMap(MemoryMap.Highmem, 2048, 32)
+    }
   }
 
   "CoreAxi elaborates with enableAxiInstructionFetch false" in {

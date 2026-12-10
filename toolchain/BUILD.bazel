@@ -35,6 +35,7 @@ generate_linker_script(
     out = "coralnpu_tcm_highmem.ld",
     dtcm_size_kbytes = 1024,  # Highmem
     itcm_size_kbytes = 1024,  # Highmem
+    memory_map = "highmem",
 )
 
 filegroup(

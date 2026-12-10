@@ -642,6 +642,7 @@ chisel_cc_library(
         "--enableZfbfmin=True",
         "--moduleName=CoreMini",
         "--useAxi",
+        "--memoryMap=highmem",
         "--itcmSizeKBytes=1024",
         "--dtcmSizeKBytes=1024",
     ],
@@ -665,6 +666,7 @@ chisel_cc_library(
         "--enableZfbfmin=True",
         "--moduleName=CoreMini",
         "--useAxi",
+        "--memoryMap=highmem",
         "--itcmSizeKBytes=512",
         "--dtcmSizeKBytes=512",
     ],
@@ -769,6 +771,7 @@ template_rule(
             ],
             "gen_flags": [
                 "--moduleName=RvvCoreMini",
+                "--memoryMap=highmem",
                 "--itcmSizeKBytes=1024",
                 "--dtcmSizeKBytes=1024",
                 # Highmem naming is handled in Core.scala
@@ -783,6 +786,7 @@ template_rule(
             ],
             "gen_flags": [
                 "--moduleName=RvvCoreMini",
+                "--memoryMap=highmem",
                 "--itcmSizeKBytes=512",
                 "--dtcmSizeKBytes=512",
             ] + RVV_CORE_MINI_AXI_COMMON_GEN_FLAGS,
@@ -847,6 +851,7 @@ template_rule(
             ],
             "gen_flags": [
                 "--moduleName=VmeCoreMini",
+                "--memoryMap=highmem",
                 "--itcmSizeKBytes=1024",
                 "--dtcmSizeKBytes=1024",
             ] + VME_CORE_MINI_AXI_COMMON_GEN_FLAGS,
@@ -863,6 +868,7 @@ template_rule(
             "gen_flags": [
                 "--moduleName=VmeCoreMiniVerification",
                 "--enableVerification=True",
+                "--memoryMap=highmem",
                 "--itcmSizeKBytes=1024",
                 "--dtcmSizeKBytes=1024",
             ] + VME_CORE_MINI_AXI_COMMON_GEN_FLAGS,

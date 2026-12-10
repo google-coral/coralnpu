@@ -150,6 +150,7 @@ chisel_determinism_test(
 # Production target for VmeCoreMiniAxi with 8kB ITCM and 128kB DTCM (verification disabled)
 VME_CORE_MINI_ITCM8KB_DTCM128KB_AXI_PROD_GEN_FLAGS = [
     "--moduleName=VmeCoreMini",  # Generates VmeCoreMini_ITCM8KB_DTCM128KBAxi module
+    "--memoryMap=highmem",
     "--itcmSizeKBytes=8",
     "--dtcmSizeKBytes=128",
 ] + VME_CORE_MINI_AXI_COMMON_GEN_FLAGS

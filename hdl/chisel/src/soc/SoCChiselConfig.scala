@@ -1,7 +1,7 @@
 package coralnpu.soc
 
 import chisel3.Data
-import coralnpu.{DmReqOp, DmRspOp, MemoryRegion, MemoryRegions, MemorySize, Parameters}
+import coralnpu.{DmReqOp, DmRspOp, MemoryMap, MemoryRegion, MemoryRegions, MemorySize, Parameters}
 
 // --- External Port Definitions ---
 
@@ -121,25 +121,28 @@ object SoCChiselConfig {
     itcmSize: MemorySize = MemorySize.fromKBytes(Parameters.itcmSizeKBytesDefault),
     dtcmSize: MemorySize = MemorySize.fromKBytes(Parameters.dtcmSizeKBytesDefault),
     xlen: Int = 32,
-    enableVme: Boolean = false
+    enableVme: Boolean = false,
+    memoryMap: MemoryMap = MemoryMap.Default
   ): SoCChiselConfig = {
-    new SoCChiselConfig(itcmSize, dtcmSize, xlen, enableVme)
+    new SoCChiselConfig(itcmSize, dtcmSize, xlen, enableVme, memoryMap)
   }
 }
 
 class SoCChiselMatrixConfig(
   itcmSize: MemorySize,
   dtcmSize: MemorySize,
-  xlen: Int = 32
-) extends SoCChiselConfig(itcmSize, dtcmSize, xlen, enableVme = true)
+  xlen: Int = 32,
+  memoryMap: MemoryMap = MemoryMap.Default
+) extends SoCChiselConfig(itcmSize, dtcmSize, xlen, enableVme = true, memoryMap = memoryMap)
 
 object SoCChiselMatrixConfig {
   def apply(
     itcmSize: MemorySize = MemorySize.fromKBytes(Parameters.itcmSizeKBytesDefault),
     dtcmSize: MemorySize = MemorySize.fromKBytes(Parameters.dtcmSizeKBytesDefault),
-    xlen: Int = 32
+    xlen: Int = 32,
+    memoryMap: MemoryMap = MemoryMap.Default
   ): SoCChiselMatrixConfig = {
-    new SoCChiselMatrixConfig(itcmSize, dtcmSize, xlen)
+    new SoCChiselMatrixConfig(itcmSize, dtcmSize, xlen, memoryMap)
   }
 }
 
@@ -147,21 +150,13 @@ class SoCChiselConfig(
   itcmSize: MemorySize,
   dtcmSize: MemorySize,
   val xlen: Int = 32,
-  val enableVme: Boolean = false
+  val enableVme: Boolean = false,
+  val memoryMap: MemoryMap = MemoryMap.Default
 ) {
   // --- Memory Map ---
-  val memoryRegions = {
-    val defaultItcmSize = MemorySize.fromKBytes(Parameters.itcmSizeKBytesDefault)
-    val defaultDtcmSize = MemorySize.fromKBytes(Parameters.dtcmSizeKBytesDefault)
+  val memoryRegions = MemoryRegions.forMap(memoryMap, itcmSize.kBytes, dtcmSize.kBytes)
 
-    if (itcmSize == defaultItcmSize && dtcmSize == defaultDtcmSize) {
-      MemoryRegions.default
-    } else {
-      MemoryRegions.highmem(itcmSize.kBytes, dtcmSize.kBytes)
-    }
-  }
-
-  val crossbar = CrossbarConfig(itcmSize, dtcmSize)
+  val crossbar = CrossbarConfig(itcmSize, dtcmSize, memoryMap)
   val modules  = Seq(
     ChiselModuleConfig(
       name = "rvv_core",

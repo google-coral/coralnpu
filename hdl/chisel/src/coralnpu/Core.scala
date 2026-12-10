@@ -76,11 +76,12 @@ class Core(p: Parameters, moduleName: String) extends Module with RequireAsyncRe
 }
 
 object EmitCore extends App {
-  val p          = new Parameters
-  var moduleName = "Core"
-  var chiselArgs = List[String]()
-  var useAxi     = false
-  var useTlul    = false
+  val p                    = new Parameters
+  var moduleName           = "Core"
+  var chiselArgs           = List[String]()
+  var useAxi               = false
+  var useTlul              = false
+  var memoryMap: MemoryMap = MemoryMap.Default
   for (arg <- args) {
     if (arg.startsWith("--enableAxiInstructionFetch")) {
       p.enableAxiInstructionFetch = arg.split("=")(1).toBoolean
@@ -111,12 +112,12 @@ object EmitCore extends App {
       p.rawExposeDebugPorts = arg.split("=")(1).toBoolean
     } else if (arg.startsWith("--lsuDataBits")) {
       p.lsuDataBits = arg.split("=")(1).toInt
-      // itcmSizeKBytes, and dtcmSizeKBytes replace highmem flag
-      // if highmem is needed, set both tcm sizes to 1024
     } else if (arg.startsWith("--itcmSizeKBytes")) {
       p.itcmSizeKBytes = arg.split("=")(1).toInt
     } else if (arg.startsWith("--dtcmSizeKBytes")) {
       p.dtcmSizeKBytes = arg.split("=")(1).toInt
+    } else if (arg.startsWith("--memoryMap=")) {
+      memoryMap = MemoryMap.parse(arg.split("=")(1))
     } else if (arg.startsWith("--useAxi")) {
       useAxi = true
     } else if (arg.startsWith("--useTlul")) {
@@ -128,28 +129,26 @@ object EmitCore extends App {
   assert(!(useAxi && useTlul))
   require(!p.enableVme || p.enableRvv, "--enableVme requires --enableRvv=True")
 
+  val isDefaultTcm =
+    memoryMap == MemoryMap.Default &&
+      p.itcmSizeKBytes == Parameters.itcmSizeKBytesDefault &&
+      p.dtcmSizeKBytes == Parameters.dtcmSizeKBytesDefault
+  val isHighmemTcm =
+    memoryMap == MemoryMap.Highmem &&
+      p.itcmSizeKBytes == Parameters.itcmSizeKBytesHighmem &&
+      p.dtcmSizeKBytes == Parameters.dtcmSizeKBytesHighmem
+
   val finalModuleName =
-    if (
-      p.itcmSizeKBytes == Parameters.itcmSizeKBytesDefault && p.dtcmSizeKBytes == Parameters.dtcmSizeKBytesDefault
-    ) {
+    if (isDefaultTcm) {
       moduleName
-    } else if (
-      p.itcmSizeKBytes == Parameters.itcmSizeKBytesHighmem && p.dtcmSizeKBytes == Parameters.dtcmSizeKBytesHighmem
-    ) {
+    } else if (isHighmemTcm) {
       s"${moduleName}Highmem"
     } else {
       s"${moduleName}_ITCM${p.itcmSizeKBytes}KB_DTCM${p.dtcmSizeKBytes}KB"
     }
 
   val memoryRegions = {
-    val baseRegions =
-      if (
-        p.itcmSizeKBytes == Parameters.itcmSizeKBytesDefault && p.dtcmSizeKBytes == Parameters.dtcmSizeKBytesDefault
-      ) {
-        MemoryRegions.default
-      } else {
-        MemoryRegions.highmem(p.itcmSizeKBytes, p.dtcmSizeKBytes)
-      }
+    val baseRegions = MemoryRegions.forMap(memoryMap, p.itcmSizeKBytes, p.dtcmSizeKBytes)
     if (p.enableDma) MemoryRegions.withDma(baseRegions) else baseRegions
   }
 

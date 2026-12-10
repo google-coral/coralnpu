@@ -41,19 +41,93 @@ class MemoryRegion(
 
 }
 
+sealed trait MemoryMap {
+  def name: String
+}
+
+object MemoryMap {
+  case object Default extends MemoryMap {
+    val name = "default"
+  }
+  case object Highmem extends MemoryMap {
+    val name = "highmem"
+  }
+
+  def parse(s: String): MemoryMap = s.toLowerCase match {
+    case "default" => Default
+    case "highmem" => Highmem
+    case other     =>
+      throw new IllegalArgumentException(
+        s"Invalid memory map '$other'. Valid values are 'default' or 'highmem'."
+      )
+  }
+}
+
 object MemoryRegions {
-  val default = Seq(
-    new MemoryRegion(0x0000000, 0x00002000, MemoryRegionType.IMEM),      // ITCM
-    new MemoryRegion(0x0010000, 0x00008000, MemoryRegionType.DMEM),      // DTCM
-    new MemoryRegion(0x0030000, 0x00001000, MemoryRegionType.Peripheral) // CSR
-  )
-  def highmem(itcmSizeKBytes: Int, dtcmSizeKBytes: Int) = Seq(
-    // The DTCM and CSR base addresses are deliberately offset in `highmem`
-    // to allow for varying size up to 1MB without affecting existing memory base addresses
-    new MemoryRegion(0x00000000, itcmSizeKBytes * 1024, MemoryRegionType.IMEM), // ITCM
-    new MemoryRegion(0x00100000, dtcmSizeKBytes * 1024, MemoryRegionType.DMEM), // DTCM
-    new MemoryRegion(0x00200000, 0x00001000, MemoryRegionType.Peripheral)       // CSR
-  )
+  val defaultItcmBase      = 0x00000000
+  val defaultDtcmBase      = 0x00010000
+  val defaultCsrBase       = 0x00030000
+  val defaultItcmMaxKBytes = 64
+  val defaultDtcmMaxKBytes = 128
+
+  // The DTCM and CSR base addresses are deliberately offset in `highmem`
+  // to allow for varying size up to 1MB without affecting existing memory base addresses.
+  val highmemItcmBase      = 0x00000000
+  val highmemDtcmBase      = 0x00100000
+  val highmemCsrBase       = 0x00200000
+  val highmemItcmMaxKBytes = 1024
+  val highmemDtcmMaxKBytes = 1024
+
+  val csrSizeBytes = 0x00001000
+
+  def forMap(
+    memoryMap: MemoryMap,
+    itcmSizeKBytes: Int,
+    dtcmSizeKBytes: Int,
+    includeItcm: Boolean = true
+  ): Seq[MemoryRegion] = {
+    val (itcmBase, dtcmBase, csrBase, itcmMaxKBytes, dtcmMaxKBytes) = memoryMap match {
+      case MemoryMap.Default =>
+        (
+          defaultItcmBase,
+          defaultDtcmBase,
+          defaultCsrBase,
+          defaultItcmMaxKBytes,
+          defaultDtcmMaxKBytes
+        )
+      case MemoryMap.Highmem =>
+        (
+          highmemItcmBase,
+          highmemDtcmBase,
+          highmemCsrBase,
+          highmemItcmMaxKBytes,
+          highmemDtcmMaxKBytes
+        )
+    }
+    require(
+      !includeItcm || (itcmSizeKBytes > 0 && itcmSizeKBytes <= itcmMaxKBytes),
+      s"itcmSizeKBytes ($itcmSizeKBytes) must be in 1..$itcmMaxKBytes for memory map ${memoryMap.name}"
+    )
+    require(
+      dtcmSizeKBytes > 0 && dtcmSizeKBytes <= dtcmMaxKBytes,
+      s"dtcmSizeKBytes ($dtcmSizeKBytes) must be in 1..$dtcmMaxKBytes for memory map ${memoryMap.name}"
+    )
+    Option
+      .when(includeItcm)(
+        new MemoryRegion(itcmBase, itcmSizeKBytes * 1024, MemoryRegionType.IMEM)
+      )
+      .toSeq ++ Seq(
+      new MemoryRegion(dtcmBase, dtcmSizeKBytes * 1024, MemoryRegionType.DMEM),
+      new MemoryRegion(csrBase, csrSizeBytes, MemoryRegionType.Peripheral)
+    )
+  }
+
+  val default: Seq[MemoryRegion] =
+    forMap(MemoryMap.Default, Parameters.itcmSizeKBytesDefault, Parameters.dtcmSizeKBytesDefault)
+
+  def highmem(itcmSizeKBytes: Int, dtcmSizeKBytes: Int): Seq[MemoryRegion] =
+    forMap(MemoryMap.Highmem, itcmSizeKBytes, dtcmSizeKBytes)
+
   def withDma(regions: Seq[MemoryRegion]): Seq[MemoryRegion] = {
     val csrRegion = regions.find(_.memType == MemoryRegionType.Peripheral).get
     regions :+ new MemoryRegion(csrRegion.memStart + 0x2000, 0x00001000, MemoryRegionType.Dma)

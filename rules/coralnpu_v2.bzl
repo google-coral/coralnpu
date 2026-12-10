@@ -223,6 +223,7 @@ def coralnpu_v2_binary(
         semihosting = False,
         itcm_size_kbytes = 8,
         dtcm_size_kbytes = 32,
+        memory_map = None,
         word_size = 32,
         linker_script = None,
         stack_size_bytes = 128,
@@ -243,6 +244,7 @@ def coralnpu_v2_binary(
       semihosting: Enable htif-style semihosting
       itcm_size_kbytes: Size of ITCM in KBytes.
       dtcm_size_kbytes: Size of DTCM in KBytes.
+      memory_map: Optional explicit memory map ("default" or "highmem").
       stack_size_bytes: Size of stack in bytes.
       heap_size: Size of heap (e.g. "1K", "128M").
       heap_location: Memory region for heap ("DTCM", "EXTMEM", "DDR").
@@ -273,6 +275,13 @@ def coralnpu_v2_binary(
         _DEFAULT_HEAP_SIZE = ""
         _DEFAULT_HEAP_LOCATION = "DTCM"
 
+        if memory_map != None:
+            resolved_memory_map = memory_map
+        elif itcm_size_kbytes != _DEFAULT_ITCM_SIZE_KBYTES or dtcm_size_kbytes != _DEFAULT_DTCM_SIZE_KBYTES:
+            resolved_memory_map = "highmem"
+        else:
+            resolved_memory_map = "default"
+
         linker_script_suffix = ""
         if itcm_size_kbytes != _DEFAULT_ITCM_SIZE_KBYTES or \
            dtcm_size_kbytes != _DEFAULT_DTCM_SIZE_KBYTES or \
@@ -286,6 +295,8 @@ def coralnpu_v2_binary(
                 heap_size,
                 heap_location,
             )
+        if memory_map != None:
+            linker_script_suffix += "_MEMMAP" + memory_map
 
         linker_script_name = name + linker_script_suffix + "_linker_script"
         linker_script_output_file = name + linker_script_suffix + ".ld"
@@ -296,6 +307,7 @@ def coralnpu_v2_binary(
             out = linker_script_output_file,
             itcm_size_kbytes = itcm_size_kbytes,
             dtcm_size_kbytes = dtcm_size_kbytes,
+            memory_map = resolved_memory_map,
             stack_size_bytes = stack_size_bytes,
             heap_size = heap_size,
             heap_location = heap_location,

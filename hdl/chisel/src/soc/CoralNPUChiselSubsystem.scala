@@ -3,6 +3,7 @@ package coralnpu.soc
 import chisel3._
 import bus._
 import coralnpu.Parameters
+import coralnpu.MemoryMap
 import coralnpu.MemorySize
 import coralnpu.CoreTlul
 import common.MuBi4
@@ -16,9 +17,10 @@ class CoralNPUChiselSubsystemIO(
   val itcmSize: MemorySize,
   val dtcmSize: MemorySize,
   val xlen: Int = 32,
-  val enableVme: Boolean = false
+  val enableVme: Boolean = false,
+  val memoryMap: MemoryMap = MemoryMap.Default
 ) extends Bundle {
-  val socConfig = SoCChiselConfig(itcmSize, dtcmSize, xlen, enableVme)
+  val socConfig = SoCChiselConfig(itcmSize, dtcmSize, xlen, enableVme, memoryMap)
   val cfg       = socConfig.crossbar
 
   // --- Clocks and Resets ---
@@ -110,18 +112,23 @@ class CoralNPUChiselSubsystem(
   val dtcmSize: MemorySize,
   val xlen: Int = 32,
   val moduleName: String = "",
-  val enableVme: Boolean = false
+  val enableVme: Boolean = false,
+  val memoryMap: MemoryMap = MemoryMap.Default
 ) extends RawModule {
   val testHarnessSuffix    = if (enableTestHarness) "TestHarness" else ""
   override val desiredName = {
     val xlenSuffix  = if (xlen == 32) "" else s"${xlen}"
     val defaultName =
       if (
-        itcmSize.kBytes == Parameters.itcmSizeKBytesDefault && dtcmSize.kBytes == Parameters.dtcmSizeKBytesDefault
+        memoryMap == MemoryMap.Default &&
+        itcmSize.kBytes == Parameters.itcmSizeKBytesDefault &&
+        dtcmSize.kBytes == Parameters.dtcmSizeKBytesDefault
       ) {
         s"CoralNPUChiselSubsystem$xlenSuffix"
       } else if (
-        itcmSize.kBytes == Parameters.itcmSizeKBytesHighmem && dtcmSize.kBytes == Parameters.dtcmSizeKBytesHighmem
+        memoryMap == MemoryMap.Highmem &&
+        itcmSize.kBytes == Parameters.itcmSizeKBytesHighmem &&
+        dtcmSize.kBytes == Parameters.dtcmSizeKBytesHighmem
       ) {
         s"CoralNPUChiselSubsystemHighmem$xlenSuffix"
       } else {
@@ -137,10 +144,11 @@ class CoralNPUChiselSubsystem(
       itcmSize,
       dtcmSize,
       xlen,
-      enableVme
+      enableVme,
+      memoryMap
     )
   )
-  val socConfig = SoCChiselConfig(itcmSize, dtcmSize, xlen, enableVme)
+  val socConfig = SoCChiselConfig(itcmSize, dtcmSize, xlen, enableVme, memoryMap)
   val cfg       = socConfig.crossbar
 
   /** A helper function to recursively traverse a Chisel Bundle and populate a map with the full
@@ -191,7 +199,16 @@ class CoralNPUChiselSubsystem(
 
     // --- 3. Instantiate xbar (with combined reset) ---
     val xbar = withClockAndReset(io.clk_i, (!combined_rst_n).asAsyncReset) {
-      Module(new CoralNPUXbar(hostParams, deviceParams, enableTestHarness, itcmSize, dtcmSize))
+      Module(
+        new CoralNPUXbar(
+          hostParams,
+          deviceParams,
+          enableTestHarness,
+          itcmSize,
+          dtcmSize,
+          memoryMap
+        )
+      )
     }
 
     // --- 4. Dynamic Module Instantiation helper (with combined reset) ---
@@ -524,34 +541,50 @@ class CoralNPUChiselSubsystem(
 import coralnpu.Parameters
 
 abstract class BaseCoralNPUChiselSubsystemEmitter {
-  def makeConfig(itcmSize: MemorySize, dtcmSize: MemorySize, xlen: Int): SoCChiselConfig
-  def defaultModuleName(itcmSize: MemorySize, dtcmSize: MemorySize, xlen: Int): String
+  def makeConfig(
+    itcmSize: MemorySize,
+    dtcmSize: MemorySize,
+    xlen: Int,
+    memoryMap: MemoryMap
+  ): SoCChiselConfig
+  def defaultModuleName(
+    itcmSize: MemorySize,
+    dtcmSize: MemorySize,
+    xlen: Int,
+    memoryMap: MemoryMap
+  ): String
 
   def main(args: Array[String]): Unit = {
     val enableTestHarness = args.contains("--enableTestHarness")
 
     // --- Parse command-line arguments for TCM sizes ---
-    var itcmSizeKBytes = Parameters.itcmSizeKBytesDefault // Default ITCM size in KBytes
-    var dtcmSizeKBytes = Parameters.dtcmSizeKBytesDefault // Default DTCM size in KBytes
-    var xlen           = 32
-    var moduleName     = ""
+    var itcmSizeKBytes       = Parameters.itcmSizeKBytesDefault // Default ITCM size in KBytes
+    var dtcmSizeKBytes       = Parameters.dtcmSizeKBytesDefault // Default DTCM size in KBytes
+    var xlen                 = 32
+    var moduleName           = ""
+    var memoryMap: MemoryMap = MemoryMap.Default
     args.sliding(2, 1).foreach {
       case Array("--itcmSizeKBytes", size) => itcmSizeKBytes = size.toInt
       case Array("--dtcmSizeKBytes", size) => dtcmSizeKBytes = size.toInt
       case Array("--xlen", size)           => xlen = size.toInt
       case Array("--moduleName", name)     => moduleName = name
+      case Array("--memoryMap", map)       => memoryMap = MemoryMap.parse(map)
       case _                               =>
+    }
+    args.find(_.startsWith("--memoryMap=")).foreach { arg =>
+      memoryMap = MemoryMap.parse(arg.split("=")(1))
     }
 
     val itcmSize  = MemorySize.fromKBytes(itcmSizeKBytes)
     val dtcmSize  = MemorySize.fromKBytes(dtcmSizeKBytes)
-    val socConfig = makeConfig(itcmSize, dtcmSize, xlen)
+    val socConfig = makeConfig(itcmSize, dtcmSize, xlen, memoryMap)
     if (moduleName.isEmpty) {
-      moduleName = defaultModuleName(itcmSize, dtcmSize, xlen)
+      moduleName = defaultModuleName(itcmSize, dtcmSize, xlen, memoryMap)
     }
 
-    val flagsWithValues = Set("--itcmSizeKBytes", "--dtcmSizeKBytes", "--xlen", "--moduleName")
-    val indicesToSkip   = args.zipWithIndex
+    val flagsWithValues =
+      Set("--itcmSizeKBytes", "--dtcmSizeKBytes", "--xlen", "--moduleName", "--memoryMap")
+    val indicesToSkip = args.zipWithIndex
       .collect {
         case (arg, idx) if flagsWithValues.contains(arg) => Seq(idx, idx + 1)
       }
@@ -562,7 +595,8 @@ abstract class BaseCoralNPUChiselSubsystemEmitter {
       case (arg, idx)
           if !indicesToSkip.contains(idx) &&
             !arg.startsWith("--enableTestHarness") &&
-            !arg.startsWith("--enableVme") =>
+            !arg.startsWith("--enableVme") &&
+            !arg.startsWith("--memoryMap=") =>
         arg
     }
 
@@ -583,7 +617,8 @@ abstract class BaseCoralNPUChiselSubsystemEmitter {
         dtcmSize,
         xlen,
         moduleName,
-        socConfig.enableVme
+        socConfig.enableVme,
+        memoryMap
       ),
       chiselArgs.toArray
     )
@@ -591,17 +626,31 @@ abstract class BaseCoralNPUChiselSubsystemEmitter {
 }
 
 object CoralNPUChiselSubsystemEmitter extends BaseCoralNPUChiselSubsystemEmitter {
-  override def makeConfig(itcmSize: MemorySize, dtcmSize: MemorySize, xlen: Int): SoCChiselConfig =
-    SoCChiselConfig(itcmSize, dtcmSize, xlen)
+  override def makeConfig(
+    itcmSize: MemorySize,
+    dtcmSize: MemorySize,
+    xlen: Int,
+    memoryMap: MemoryMap
+  ): SoCChiselConfig =
+    SoCChiselConfig(itcmSize, dtcmSize, xlen, memoryMap = memoryMap)
 
-  override def defaultModuleName(itcmSize: MemorySize, dtcmSize: MemorySize, xlen: Int): String = {
+  override def defaultModuleName(
+    itcmSize: MemorySize,
+    dtcmSize: MemorySize,
+    xlen: Int,
+    memoryMap: MemoryMap
+  ): String = {
     val xlenSuffix = if (xlen == 32) "" else s"${xlen}"
     if (
-      itcmSize.kBytes == Parameters.itcmSizeKBytesDefault && dtcmSize.kBytes == Parameters.dtcmSizeKBytesDefault
+      memoryMap == MemoryMap.Default &&
+      itcmSize.kBytes == Parameters.itcmSizeKBytesDefault &&
+      dtcmSize.kBytes == Parameters.dtcmSizeKBytesDefault
     ) {
       s"CoralNPUChiselSubsystem$xlenSuffix"
     } else if (
-      itcmSize.kBytes == Parameters.itcmSizeKBytesHighmem && dtcmSize.kBytes == Parameters.dtcmSizeKBytesHighmem
+      memoryMap == MemoryMap.Highmem &&
+      itcmSize.kBytes == Parameters.itcmSizeKBytesHighmem &&
+      dtcmSize.kBytes == Parameters.dtcmSizeKBytesHighmem
     ) {
       s"CoralNPUChiselSubsystemHighmem$xlenSuffix"
     } else {
@@ -611,17 +660,31 @@ object CoralNPUChiselSubsystemEmitter extends BaseCoralNPUChiselSubsystemEmitter
 }
 
 object CoralNPUChiselSubsystemMatrixEmitter extends BaseCoralNPUChiselSubsystemEmitter {
-  override def makeConfig(itcmSize: MemorySize, dtcmSize: MemorySize, xlen: Int): SoCChiselConfig =
-    SoCChiselMatrixConfig(itcmSize, dtcmSize, xlen)
+  override def makeConfig(
+    itcmSize: MemorySize,
+    dtcmSize: MemorySize,
+    xlen: Int,
+    memoryMap: MemoryMap
+  ): SoCChiselConfig =
+    SoCChiselMatrixConfig(itcmSize, dtcmSize, xlen, memoryMap)
 
-  override def defaultModuleName(itcmSize: MemorySize, dtcmSize: MemorySize, xlen: Int): String = {
+  override def defaultModuleName(
+    itcmSize: MemorySize,
+    dtcmSize: MemorySize,
+    xlen: Int,
+    memoryMap: MemoryMap
+  ): String = {
     val xlenSuffix = if (xlen == 32) "" else s"${xlen}"
     if (
-      itcmSize.kBytes == Parameters.itcmSizeKBytesDefault && dtcmSize.kBytes == Parameters.dtcmSizeKBytesDefault
+      memoryMap == MemoryMap.Default &&
+      itcmSize.kBytes == Parameters.itcmSizeKBytesDefault &&
+      dtcmSize.kBytes == Parameters.dtcmSizeKBytesDefault
     ) {
       s"CoralNPUChiselSubsystemMatrix$xlenSuffix"
     } else if (
-      itcmSize.kBytes == Parameters.itcmSizeKBytesHighmem && dtcmSize.kBytes == Parameters.dtcmSizeKBytesHighmem
+      memoryMap == MemoryMap.Highmem &&
+      itcmSize.kBytes == Parameters.itcmSizeKBytesHighmem &&
+      dtcmSize.kBytes == Parameters.dtcmSizeKBytesHighmem
     ) {
       s"CoralNPUChiselSubsystemMatrixHighmem$xlenSuffix"
     } else {
