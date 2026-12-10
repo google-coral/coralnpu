@@ -9,6 +9,10 @@ namespace coralnpu_v2::opt::vme {
 // Grouped convolutions and other types use TFLM reference kernel
 TFLMRegistration Register_CONV_2D();
 
+// DEPTHWISE_CONV_2D with one int8 input channel and constant int8 weights as equivalent CONV_2D
+// Others use sw/opt RVV depthwise kernel
+TFLMRegistration Register_DEPTHWISE_CONV_2D();
+
 }  // namespace coralnpu_v2::opt::vme
 
 #endif  // SW_OPT_VME_CONV_H_

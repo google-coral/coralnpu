@@ -43,6 +43,9 @@ struct DepthwiseConvCase {
 int TestDepthwiseConv(Rng &rng, const DepthwiseConvCase &c, const TFLMRegistration &optimized,
                       bool expect_faster, int tolerance);
 
+// Same for DEPTHWISE_CONV_2D, fixed shapes, then random ones with one input channel
+int TestDepthwiseShapes(Rng &rng, int (*test)(Rng &rng, const DepthwiseConvCase &c));
+
 struct FullyConnectedCase {
   int rows, depth, channels;
   bool per_channel, has_bias;

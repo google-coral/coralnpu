@@ -309,6 +309,74 @@ int TestDepthwiseConv(Rng &rng, const DepthwiseConvCase &c, const TFLMRegistrati
   return Compare(rng, data, tflite::Register_DEPTHWISE_CONV_2D(), optimized, &params);
 }
 
+int TestDepthwiseShapes(Rng &rng, int (*test)(Rng &rng, const DepthwiseConvCase &c)) {
+  constexpr TfLitePadding kSame   = kTfLitePaddingSame;
+  constexpr TfLitePadding kValid  = kTfLitePaddingValid;
+  const DepthwiseConvCase cases[] = {
+      // Layers of DS-CNN, person detection and MobileNet
+      {1, 25, 5, 64, 1, 3, 3, 1, 1, 1, kSame, kTfLiteActRelu},
+      {1, 48, 48, 8, 1, 3, 3, 1, 1, 1, kSame, kTfLiteActRelu6},
+      {1, 48, 48, 16, 1, 3, 3, 2, 2, 1, kSame, kTfLiteActRelu6},
+      {1, 3, 3, 256, 1, 3, 3, 1, 1, 1, kSame, kTfLiteActRelu6},
+      {1, 15, 15, 128, 1, 3, 3, 2, 2, 1, kValid, kTfLiteActRelu6},
+      {1, 96, 96, 1, 8, 3, 3, 2, 2, 1, kSame, kTfLiteActRelu6},
+      // 3x3 filters: channels that are no multiple of 16, odd sizes, batches, no bias, activations
+      {2, 7, 9, 24, 1, 3, 3, 1, 1, 1, kSame, kTfLiteActNone},
+      {2, 9, 7, 20, 1, 3, 3, 2, 2, 1, kSame, kTfLiteActReluN1To1},
+      {1, 9, 11, 8, 1, 3, 3, 2, 2, 1, kSame, kTfLiteActNone, false},
+      {1, 8, 10, 8, 1, 3, 3, 2, 2, 1, kSame, kTfLiteActNone},
+      {1, 10, 6, 16, 1, 3, 3, 1, 1, 1, kValid, kTfLiteActNone},
+      {1, 19, 9, 8, 1, 3, 3, 1, 1, 1, kValid, kTfLiteActNone},
+      // Filter as large as the input or larger
+      {1, 3, 3, 16, 1, 3, 3, 1, 1, 1, kValid, kTfLiteActNone},
+      {1, 1, 1, 8, 1, 3, 3, 1, 1, 1, kSame, kTfLiteActNone},
+      {1, 2, 2, 16, 1, 3, 3, 2, 2, 1, kSame, kTfLiteActNone},
+      {1, 1, 5, 32, 1, 3, 3, 1, 1, 1, kSame, kTfLiteActNone},
+      // Largest int16 pair sums, and weights that would overflow them
+      {1, 5, 5, 16, 1, 3, 3, 1, 1, 1, kValid, kTfLiteActNone, true, -127, true},
+      {1, 5, 5, 16, 1, 3, 3, 1, 1, 1, kValid, kTfLiteActNone, true, -128, true},
+      // Other channels, scales, filters, strides, dilations and multipliers
+      {1, 6, 7, 2, 1, 3, 3, 2, 2, 1, kSame, kTfLiteActNone},
+      {1, 6, 7, 17, 1, 3, 3, 1, 1, 1, kSame, kTfLiteActNone},
+      {1, 6, 7, 64, 1, 3, 3, 1, 1, 1, kSame, kTfLiteActNone, true, -127, false, true},
+      {1, 9, 9, 16, 1, 5, 5, 1, 1, 1, kSame, kTfLiteActNone},
+      {1, 9, 9, 16, 1, 3, 3, 1, 2, 1, kSame, kTfLiteActNone},
+      {1, 9, 9, 16, 1, 3, 3, 3, 3, 1, kSame, kTfLiteActNone},
+      {1, 9, 9, 16, 1, 3, 3, 1, 1, 2, kSame, kTfLiteActNone},
+      {1, 9, 9, 40, 2, 3, 3, 1, 1, 1, kSame, kTfLiteActNone},
+      // Filters larger than the output in one or both dimensions, padding larger than the output
+      {1, 7, 7, 8, 1, 7, 7, 1, 1, 1, kValid, kTfLiteActNone},
+      {1, 12, 3, 8, 1, 3, 3, 1, 1, 1, kValid, kTfLiteActNone},
+      {1, 1, 2, 8, 1, 7, 7, 1, 1, 1, kSame, kTfLiteActNone},
+      // One input channel runs as convolution: multipliers below and above a block, more rows than
+      // a padded band, more filter values than output channels
+      {1, 12, 12, 1, 40, 3, 3, 1, 1, 1, kSame, kTfLiteActNone, false},
+      {2, 9, 14, 1, 3, 5, 5, 1, 2, 2, kValid, kTfLiteActNone},
+      {2, 50, 7, 1, 20, 3, 3, 1, 1, 2, kSame, kTfLiteActNone},
+      {1, 9, 9, 1, 8, 4, 4, 1, 1, 2, kValid, kTfLiteActRelu},
+      {1, 12, 12, 1, 2, 12, 12, 1, 1, 1, kValid, kTfLiteActRelu},
+      {1, 9, 9, 1, 1, 5, 5, 1, 1, 1, kSame, kTfLiteActRelu},
+  };
+  int failures = 0;
+  for (const DepthwiseConvCase &c : cases) {
+    failures += test(rng, c);
+  }
+  for (int i = 0; i < 20; ++i) {
+    const DepthwiseConvCase c = {
+        rng.Uniform(1, 2),         rng.Uniform(1, 16),
+        rng.Uniform(1, 16),        1,
+        rng.Uniform(1, 40),        rng.Uniform(1, 5),
+        rng.Uniform(1, 5),         rng.Uniform(1, 3),
+        rng.Uniform(1, 3),         rng.Uniform(1, 2),
+        kPaddings[rng.Next() % 2], kActivations[rng.Next() % 4],
+        /*has_bias=*/true,         /*min_weight=*/-128,
+        /*extreme=*/false,         /*left_shift=*/i % 2 == 0,
+    };
+    failures += test(rng, c);
+  }
+  return failures;
+}
+
 int TestFullyConnected(Rng &rng, const FullyConnectedCase &c, const TFLMRegistration &optimized,
                        bool expect_faster) {
   Log("fully connected %dx%d -> %d, per-channel %d bias %d act %d outer %d keep dims %d: ", c.rows,
