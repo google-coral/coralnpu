@@ -56,10 +56,10 @@ void FoldZeroPoint(const int8_t *weights, int channels, int depth, const int32_t
 
 }  // namespace
 
-TfLiteStatus PrepareWeights(TfLiteContext *context, const TfLiteTensor *filter,
-                            const TfLiteTensor *bias, int channels, int depth,
-                            int32_t input_zero_point, const int32_t *multiplier,
-                            const int32_t *shift, bool per_channel, Weights *weights) {
+TfLiteStatus PrepareWeights(TfLiteContext *context, const int8_t *weights, const int32_t *bias,
+                            int channels, int depth, int32_t input_zero_point,
+                            const int32_t *multiplier, const int32_t *shift, bool per_channel,
+                            Weights *prepared) {
   const size_t copy_bytes = RhsCopyBytes(channels, depth);
   void *copy = copy_bytes > 0 ? context->AllocatePersistentBuffer(context, copy_bytes) : nullptr;
   auto *folded_bias = static_cast<int32_t *>(
@@ -68,11 +68,10 @@ TfLiteStatus PrepareWeights(TfLiteContext *context, const TfLiteTensor *filter,
   TF_LITE_ENSURE(context, (copy_bytes == 0 || copy != nullptr) && folded_bias != nullptr);
   // zero-pad and copy weights if depth does not match
   // weights[channels][depth] -> rhs[PaddedCols(channels)][PaddedDepth(depth)]
-  weights->rhs = PrepareRhs(filter->data.int8, channels, depth, static_cast<int8_t *>(copy));
+  prepared->rhs = PrepareRhs(weights, channels, depth, static_cast<int8_t *>(copy));
   // TFLM's input offset is the negated zero point
-  FoldZeroPoint(filter->data.int8, channels, depth, bias != nullptr ? bias->data.i32 : nullptr,
-                -input_zero_point, folded_bias);
-  weights->params = {folded_bias, multiplier, shift};
+  FoldZeroPoint(weights, channels, depth, bias, -input_zero_point, folded_bias);
+  prepared->params = {folded_bias, multiplier, shift};
   if (!per_channel) {
     // requantize indexes multiplier and shift by channel, repeat per-tensor values
     auto *broadcast = static_cast<int32_t *>(
@@ -80,8 +79,8 @@ TfLiteStatus PrepareWeights(TfLiteContext *context, const TfLiteTensor *filter,
     TF_LITE_ENSURE(context, broadcast != nullptr);
     std::fill_n(broadcast, channels, *multiplier);
     std::fill_n(broadcast + channels, channels, *shift);
-    weights->params.multiplier = broadcast;
-    weights->params.shift      = broadcast + channels;
+    prepared->params.multiplier = broadcast;
+    prepared->params.shift      = broadcast + channels;
   }
   return kTfLiteOk;
 }

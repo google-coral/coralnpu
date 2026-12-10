@@ -37,6 +37,8 @@ cc_library(
         ":gemm",
         ":kernel_util",
         "//sw/opt:rvv_opt",
+        "//sw/opt/litert-micro:depthwise_conv",
+        "//sw/opt/litert-micro:memory_util",
         "@tflite_micro//tensorflow/lite/micro:op_resolvers",
     ],
 )
