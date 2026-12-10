@@ -4,10 +4,13 @@
 
 #include <algorithm>
 
+#include "sw/opt/litert-micro/depthwise_conv.h"
+#include "sw/opt/litert-micro/memory_util.h"
 #include "sw/opt/rvv_opt.h"
 #include "sw/opt/vme/gemm.h"
 #include "sw/opt/vme/kernel_util.h"
 #include "tensorflow/lite/micro/kernels/conv.h"
+#include "tensorflow/lite/micro/kernels/depthwise_conv.h"
 #include "tensorflow/lite/micro/kernels/kernel_util.h"
 #include "tensorflow/lite/micro/micro_context.h"
 
@@ -57,17 +60,30 @@ struct Geometry {
   }
 };
 
-struct OpData {
-  // First member so tflite::ConvPrepare and reference kernel cast user_data to OpDataConv
-  tflite::OpDataConv reference;
+// weights.rhs.rows is null when VME path does not apply
+struct Conv {
   Weights weights;
   Geometry geometry;
   Layout layout;
   int scratch_index;  // LayoutRows(layout) lhs rows, then padded input
 };
 
+struct OpData {
+  // First member so tflite::ConvPrepare and reference kernel cast user_data to OpDataConv
+  tflite::OpDataConv reference;
+  Conv conv;
+};
+
+struct DepthwiseOpData {
+  // First member so sw/opt depthwise kernel casts user_data to it, and TFLM to its OpDataConv base
+  litert_micro::OpDataConvCustom fallback;
+  Conv conv;
+};
+
+// Params is TfLiteConvParams or TfLiteDepthwiseConvParams, filters are [*][filter_h][filter_w][*]
+template <typename Params>
 Geometry MakeGeometry(const TfLiteIntArray *input, const TfLiteIntArray *filter,
-                      const TfLiteIntArray *output, const TfLiteConvParams &params,
+                      const TfLiteIntArray *output, const Params &params,
                       const TfLitePaddingValues &padding) {
   Geometry g = {
       input->data[1],
@@ -136,65 +152,39 @@ void Im2col(const Geometry &g, const int8_t *source, int first, int rows, int8_t
   }
 }
 
-void *Init(TfLiteContext *context, const char *, size_t) {
-  return AllocateOpData(context, sizeof(OpData));
+// weights[channels][filter_h * filter_w * in_c] must outlive the op
+template <typename Params>
+TfLiteStatus PrepareConv(TfLiteContext *context, const TfLiteTensor *input,
+                         const TfLiteTensor *filter, const TfLiteTensor *output,
+                         const Params &params, const tflite::OpDataConv &reference,
+                         const int8_t *weights, const TfLiteTensor *bias, Conv *conv) {
+  const Geometry g =
+      MakeGeometry(input->dims, filter->dims, output->dims, params, reference.padding);
+  TF_LITE_ENSURE_STATUS(PrepareWeights(
+      context, weights, bias != nullptr ? bias->data.i32 : nullptr, output->dims->data[3],
+      g.Depth(), reference.input_zero_point, reference.per_channel_output_multiplier,
+      reference.per_channel_output_shift, /*per_channel=*/true, &conv->weights));
+  conv->geometry = g;
+  conv->layout   = BlockLayout(g.out_h * g.out_w, output->dims->data[3]);
+  return context->RequestScratchBufferInArena(
+      context, LayoutRows(conv->layout) * g.lhs_stride + g.PaddedBytes(), &conv->scratch_index);
 }
 
-TfLiteStatus Prepare(TfLiteContext *context, TfLiteNode *node) {
-  TF_LITE_ENSURE_OK(context, tflite::ConvPrepare(context, node));
-  auto *data                          = static_cast<OpData *>(node->user_data);
-  tflite::MicroContext *micro_context = tflite::GetMicroContext(context);
-  TfLiteTensor *input  = micro_context->AllocateTempInputTensor(node, tflite::kConvInputTensor);
-  TfLiteTensor *filter = micro_context->AllocateTempInputTensor(node, tflite::kConvWeightsTensor);
-  TfLiteTensor *bias   = micro_context->AllocateTempInputTensor(node, tflite::kConvBiasTensor);
-  TfLiteTensor *output = micro_context->AllocateTempOutputTensor(node, tflite::kConvOutputTensor);
+// Input and output are tensors 0 of both CONV_2D and DEPTHWISE_CONV_2D
+void EvalConv(TfLiteContext *context, TfLiteNode *node, const Conv &conv,
+              const tflite::OpDataConv &reference) {
+  const TfLiteEvalTensor *input = tflite::micro::GetEvalInput(context, node, 0);
+  TfLiteEvalTensor *output      = tflite::micro::GetEvalOutput(context, node, 0);
+  const Geometry &g             = conv.geometry;
+  const int batches             = input->dims->data[0];
+  const int pixels              = g.out_h * g.out_w;
+  const int channels            = output->dims->data[3];
+  const int depth_steps         = PaddedDepth(g.Depth()) / kDepthAlign;
 
-  // Reference prepare already checked input and output types match
-  // Use optimized path only for ungrouped convolutions, int8 input, and constant weights and bias
-  if (filter->dims->data[3] == input->dims->data[3] &&
-      Int8WithConstantWeights(context, node, input, filter, tflite::kConvWeightsTensor, bias,
-                              tflite::kConvBiasTensor)) {
-    const Geometry g = MakeGeometry(input->dims, filter->dims, output->dims,
-                                    *static_cast<const TfLiteConvParams *>(node->builtin_data),
-                                    data->reference.padding);
-    TF_LITE_ENSURE_STATUS(PrepareWeights(
-        context, filter, bias, filter->dims->data[0], g.Depth(), data->reference.input_zero_point,
-        data->reference.per_channel_output_multiplier, data->reference.per_channel_output_shift,
-        /*per_channel=*/true, &data->weights));
-    data->geometry = g;
-    data->layout   = BlockLayout(g.out_h * g.out_w, filter->dims->data[0]);
-    TF_LITE_ENSURE_STATUS(context->RequestScratchBufferInArena(
-        context, LayoutRows(data->layout) * g.lhs_stride + g.PaddedBytes(), &data->scratch_index));
-  }
-
-  micro_context->DeallocateTempTfLiteTensor(input);
-  micro_context->DeallocateTempTfLiteTensor(filter);
-  if (bias != nullptr) {
-    micro_context->DeallocateTempTfLiteTensor(bias);
-  }
-  micro_context->DeallocateTempTfLiteTensor(output);
-  return kTfLiteOk;
-}
-
-TfLiteStatus Eval(TfLiteContext *context, TfLiteNode *node) {
-  const auto &data = *static_cast<const OpData *>(node->user_data);
-  if (data.weights.rhs.rows == nullptr) {  // fallback to reference implementation
-    return tflite::Register_CONV_2D().invoke(context, node);
-  }
-
-  const TfLiteEvalTensor *input =
-      tflite::micro::GetEvalInput(context, node, tflite::kConvInputTensor);
-  TfLiteEvalTensor *output = tflite::micro::GetEvalOutput(context, node, tflite::kConvOutputTensor);
-  const Geometry &g        = data.geometry;
-  const int batches        = input->dims->data[0];
-  const int pixels         = g.out_h * g.out_w;
-  const int channels       = output->dims->data[3];
-  const int depth_steps    = PaddedDepth(g.Depth()) / kDepthAlign;
-
-  auto *lhs_buffer = static_cast<int8_t *>(context->GetScratchBuffer(context, data.scratch_index));
-  const int block_size    = LayoutRows(data.layout);
+  auto *lhs_buffer = static_cast<int8_t *>(context->GetScratchBuffer(context, conv.scratch_index));
+  const int block_size    = LayoutRows(conv.layout);
   int8_t *padded_input    = lhs_buffer + block_size * g.lhs_stride;
-  const OutputStage stage = MakeOutputStage(data.reference);
+  const OutputStage stage = MakeOutputStage(reference);
 
   for (int b = 0; b < batches; ++b) {
     const int8_t *image =
@@ -202,7 +192,7 @@ TfLiteStatus Eval(TfLiteContext *context, TfLiteNode *node) {
     int8_t *out          = tflite::micro::GetTensorData<int8_t>(output) + b * pixels * channels;
     const int8_t *source = image;
     if (g.padded) {
-      Pad(g, image, data.reference.input_zero_point, padded_input);
+      Pad(g, image, reference.input_zero_point, padded_input);
       source = padded_input;
     }
     for (int m0 = 0; m0 < pixels; m0 += block_size) {
@@ -223,9 +213,116 @@ TfLiteStatus Eval(TfLiteContext *context, TfLiteNode *node) {
         Im2col(g, source, m0, block_rows, lhs_buffer);
         lhs = ContiguousLhs(lhs_buffer, block_rows, g.lhs_stride, depth_steps);
       }
-      GemmRows(data.layout, lhs, block_rows, data.weights, channels, stage, out + m0 * channels);
+      GemmRows(conv.layout, lhs, block_rows, conv.weights, channels, stage, out + m0 * channels);
     }
   }
+}
+
+void *Init(TfLiteContext *context, const char *, size_t) {
+  return AllocateOpData(context, sizeof(OpData));
+}
+
+TfLiteStatus Prepare(TfLiteContext *context, TfLiteNode *node) {
+  TF_LITE_ENSURE_OK(context, tflite::ConvPrepare(context, node));
+  auto *data                          = static_cast<OpData *>(node->user_data);
+  tflite::MicroContext *micro_context = tflite::GetMicroContext(context);
+  TfLiteTensor *input  = micro_context->AllocateTempInputTensor(node, tflite::kConvInputTensor);
+  TfLiteTensor *filter = micro_context->AllocateTempInputTensor(node, tflite::kConvWeightsTensor);
+  TfLiteTensor *bias   = micro_context->AllocateTempInputTensor(node, tflite::kConvBiasTensor);
+  TfLiteTensor *output = micro_context->AllocateTempOutputTensor(node, tflite::kConvOutputTensor);
+
+  // Reference prepare already checked input and output types match
+  // Use optimized path only for ungrouped convolutions, int8 input, and constant weights and bias
+  if (filter->dims->data[3] == input->dims->data[3] &&
+      Int8WithConstantWeights(context, node, input, filter, tflite::kConvWeightsTensor, bias,
+                              tflite::kConvBiasTensor)) {
+    TF_LITE_ENSURE_STATUS(PrepareConv(context, input, filter, output,
+                                      *static_cast<const TfLiteConvParams *>(node->builtin_data),
+                                      data->reference, filter->data.int8, bias, &data->conv));
+  }
+
+  micro_context->DeallocateTempTfLiteTensor(input);
+  micro_context->DeallocateTempTfLiteTensor(filter);
+  if (bias != nullptr) {
+    micro_context->DeallocateTempTfLiteTensor(bias);
+  }
+  micro_context->DeallocateTempTfLiteTensor(output);
+  return kTfLiteOk;
+}
+
+TfLiteStatus Eval(TfLiteContext *context, TfLiteNode *node) {
+  const auto &data = *static_cast<const OpData *>(node->user_data);
+  if (data.conv.weights.rhs.rows == nullptr) {  // fallback to reference implementation
+    return tflite::Register_CONV_2D().invoke(context, node);
+  }
+
+  EvalConv(context, node, data.conv, data.reference);
+  return kTfLiteOk;
+}
+
+void *DepthwiseInit(TfLiteContext *context, const char *, size_t) {
+  return AllocateOpData(context, sizeof(DepthwiseOpData));
+}
+
+TfLiteStatus DepthwisePrepare(TfLiteContext *context, TfLiteNode *node) {
+  auto *data                          = static_cast<DepthwiseOpData *>(node->user_data);
+  tflite::MicroContext *micro_context = tflite::GetMicroContext(context);
+  TfLiteTensor *input =
+      micro_context->AllocateTempInputTensor(node, tflite::kDepthwiseConvInputTensor);
+  TfLiteTensor *filter =
+      micro_context->AllocateTempInputTensor(node, tflite::kDepthwiseConvWeightsTensor);
+  TfLiteTensor *bias =
+      micro_context->AllocateTempInputTensor(node, tflite::kDepthwiseConvBiasTensor);
+  TfLiteTensor *output =
+      micro_context->AllocateTempOutputTensor(node, tflite::kDepthwiseConvOutputTensor);
+  TF_LITE_ENSURE(context, input != nullptr && filter != nullptr && output != nullptr);
+
+  // Use optimized path only for one input channel, int8 input, and constant weights and bias
+  const bool vme =
+      input->dims->data[3] == 1 &&
+      Int8WithConstantWeights(context, node, input, filter, tflite::kDepthwiseConvWeightsTensor,
+                              bias, tflite::kDepthwiseConvBiasTensor);
+  TfLiteStatus status = kTfLiteOk;
+  if (vme) {
+    const int channels = filter->dims->data[3];
+    const int depth    = filter->dims->data[1] * filter->dims->data[2];
+    auto *weights =
+        static_cast<int8_t *>(context->AllocatePersistentBuffer(context, channels * depth));
+    status = weights != nullptr ? tflite::DepthwiseConvPrepare(context, node) : kTfLiteError;
+    if (status == kTfLiteOk) {
+      // One input channel, so filter[1][h][w][channels] transposes to CONV_2D's [channels][h][w][1]
+      for (int c = 0; c < channels; ++c) {
+        for (int k = 0; k < depth;) {
+          const size_t vl = __riscv_vsetvl_e8m8(depth - k);
+          __riscv_vse8_v_i8m8(
+              weights + c * depth + k,
+              __riscv_vlse8_v_i8m8(filter->data.int8 + k * channels + c, channels, vl), vl);
+          k += vl;
+        }
+      }
+      status = PrepareConv(context, input, filter, output,
+                           *static_cast<const TfLiteDepthwiseConvParams *>(node->builtin_data),
+                           data->fallback, weights, bias, &data->conv);
+    }
+  }
+
+  micro_context->DeallocateTempTfLiteTensor(input);
+  micro_context->DeallocateTempTfLiteTensor(filter);
+  if (bias != nullptr) {
+    micro_context->DeallocateTempTfLiteTensor(bias);
+  }
+  micro_context->DeallocateTempTfLiteTensor(output);
+  TF_LITE_ENSURE_STATUS(status);
+  return vme ? kTfLiteOk : litert_micro::Register_DEPTHWISE_CONV_2D().prepare(context, node);
+}
+
+TfLiteStatus DepthwiseEval(TfLiteContext *context, TfLiteNode *node) {
+  const auto &data = *static_cast<const DepthwiseOpData *>(node->user_data);
+  if (data.conv.weights.rhs.rows == nullptr) {  // fallback to sw/opt kernel
+    return litert_micro::Register_DEPTHWISE_CONV_2D().invoke(context, node);
+  }
+
+  EvalConv(context, node, data.conv, data.fallback);
   return kTfLiteOk;
 }
 
@@ -236,6 +333,14 @@ TFLMRegistration Register_CONV_2D() {
   registration.init             = Init;
   registration.prepare          = Prepare;
   registration.invoke           = Eval;
+  return registration;
+}
+
+TFLMRegistration Register_DEPTHWISE_CONV_2D() {
+  TFLMRegistration registration = litert_micro::Register_DEPTHWISE_CONV_2D();
+  registration.init             = DepthwiseInit;
+  registration.prepare          = DepthwisePrepare;
+  registration.invoke           = DepthwiseEval;
   return registration;
 }
 

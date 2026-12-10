@@ -46,7 +46,8 @@ TfLiteStatus Prepare(TfLiteContext *context, TfLiteNode *node) {
     const bool per_channel = data->reference.is_per_channel;
     const int32_t shift    = data->reference.output_shift;
     TF_LITE_ENSURE_STATUS(
-        PrepareWeights(context, filter, bias, channels, depth, data->reference.input_zero_point,
+        PrepareWeights(context, filter->data.int8, bias != nullptr ? bias->data.i32 : nullptr,
+                       channels, depth, data->reference.input_zero_point,
                        per_channel ? data->reference.per_channel_output_multiplier
                                    : &data->reference.output_multiplier,
                        per_channel ? data->reference.per_channel_output_shift : &shift, per_channel,

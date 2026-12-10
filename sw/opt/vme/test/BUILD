@@ -35,6 +35,10 @@ TESTS = {
         "@tflite_micro//tensorflow/lite/kernels/internal:common",
     ],
     "conv_test": ["//sw/opt/vme:conv"] + KERNEL_TEST_DEPS,
+    "depthwise_conv_test": [
+        "//sw/opt/litert-micro:depthwise_conv",
+        "//sw/opt/vme:conv",
+    ] + KERNEL_TEST_DEPS,
     "fully_connected_test": ["//sw/opt/vme:fully_connected"] + KERNEL_TEST_DEPS,
 }
 
