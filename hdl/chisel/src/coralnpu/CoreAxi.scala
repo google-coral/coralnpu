@@ -99,6 +99,14 @@ class CoreAxi(p: Parameters, coreModuleName: String) extends RawModule {
     p.enableItcm || p.enableAxiInstructionFetch,
     "CoreAxi: either enableItcm or enableAxiInstructionFetch must be true"
   )
+  require(
+    !p.enableICache || p.enableAxiInstructionFetch,
+    "CoreAxi: enableICache requires enableAxiInstructionFetch = true"
+  )
+  require(
+    !(p.enableItcm && p.enableICache),
+    "CoreAxi: enableItcm and enableICache cannot both be true"
+  )
   val memoryRegions = p.m
   val io            = IO(new Bundle {
     // AXI
@@ -374,7 +382,8 @@ class CoreAxi(p: Parameters, coreModuleName: String) extends RawModule {
     val coreSoftReset = !io.te && (csr.io.reset || dm.io.ndmreset)
 
     // Instruction Fetch Bridge & Router
-    val fetchBridge = Module(new CoreDomainTlulBridge(p.toTLUL(), maxOutstanding = 2))
+    val fetchBridge =
+      Module(new CoreDomainTlulBridge(p.toTLUL(), maxOutstanding = p.fetchMaxConcurrentTx))
     fetchBridge.io.coreClkEn := coreClkEn
     fetchBridge.io.coreReset := coreSoftReset
     fetchBridge.io.tl_h <> core.io.tlul_fetch

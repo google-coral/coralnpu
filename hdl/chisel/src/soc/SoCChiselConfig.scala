@@ -50,6 +50,8 @@ case class CoreTlulParameters(
   enableVectorBf16: Boolean = true,
   enableAxiInstructionFetch: Boolean = true,
   enableItcm: Boolean = true,
+  enableICache: Boolean = false,
+  icacheSizeKBytes: Int = Parameters.icacheSizeKBytesDefault,
   enableVme: Boolean = false,
   memoryRegions: Seq[MemoryRegion]
 ) extends ModuleParameters

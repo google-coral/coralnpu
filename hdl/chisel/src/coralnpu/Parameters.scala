@@ -135,11 +135,12 @@ object MemoryRegions {
 }
 
 object Parameters {
-  val itcmSizeKBytesDefault = 8  // default itcm size for current IP design
-  val dtcmSizeKBytesDefault = 32 // default dtcm size for current IP design
-  val itcmSizeKBytesHighmem = 1024
-  val dtcmSizeKBytesHighmem = 1024
-  def apply(): Parameters   = {
+  val itcmSizeKBytesDefault   = 8  // default itcm size for current IP design
+  val dtcmSizeKBytesDefault   = 32 // default dtcm size for current IP design
+  val icacheSizeKBytesDefault = 2
+  val itcmSizeKBytesHighmem   = 1024
+  val dtcmSizeKBytesHighmem   = 1024
+  def apply(): Parameters     = {
     return new Parameters()
   }
   def apply(m: Seq[MemoryRegion]): Parameters = {
@@ -231,13 +232,17 @@ class Parameters(var m: Seq[MemoryRegion] = Seq(), val hartId: Int = 0, var xlen
   // Enable instruction fetch via AXI master port (fallback for execution outside ITCM)
   var enableAxiInstructionFetch = true
 
-  // Enable BankedItcm in CoreAxi (when false, instruction fetches use external AXI bus).
-  var enableItcm = true
+  // Enable BankedItcm in CoreAxi (mutually exclusive with enableICache;
+  // setting both false uses uncached external AXI instruction fetch).
+  var enableItcm       = true
+  var enableICache     = false
+  var icacheSizeKBytes = Parameters.icacheSizeKBytesDefault
 
   // Scalar Core Fetch bus.
-  def fetchAddrBits        = programCounterBits // do not change
-  var fetchDataBits        = 256                // do not change
-  def fetchInstrSlots: Int = {
+  def fetchAddrBits             = programCounterBits // do not change
+  var fetchDataBits             = 256                // do not change
+  var fetchMaxConcurrentTx: Int = 2
+  def fetchInstrSlots: Int      = {
     assert(fetchDataBits   % 32 == 0)
     assert(instructionBits % 32 == 0)
     assert(fetchDataBits   % instructionBits == 0)
@@ -301,7 +306,10 @@ class Parameters(var m: Seq[MemoryRegion] = Seq(), val hartId: Int = 0, var xlen
     newP.enableDma = this.enableDma
     newP.enableAxiInstructionFetch = this.enableAxiInstructionFetch
     newP.enableItcm = this.enableItcm
+    newP.enableICache = this.enableICache
+    newP.icacheSizeKBytes = this.icacheSizeKBytes
     newP.fetchDataBits = this.fetchDataBits
+    newP.fetchMaxConcurrentTx = this.fetchMaxConcurrentTx
     newP.lsuDataBits = this.lsuDataBits
     newP.itcmSizeKBytes = this.itcmSizeKBytes
     newP.dtcmSizeKBytes = this.dtcmSizeKBytes

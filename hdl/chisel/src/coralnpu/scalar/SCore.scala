@@ -588,7 +588,22 @@ class SCore(p: Parameters) extends Module {
     p.enableItcm || p.enableAxiInstructionFetch,
     "SCore: either enableItcm or enableAxiInstructionFetch must be true"
   )
-  io.tlul_fetch <> fetch.io.tlul
+  require(
+    !p.enableICache || p.enableAxiInstructionFetch,
+    "SCore: enableICache requires enableAxiInstructionFetch = true"
+  )
+  require(
+    !(p.enableItcm && p.enableICache),
+    "SCore: enableItcm and enableICache cannot both be true"
+  )
+  if (p.enableICache) {
+    val icache = Module(new ICache(p))
+    icache.io.core_tlul <> fetch.io.tlul
+    icache.io.invalidate := lsu.io.flush.valid
+    io.tlul_fetch <> icache.io.ext_tlul
+  } else {
+    io.tlul_fetch <> fetch.io.tlul
+  }
 
   // ---------------------------------------------------------------------------
   // Data Bus (TileLink-UL)

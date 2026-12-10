@@ -227,6 +227,8 @@ class CoralNPUChiselSubsystem(
             core_p.enableVme = p.enableVme
             core_p.enableAxiInstructionFetch = p.enableAxiInstructionFetch
             core_p.enableItcm = p.enableItcm
+            core_p.enableICache = p.enableICache
+            core_p.icacheSizeKBytes = p.icacheSizeKBytes
             core_p.itcmSizeKBytes = itcmSize.kBytes
             core_p.dtcmSizeKBytes = dtcmSize.kBytes
             val coreDevIdBits =

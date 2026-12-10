@@ -341,7 +341,7 @@ class Fetcher(p: Parameters) extends Module {
   val lsb = log2Ceil(p.fetchDataBits / 8)
   assert((p.fetchDataBits == 128 && lsb == 4) || (p.fetchDataBits == 256 && lsb == 5))
 
-  val maxConcurrentTx = 2
+  val maxConcurrentTx = p.fetchMaxConcurrentTx
   val txidAllocator   = Module(new IndexAllocatorShifting(maxConcurrentTx))
 
   // The reorder buffer does not flow the response when ITCM is enabled.

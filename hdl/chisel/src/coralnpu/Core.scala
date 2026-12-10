@@ -87,6 +87,10 @@ object EmitCore extends App {
       p.enableAxiInstructionFetch = arg.split("=")(1).toBoolean
     } else if (arg.startsWith("--enableItcm")) {
       p.enableItcm = arg.split("=")(1).toBoolean
+    } else if (arg.startsWith("--enableICache")) {
+      p.enableICache = arg.split("=")(1).toBoolean
+    } else if (arg.startsWith("--icacheSizeKBytes")) {
+      p.icacheSizeKBytes = arg.split("=")(1).toInt
     } else if (arg.startsWith("--xlen")) {
       p.xlen = arg.split("=")(1).toInt
     } else if (arg.startsWith("--moduleName")) {
@@ -133,6 +137,18 @@ object EmitCore extends App {
   require(
     p.enableItcm || p.enableAxiInstructionFetch,
     "At least one of --enableItcm=True or --enableAxiInstructionFetch=True is required"
+  )
+  require(
+    !p.enableICache || p.enableAxiInstructionFetch,
+    "--enableICache=True requires --enableAxiInstructionFetch=True"
+  )
+  require(
+    !(p.enableItcm && p.enableICache),
+    "--enableItcm=True and --enableICache=True cannot both be set"
+  )
+  require(
+    !p.enableICache || (p.icacheSizeKBytes > 0 && chisel3.util.isPow2(p.icacheSizeKBytes)),
+    s"--icacheSizeKBytes must be a positive power of two when --enableICache=True: ${p.icacheSizeKBytes}"
   )
 
   val isDefaultTcm =

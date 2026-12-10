@@ -402,6 +402,20 @@ chisel_test(
 )
 
 chisel_test(
+    name = "coralnpu_icache_tests",
+    size = "large",
+    srcs = [
+        "scalar/ICacheSpec.scala",
+    ],
+    deps = [
+        ":coralnpu_base",
+        ":coralnpu_scalar",
+        "//hdl/chisel/src/bus",
+        "//hdl/chisel/src/common",
+    ],
+)
+
+chisel_test(
     name = "coralnpu_core_axi_csr_tests",
     size = "large",
     srcs = [
@@ -476,6 +490,7 @@ chisel_library(
         "scalar/Decode.scala",
         "scalar/Dvu.scala",
         "scalar/FaultManager.scala",
+        "scalar/ICache.scala",
         "scalar/Lsu.scala",
         "scalar/Mlu.scala",
         "scalar/Regfile.scala",
