@@ -584,6 +584,10 @@ class SCore(p: Parameters) extends Module {
 
   // ---------------------------------------------------------------------------
   // Fetch Bus
+  require(
+    p.enableItcm || p.enableAxiInstructionFetch,
+    "SCore: either enableItcm or enableAxiInstructionFetch must be true"
+  )
   io.tlul_fetch <> fetch.io.tlul
 
   // ---------------------------------------------------------------------------

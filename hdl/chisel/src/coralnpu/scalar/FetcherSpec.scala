@@ -58,4 +58,40 @@ class FetcherSpec extends AnyFreeSpec with ChiselSim {
       }
     }
   }
+
+  "Fetcher (no-ITCM flowResponse)" in {
+    val pNoItcm = new Parameters
+    pNoItcm.enableItcm = false
+    simulate(new Fetcher(pNoItcm)) { dut =>
+      dut.io.fetch.valid.expect(0)
+
+      dut.reset.poke(true.B)
+      dut.clock.step()
+      dut.reset.poke(false.B)
+
+      dut.io.ctrl.bits.poke(32.U)
+      dut.io.ctrl.valid.poke(true.B)
+      dut.io.tlul.a.ready.poke(true.B)
+      dut.io.ctrl.ready.expect(true.B)
+      dut.io.tlul.a.valid.expect(true.B)
+      dut.clock.step()
+
+      dut.io.ctrl.valid.poke(false.B)
+      dut.io.tlul.a.ready.poke(false.B)
+      dut.io.tlul.d.valid.poke(true.B)
+      dut.io.tlul.d.bits.source.poke(0.U)
+      dut.io.tlul.d.bits.error.poke(false.B)
+      dut.io.tlul.d.bits.data.poke("x0012d678000000000012d687".U(256.W))
+      dut.io.fetch.valid.expect(true.B)
+      dut.io.fetch.bits.addr.expect(32)
+      dut.io.fetch.bits.inst(0).expect(1234567)
+      dut.io.fetch.bits.inst(1).expect(0)
+      dut.io.fetch.bits.inst(2).expect(1234552)
+
+      dut.io.fetch.ready.poke(true.B)
+      dut.clock.step()
+      dut.io.tlul.d.valid.poke(false.B)
+      dut.io.fetch.valid.expect(false.B)
+    }
+  }
 }

@@ -222,6 +222,7 @@ def coralnpu_v2_binary(
         tags = [],
         semihosting = False,
         itcm_size_kbytes = 8,
+        enable_itcm = True,
         dtcm_size_kbytes = 32,
         memory_map = None,
         word_size = 32,
@@ -243,6 +244,7 @@ def coralnpu_v2_binary(
       tags: build tags.
       semihosting: Enable htif-style semihosting
       itcm_size_kbytes: Size of ITCM in KBytes.
+      enable_itcm: Whether the target core includes ITCM; when False, links code and rodata into EXTMEM using coralnpu_noitcm.ld.tpl.
       dtcm_size_kbytes: Size of DTCM in KBytes.
       memory_map: Optional explicit memory map ("default" or "highmem").
       stack_size_bytes: Size of stack in bytes.
@@ -275,19 +277,28 @@ def coralnpu_v2_binary(
         _DEFAULT_HEAP_SIZE = ""
         _DEFAULT_HEAP_LOCATION = "DTCM"
 
+        linker_script_template = "@coralnpu_hw//toolchain:coralnpu_tcm.ld.tpl" if enable_itcm else "@coralnpu_hw//toolchain:coralnpu_noitcm.ld.tpl"
+        linker_itcm_size_kbytes = itcm_size_kbytes if enable_itcm else 0
         if memory_map != None:
             resolved_memory_map = memory_map
-        elif itcm_size_kbytes != _DEFAULT_ITCM_SIZE_KBYTES or dtcm_size_kbytes != _DEFAULT_DTCM_SIZE_KBYTES:
+        elif (enable_itcm and itcm_size_kbytes != _DEFAULT_ITCM_SIZE_KBYTES) or dtcm_size_kbytes != _DEFAULT_DTCM_SIZE_KBYTES:
             resolved_memory_map = "highmem"
         else:
             resolved_memory_map = "default"
 
         linker_script_suffix = ""
-        if itcm_size_kbytes != _DEFAULT_ITCM_SIZE_KBYTES or \
-           dtcm_size_kbytes != _DEFAULT_DTCM_SIZE_KBYTES or \
-           stack_size_bytes != _DEFAULT_STACK_SIZE_BYTES or \
-           heap_size != _DEFAULT_HEAP_SIZE or \
-           heap_location != _DEFAULT_HEAP_LOCATION:
+        if not enable_itcm:
+            linker_script_suffix = "_NOITCM_DTCM%dKB_STACK%d_HEAP%s%s" % (
+                dtcm_size_kbytes,
+                stack_size_bytes,
+                heap_size,
+                heap_location,
+            )
+        elif itcm_size_kbytes != _DEFAULT_ITCM_SIZE_KBYTES or \
+             dtcm_size_kbytes != _DEFAULT_DTCM_SIZE_KBYTES or \
+             stack_size_bytes != _DEFAULT_STACK_SIZE_BYTES or \
+             heap_size != _DEFAULT_HEAP_SIZE or \
+             heap_location != _DEFAULT_HEAP_LOCATION:
             linker_script_suffix = "_ITCM%dKB_DTCM%dKB_STACK%d_HEAP%s%s" % (
                 itcm_size_kbytes,
                 dtcm_size_kbytes,
@@ -303,9 +314,9 @@ def coralnpu_v2_binary(
 
         generate_linker_script(
             name = linker_script_name,
-            src = "@coralnpu_hw//toolchain:coralnpu_tcm.ld.tpl",
+            src = linker_script_template,
             out = linker_script_output_file,
-            itcm_size_kbytes = itcm_size_kbytes,
+            itcm_size_kbytes = linker_itcm_size_kbytes,
             dtcm_size_kbytes = dtcm_size_kbytes,
             memory_map = resolved_memory_map,
             stack_size_bytes = stack_size_bytes,

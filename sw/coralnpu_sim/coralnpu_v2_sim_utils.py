@@ -41,7 +41,7 @@ class CoralNPUV2Simulator:
                 0x100000, 0x100000, MP.kReadWrite
             )
             self.extmem_region = self._create_memory_region(
-                0x20000000, 0x400000, MP.kReadWrite
+                0x20000000, 0x400000, MP.kReadWriteExecute
             )
             self.ddr_region = self._create_memory_region(
                 0x80000000, 0x8000000, MP.kReadWriteExecute

@@ -715,6 +715,71 @@ class CoreAxiInstructionFetchSpec extends AnyFreeSpec with ChiselSim {
     pTrue.enableAxiInstructionFetch = true
     val sv = _root_.circt.stage.ChiselStage.emitSystemVerilog(new CoreAxi(pTrue, "CoreAxiWithIbus"))
     assert(sv.contains("io_hosts_2_"))
+    assert(sv.contains("module BankedItcm"))
+  }
+
+  "CoreAxi parameters verify enableItcm" in {
+    val pDefault = new Parameters
+    assert(pDefault.enableItcm == true)
+
+    val pDisabled = new Parameters
+    pDisabled.enableItcm = false
+    assert(pDisabled.enableItcm == false)
+
+    val pAugment = pDisabled.augmentId(2)
+    assert(pAugment.enableItcm == false)
+
+    val headerDefault = EmitParametersHeader(pDefault)
+    assert(headerDefault.contains("#define KP_enableItcm  true"))
+
+    val headerDisabled = EmitParametersHeader(pDisabled)
+    assert(headerDisabled.contains("#define KP_enableItcm  false"))
+
+    val pNoItcm = new Parameters(MemoryRegions.default)
+    pNoItcm.enableItcm = false
+    val headerNoItcm = EmitParametersHeader(pNoItcm)
+    assert(!headerNoItcm.contains("KP_itcmBaseAddr"))
+    assert(!headerNoItcm.contains("KP_itcmSizeBytes"))
+    assert(headerNoItcm.contains("#define KP_dtcmBaseAddr 0x10000"))
+    assert(headerNoItcm.contains("#define KP_dtcmSizeBytes 0x8000"))
+
+    val jsonNoItcm = EmitParametersJson(pNoItcm)
+    assert(!jsonNoItcm.contains("itcmBaseAddr"))
+    assert(!jsonNoItcm.contains("itcmSizeBytes"))
+    assert(jsonNoItcm.contains("\"enableItcm\": false"))
+    assert(jsonNoItcm.contains("\"dtcmBaseAddr\": 65536"))
+    assert(jsonNoItcm.contains("\"dtcmSizeBytes\": 32768"))
+  }
+
+  "CoreAxi elaborates without ITCM (external fetch only)" in {
+    val pExtOnly = new Parameters
+    pExtOnly.m = MemoryRegions.default
+    pExtOnly.lsuDataBits = 128
+    pExtOnly.fetchDataBits = 128
+    pExtOnly.enableAxiInstructionFetch = true
+    pExtOnly.enableItcm = false
+    val sv =
+      _root_.circt.stage.ChiselStage.emitSystemVerilog(
+        new CoreAxi(pExtOnly, "CoreAxiExtFetchOnly")
+      )
+    assert(sv.contains("io_hosts_2_"))
+    assert(!sv.contains("module BankedItcm"))
+  }
+
+  "CoreAxi and SCore reject invalid ITCM/AXI fetch combinations" in {
+    val pBad = new Parameters
+    pBad.m = MemoryRegions.default
+    pBad.lsuDataBits = 128
+    pBad.fetchDataBits = 128
+    pBad.enableItcm = false
+    pBad.enableAxiInstructionFetch = false
+
+    assertThrows[IllegalArgumentException] {
+      _root_.circt.stage.ChiselStage.emitCHIRRTL(new CoreAxi(pBad, "CoreAxiBadFetchConfig"))
+    }
+    assertThrows[IllegalArgumentException] {
+      _root_.circt.stage.ChiselStage.emitCHIRRTL(new SCore(pBad))
+    }
   }
 }
 

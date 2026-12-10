@@ -85,6 +85,8 @@ object EmitCore extends App {
   for (arg <- args) {
     if (arg.startsWith("--enableAxiInstructionFetch")) {
       p.enableAxiInstructionFetch = arg.split("=")(1).toBoolean
+    } else if (arg.startsWith("--enableItcm")) {
+      p.enableItcm = arg.split("=")(1).toBoolean
     } else if (arg.startsWith("--xlen")) {
       p.xlen = arg.split("=")(1).toInt
     } else if (arg.startsWith("--moduleName")) {
@@ -128,14 +130,18 @@ object EmitCore extends App {
   }
   assert(!(useAxi && useTlul))
   require(!p.enableVme || p.enableRvv, "--enableVme requires --enableRvv=True")
+  require(
+    p.enableItcm || p.enableAxiInstructionFetch,
+    "At least one of --enableItcm=True or --enableAxiInstructionFetch=True is required"
+  )
 
   val isDefaultTcm =
     memoryMap == MemoryMap.Default &&
-      p.itcmSizeKBytes == Parameters.itcmSizeKBytesDefault &&
+      (!p.enableItcm || p.itcmSizeKBytes == Parameters.itcmSizeKBytesDefault) &&
       p.dtcmSizeKBytes == Parameters.dtcmSizeKBytesDefault
   val isHighmemTcm =
     memoryMap == MemoryMap.Highmem &&
-      p.itcmSizeKBytes == Parameters.itcmSizeKBytesHighmem &&
+      (!p.enableItcm || p.itcmSizeKBytes == Parameters.itcmSizeKBytesHighmem) &&
       p.dtcmSizeKBytes == Parameters.dtcmSizeKBytesHighmem
 
   val finalModuleName =
@@ -143,12 +149,19 @@ object EmitCore extends App {
       moduleName
     } else if (isHighmemTcm) {
       s"${moduleName}Highmem"
+    } else if (!p.enableItcm) {
+      s"${moduleName}_DTCM${p.dtcmSizeKBytes}KB"
     } else {
       s"${moduleName}_ITCM${p.itcmSizeKBytes}KB_DTCM${p.dtcmSizeKBytes}KB"
     }
 
   val memoryRegions = {
-    val baseRegions = MemoryRegions.forMap(memoryMap, p.itcmSizeKBytes, p.dtcmSizeKBytes)
+    val baseRegions = MemoryRegions.forMap(
+      memoryMap,
+      p.itcmSizeKBytes,
+      p.dtcmSizeKBytes,
+      includeItcm = p.enableItcm
+    )
     if (p.enableDma) MemoryRegions.withDma(baseRegions) else baseRegions
   }
 

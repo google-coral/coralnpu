@@ -17,7 +17,10 @@ load(":cc_toolchain_config.bzl", "coralnpu_v2_cc_toolchain_config")
 
 package(default_visibility = ["//visibility:public"])
 
-exports_files(["coralnpu_tcm.ld.tpl"])
+exports_files([
+    "coralnpu_noitcm.ld.tpl",
+    "coralnpu_tcm.ld.tpl",
+])
 
 # cache_size_param/hw/coralnpu/rules/coralnpu_v2.bzl handles custom TCM sizes. Used for 512KB TCM initially.
 # TODO(stefanhall): Remove this once we move to the new rules.
@@ -35,6 +38,23 @@ generate_linker_script(
     out = "coralnpu_tcm_highmem.ld",
     dtcm_size_kbytes = 1024,  # Highmem
     itcm_size_kbytes = 1024,  # Highmem
+    memory_map = "highmem",
+)
+
+# Linker scripts for no-ITCM builds (I-Cache or uncached external fetch;
+# code and rodata reside in EXTMEM).
+generate_linker_script(
+    name = "coralnpu_noitcm_ld",
+    src = "coralnpu_noitcm.ld.tpl",
+    out = "coralnpu_noitcm.ld",
+    dtcm_size_kbytes = 32,
+)
+
+generate_linker_script(
+    name = "coralnpu_noitcm_highmem_ld",
+    src = "coralnpu_noitcm.ld.tpl",
+    out = "coralnpu_noitcm_highmem.ld",
+    dtcm_size_kbytes = 1024,  # Highmem
     memory_map = "highmem",
 )
 

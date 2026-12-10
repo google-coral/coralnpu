@@ -49,6 +49,7 @@ case class CoreTlulParameters(
   enableZfbfmin: Boolean = true,
   enableVectorBf16: Boolean = true,
   enableAxiInstructionFetch: Boolean = true,
+  enableItcm: Boolean = true,
   enableVme: Boolean = false,
   memoryRegions: Seq[MemoryRegion]
 ) extends ModuleParameters

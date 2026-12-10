@@ -231,6 +231,9 @@ class Parameters(var m: Seq[MemoryRegion] = Seq(), val hartId: Int = 0, var xlen
   // Enable instruction fetch via AXI master port (fallback for execution outside ITCM)
   var enableAxiInstructionFetch = true
 
+  // Enable BankedItcm in CoreAxi (when false, instruction fetches use external AXI bus).
+  var enableItcm = true
+
   // Scalar Core Fetch bus.
   def fetchAddrBits        = programCounterBits // do not change
   var fetchDataBits        = 256                // do not change
@@ -297,6 +300,7 @@ class Parameters(var m: Seq[MemoryRegion] = Seq(), val hartId: Int = 0, var xlen
     newP.enableVectorBf16 = this.enableVectorBf16
     newP.enableDma = this.enableDma
     newP.enableAxiInstructionFetch = this.enableAxiInstructionFetch
+    newP.enableItcm = this.enableItcm
     newP.fetchDataBits = this.fetchDataBits
     newP.lsuDataBits = this.lsuDataBits
     newP.itcmSizeKBytes = this.itcmSizeKBytes
@@ -350,7 +354,7 @@ object EmitParameters {
     dynamicDefines.foreach { case (name, value) =>
       entries += ParamEntry(name, name, value)
     }
-    p.m.find(_.memType == MemoryRegionType.IMEM).foreach { r =>
+    Option.when(p.enableItcm)(p.m.find(_.memType == MemoryRegionType.IMEM)).flatten.foreach { r =>
       entries += ParamEntry("itcmBaseAddr", "itcmBaseAddr", r.memStart, hex = true)
       entries += ParamEntry("itcmSizeBytes", "itcmSizeBytes", r.memSize, hex = true)
     }

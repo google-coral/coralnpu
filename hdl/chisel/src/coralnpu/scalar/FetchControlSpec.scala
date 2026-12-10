@@ -211,6 +211,69 @@ class FetchControlSpec extends AnyFreeSpec with ChiselSim {
         dut.clock.step()
         dut.io.inFlightValid.expect(true.B)
       }
+
+      // PendingJumpDiscardsStaleFetchData
+      {
+        resetDut(dut)
+        dut.io.csr.value(0).poke(0x20000000.U)
+        dut.clock.step()
+
+        dut.io.bufferRequest.nReady.poke(8.U)
+        // Accept first fetch (0x20000000), then backpressure speculative fetch (0x20000020)
+        // so it latches into ongoingFetch.
+        dut.io.fetchAddr.valid.expect(true.B)
+        dut.io.fetchAddr.bits.expect(0x20000000.U)
+        dut.io.fetchAddr.ready.poke(true.B)
+        dut.clock.step()
+
+        dut.io.fetchAddr.ready.poke(false.B)
+        dut.io.fetchAddr.valid.expect(true.B)
+        dut.io.fetchAddr.bits.expect(0x20000020.U)
+        dut.clock.step()
+
+        // 0x20000000 returns with a predicted jump (JAL +32 at inst(3) -> 0x2000002c) while
+        // ongoingFetch still holds stale 0x20000020 and fetchAddr is stalled.
+        dut.io.fetchData.valid.poke(true.B)
+        dut.io.fetchData.bits.addr.poke(0x20000000.U)
+        dut.io.fetchData.bits.fault.poke(false.B)
+        for (i <- 0 until dut.io.fetchData.bits.inst.length) {
+          dut.io.fetchData.bits.inst(i).poke("x00000013".U)
+        }
+        dut.io.fetchData.bits.inst(3).poke("x0200006f".U)
+        dut.io.bufferRequest.nValid.expect(4.U)
+        dut.io.flushTx.expect(true.B)
+        dut.io.fetchAddr.valid.expect(true.B)
+        dut.io.fetchAddr.bits.expect(0x20000020.U)
+        dut.clock.step()
+
+        // Stale ongoingFetch (0x20000020) drains onto fetchAddr; pendingJump stays high.
+        dut.io.fetchData.valid.poke(false.B)
+        dut.io.inFlightValid.expect(false.B)
+        dut.io.flushTx.expect(true.B)
+        dut.io.fetchAddr.ready.poke(true.B)
+        dut.io.fetchAddr.valid.expect(true.B)
+        dut.io.fetchAddr.bits.expect(0x20000020.U)
+        dut.clock.step()
+
+        // Stale 0x20000020 response returns while pendingJump is still high (e.g. 1-cycle
+        // hit with flowResponse): must be drained and discarded (nValid == 0), while the
+        // jump target 0x2000002c is initiated on fetchAddr.
+        dut.io.fetchData.valid.poke(true.B)
+        dut.io.fetchData.bits.addr.poke(0x20000020.U)
+        dut.io.fetchData.bits.fault.poke(true.B)
+        for (i <- 0 until dut.io.fetchData.bits.inst.length) {
+          dut.io.fetchData.bits.inst(i).poke("x00000013".U)
+        }
+        dut.io.bufferRequest.nValid.expect(0.U)
+        dut.io.fetchFault.valid.expect(false.B)
+        dut.io.fetchData.ready.expect(true.B)
+        dut.io.fetchAddr.valid.expect(true.B)
+        dut.io.fetchAddr.bits.expect(0x2000002c.U)
+        dut.clock.step()
+
+        dut.io.fetchData.valid.poke(false.B)
+        dut.io.inFlightValid.expect(true.B)
+      }
     }
   }
 

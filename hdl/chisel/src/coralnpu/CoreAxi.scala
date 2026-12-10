@@ -95,8 +95,12 @@ class ExtArbiter(
 
 class CoreAxi(p: Parameters, coreModuleName: String) extends RawModule {
   override val desiredName = coreModuleName + "Axi"
-  val memoryRegions        = p.m
-  val io                   = IO(new Bundle {
+  require(
+    p.enableItcm || p.enableAxiInstructionFetch,
+    "CoreAxi: either enableItcm or enableAxiInstructionFetch must be true"
+  )
+  val memoryRegions = p.m
+  val io            = IO(new Bundle {
     // AXI
     val aclk    = Input(Clock())
     val aresetn = Input(AsyncReset())
@@ -127,8 +131,9 @@ class CoreAxi(p: Parameters, coreModuleName: String) extends RawModule {
 
   val global_reset = (!Mux(io.te, io.aresetn, rst_sync.io.rstn_o).asBool).asAsyncReset
   withClockAndReset(rst_sync.io.clk_o, global_reset) {
-    // Look up memory regions
-    val itcmRegion = memoryRegions.find(_.memType == MemoryRegionType.IMEM).get
+    // Look up memory regions (ITCM is omitted when enableItcm is false)
+    val itcmRegion =
+      Option.when(p.enableItcm)(memoryRegions.find(_.memType == MemoryRegionType.IMEM).get)
     val dtcmRegion = memoryRegions.find(_.memType == MemoryRegionType.DMEM).get
     val csrRegion  = memoryRegions.find(_.memType == MemoryRegionType.Peripheral).get
     val dmaRegion  =
@@ -224,7 +229,6 @@ class CoreAxi(p: Parameters, coreModuleName: String) extends RawModule {
       dm.io.float_rs.get <> core.io.dm.float_rs.get
     }
 
-    val itcmBase = itcmRegion.memStart
     val dtcmBase = dtcmRegion.memStart
 
     // Helper function for banked routing
@@ -249,11 +253,17 @@ class CoreAxi(p: Parameters, coreModuleName: String) extends RawModule {
 
     // Helper function for AXI Slave router
     val slaveRouteFn = (a: TileLink_A_Channel) => {
-      val inItcm  = itcmRegion.contains(a.address)
-      val inDtcm  = dtcmRegion.contains(a.address)
-      val inCsr   = csrRegion.contains(a.address)
-      val inError = !inItcm && !inDtcm && !inCsr
-      Seq(inItcm, inDtcm, inCsr, inError)
+      val inDtcm = dtcmRegion.contains(a.address)
+      val inCsr  = csrRegion.contains(a.address)
+      itcmRegion match {
+        case Some(itcm) =>
+          val inItcm  = itcm.contains(a.address)
+          val inError = !inItcm && !inDtcm && !inCsr
+          Seq(inItcm, inDtcm, inCsr, inError)
+        case None =>
+          val inError = !inDtcm && !inCsr
+          Seq(inDtcm, inCsr, inError)
+      }
     }
 
     // -------------------------------------------------------------------------
@@ -281,32 +291,39 @@ class CoreAxi(p: Parameters, coreModuleName: String) extends RawModule {
       Option.when(p.enableDma)(Module(new DmaCore(deviceP = p.toTLUL(), hostP = p.toTLUL())))
 
     // -------------------------------------------------------------------------
-    // Banked ITCM Setup
-    val itcmSizeBytes         = 1024 * p.itcmSizeKBytes
-    val itcmNumBanks          = p.itcmNumBanks
-    val itcmBankSizeBytes     = itcmSizeBytes / itcmNumBanks
-    val itcmBankBaseAddresses = (0 until itcmNumBanks).map { i => itcmBase + i * itcmBankSizeBytes }
-    val itcmRouteFn           =
-      (a: TileLink_A_Channel) => bankRouteFn(a, itcmRegion, itcmNumBanks, itcmBankSizeBytes)
+    // Banked ITCM Setup (omitted when enableItcm is false)
+    val bankedItcm = itcmRegion.map { itcm =>
+      val itcmSizeBytes         = 1024 * p.itcmSizeKBytes
+      val itcmNumBanks          = p.itcmNumBanks
+      val itcmBankSizeBytes     = itcmSizeBytes / itcmNumBanks
+      val itcmBankBaseAddresses =
+        (0 until itcmNumBanks).map { i => itcm.memStart + i * itcmBankSizeBytes }
+      val itcmRouteFn =
+        (a: TileLink_A_Channel) => bankRouteFn(a, itcm, itcmNumBanks, itcmBankSizeBytes)
 
-    val bankedItcm = Module(
-      new BankedItcm(
-        p = p.toTLUL(),
-        numBanks = itcmNumBanks,
-        numHosts = 5, // AXI RD, AXI WR, Core Fetch, Core LSU, DM
-        bankSizeBytes = itcmBankSizeBytes,
-        bankBaseAddresses = itcmBankBaseAddresses,
-        routeFn = itcmRouteFn
+      Module(
+        new BankedItcm(
+          p = p.toTLUL(),
+          numBanks = itcmNumBanks,
+          numHosts = 5, // AXI RD, AXI WR, Core Fetch, Core LSU, DM
+          bankSizeBytes = itcmBankSizeBytes,
+          bankBaseAddresses = itcmBankBaseAddresses,
+          routeFn = itcmRouteFn
+        )
       )
-    )
+    }
 
     // -------------------------------------------------------------------------
     // TL-UL Routers for AXI Slave
-    // Route to 3 destinations: 0 -> ITCM, 1 -> DTCM, 2 -> CSR
+    // Route to 3 destinations (ITCM, DTCM, CSR) or 2 destinations (DTCM, CSR)
+    val slaveNumDests = if (bankedItcm.isDefined) 3 else 2
+    val dtcmSlaveIdx  = if (bankedItcm.isDefined) 1 else 0
+    val csrSlaveIdx   = if (bankedItcm.isDefined) 2 else 1
+
     val readRouter = Module(
       new TlulRouter(
         p = p.toTLUL(),
-        n = 3,
+        n = slaveNumDests,
         route = slaveRouteFn
       )
     )
@@ -314,7 +331,7 @@ class CoreAxi(p: Parameters, coreModuleName: String) extends RawModule {
     val writeRouter = Module(
       new TlulRouter(
         p = p.toTLUL(),
-        n = 3,
+        n = slaveNumDests,
         route = slaveRouteFn
       )
     )
@@ -337,16 +354,17 @@ class CoreAxi(p: Parameters, coreModuleName: String) extends RawModule {
     writeRouter.io.tl_h <> axiWriteConv.io.tl
 
     // Connect Routers to Banked Memories
-    bankedItcm.io.tl_h(0) <> readRouter.io.tl_d(0)
-    bankedItcm.io.tl_h(1) <> writeRouter.io.tl_d(0)
-
-    bankedDtcm.io.tl_h(0) <> readRouter.io.tl_d(1)
-    bankedDtcm.io.tl_h(1) <> writeRouter.io.tl_d(1)
+    bankedItcm.foreach { itcm =>
+      itcm.io.tl_h(0) <> readRouter.io.tl_d(0)
+      itcm.io.tl_h(1) <> writeRouter.io.tl_d(0)
+    }
+    bankedDtcm.io.tl_h(0) <> readRouter.io.tl_d(dtcmSlaveIdx)
+    bankedDtcm.io.tl_h(1) <> writeRouter.io.tl_d(dtcmSlaveIdx)
 
     // Connect Routers to CSR (via Arbiter), stripping region base address
     val csrArbiter = Module(new TlulArbiter(p.toTLUL(), M = 2))
-    csrArbiter.io.tl_h(0) <> readRouter.io.tl_d(2)
-    csrArbiter.io.tl_h(1) <> writeRouter.io.tl_d(2)
+    csrArbiter.io.tl_h(0) <> readRouter.io.tl_d(csrSlaveIdx)
+    csrArbiter.io.tl_h(1) <> writeRouter.io.tl_d(csrSlaveIdx)
     val csrOffset = (csrArbiter.io.tl_d.a.bits.address - csrRegion.memStart.U)(csrAddrBits - 1, 0)
     csrArbiter.io.tl_d.connectNarrowAddr(csr.io.tl, csrOffset)
 
@@ -362,23 +380,36 @@ class CoreAxi(p: Parameters, coreModuleName: String) extends RawModule {
     fetchBridge.io.tl_h <> core.io.tlul_fetch
 
     val fetchRouteFn = (a: TileLink_A_Channel) => {
-      val inItcm  = itcmRegion.contains(a.address)
       val inDtcm  = dtcmRegion.contains(a.address)
       val inCsr   = csrRegion.contains(a.address)
       val inError =
         if (p.enableDma) inDtcm || inCsr || dmaRegion.get.contains(a.address)
         else inDtcm || inCsr
-      val isExternal = !inItcm && !inError
-      if (p.enableAxiInstructionFetch) {
-        Seq(inItcm, isExternal, inError)
-      } else {
-        Seq(inItcm, false.B, inError || isExternal)
+      itcmRegion match {
+        case Some(itcm) =>
+          val inItcm     = itcm.contains(a.address)
+          val isExternal = !inItcm && !inError
+          if (p.enableAxiInstructionFetch) {
+            Seq(inItcm, isExternal, inError)
+          } else {
+            Seq(inItcm, false.B, inError || isExternal)
+          }
+        case None =>
+          val isExternal = !inError
+          if (p.enableAxiInstructionFetch) {
+            Seq(isExternal, inError)
+          } else {
+            Seq(false.B, true.B)
+          }
       }
     }
 
-    val fetchRouter = Module(new TlulRouter(p.toTLUL(), n = 2, route = fetchRouteFn))
+    val fetchRouter = Module(
+      new TlulRouter(p.toTLUL(), n = if (bankedItcm.isDefined) 2 else 1, route = fetchRouteFn)
+    )
     fetchRouter.io.tl_h <> fetchBridge.io.tl_d
-    bankedItcm.io.tl_h(2) <> fetchRouter.io.tl_d(0)
+    bankedItcm.foreach(_.io.tl_h(2) <> fetchRouter.io.tl_d(0))
+    val fetchExtIdx = if (bankedItcm.isDefined) 1 else 0
 
     val lsuBridge =
       Module(new CoreDomainTlulBridge(p.toTLUL(), maxOutstanding = p.lsuSlotTxidEntries))
@@ -387,50 +418,81 @@ class CoreAxi(p: Parameters, coreModuleName: String) extends RawModule {
     lsuBridge.io.tl_h <> core.io.tlul_lsu
 
     val masterRouteFn = (a: TileLink_A_Channel) => {
-      val inItcm    = itcmRegion.contains(a.address)
-      val validItcm = inItcm && (a.opcode === TLULOpcodesA.Get.asUInt)
-      val inDtcm    = dtcmRegion.contains(a.address)
-      val inCsr     = csrRegion.contains(a.address)
-      val inError   = inCsr || (inItcm && (a.opcode =/= TLULOpcodesA.Get.asUInt))
-      if (p.enableDma) {
-        val inDma      = dmaRegion.get.contains(a.address)
-        val isExternal = !inDtcm && !inItcm && !inCsr && !inDma
-        Seq(inDtcm, validItcm, isExternal, inDma, inError)
-      } else {
-        val isExternal = !inDtcm && !inItcm && !inCsr
-        Seq(inDtcm, validItcm, isExternal, inError)
-      }
-    }
-
-    val tlulRouter =
-      Module(new TlulRouter(p.toTLUL(), n = if (p.enableDma) 4 else 3, route = masterRouteFn))
-    tlulRouter.io.tl_h <> lsuBridge.io.tl_d
-    bankedDtcm.io.tl_h(2) <> tlulRouter.io.tl_d(0)
-    bankedItcm.io.tl_h(3) <> tlulRouter.io.tl_d(1)
-    dmaCore.foreach(_.io.tl_device <> tlulRouter.io.tl_d(3))
-
-    val dmRouteFn = (a: TileLink_A_Channel) => {
-      val inItcm = itcmRegion.contains(a.address)
       val inDtcm = dtcmRegion.contains(a.address)
       val inCsr  = csrRegion.contains(a.address)
-      if (p.enableDma) {
-        val inDma      = dmaRegion.get.contains(a.address)
-        val isExternal = !inItcm && !inDtcm && !inCsr && !inDma
-        Seq(inItcm, inDtcm, isExternal, inCsr || inDma)
-      } else {
-        val isExternal = !inItcm && !inDtcm && !inCsr
-        Seq(inItcm, inDtcm, isExternal, inCsr)
+      itcmRegion match {
+        case Some(itcm) =>
+          val inItcm    = itcm.contains(a.address)
+          val validItcm = inItcm && (a.opcode === TLULOpcodesA.Get.asUInt)
+          val inError   = inCsr || (inItcm && (a.opcode =/= TLULOpcodesA.Get.asUInt))
+          if (p.enableDma) {
+            val inDma      = dmaRegion.get.contains(a.address)
+            val isExternal = !inDtcm && !inItcm && !inCsr && !inDma
+            Seq(inDtcm, validItcm, isExternal, inDma, inError)
+          } else {
+            val isExternal = !inDtcm && !inItcm && !inCsr
+            Seq(inDtcm, validItcm, isExternal, inError)
+          }
+        case None =>
+          if (p.enableDma) {
+            val inDma      = dmaRegion.get.contains(a.address)
+            val isExternal = !inDtcm && !inCsr && !inDma
+            Seq(inDtcm, isExternal, inDma, inCsr)
+          } else {
+            val isExternal = !inDtcm && !inCsr
+            Seq(inDtcm, isExternal, inCsr)
+          }
       }
     }
 
-    val dmRouter = Module(new TlulRouter(p.toTLUL(), n = 3, route = dmRouteFn))
+    val lsuNumDests =
+      (if (bankedItcm.isDefined) 3 else 2) + (if (p.enableDma) 1 else 0)
+    val lsuExtIdx  = if (bankedItcm.isDefined) 2 else 1
+    val lsuDmaIdx  = if (bankedItcm.isDefined) 3 else 2
+    val tlulRouter = Module(new TlulRouter(p.toTLUL(), n = lsuNumDests, route = masterRouteFn))
+    tlulRouter.io.tl_h <> lsuBridge.io.tl_d
+    bankedDtcm.io.tl_h(2) <> tlulRouter.io.tl_d(0)
+    bankedItcm.foreach(_.io.tl_h(3) <> tlulRouter.io.tl_d(1))
+    dmaCore.foreach(_.io.tl_device <> tlulRouter.io.tl_d(lsuDmaIdx))
+
+    val dmRouteFn = (a: TileLink_A_Channel) => {
+      val inDtcm = dtcmRegion.contains(a.address)
+      val inCsr  = csrRegion.contains(a.address)
+      itcmRegion match {
+        case Some(itcm) =>
+          val inItcm = itcm.contains(a.address)
+          if (p.enableDma) {
+            val inDma      = dmaRegion.get.contains(a.address)
+            val isExternal = !inItcm && !inDtcm && !inCsr && !inDma
+            Seq(inItcm, inDtcm, isExternal, inCsr || inDma)
+          } else {
+            val isExternal = !inItcm && !inDtcm && !inCsr
+            Seq(inItcm, inDtcm, isExternal, inCsr)
+          }
+        case None =>
+          if (p.enableDma) {
+            val inDma      = dmaRegion.get.contains(a.address)
+            val isExternal = !inDtcm && !inCsr && !inDma
+            Seq(inDtcm, isExternal, inCsr || inDma)
+          } else {
+            val isExternal = !inDtcm && !inCsr
+            Seq(inDtcm, isExternal, inCsr)
+          }
+      }
+    }
+
+    val dmRouter = Module(
+      new TlulRouter(p.toTLUL(), n = if (bankedItcm.isDefined) 3 else 2, route = dmRouteFn)
+    )
     dmRouter.io.tl_h <> dm.io.tlul
-    bankedItcm.io.tl_h(4) <> dmRouter.io.tl_d(0)
-    bankedDtcm.io.tl_h(3) <> dmRouter.io.tl_d(1)
+    bankedItcm.foreach(_.io.tl_h(4) <> dmRouter.io.tl_d(0))
+    val dmDtcmIdx = if (bankedItcm.isDefined) 1 else 0
+    val dmExtIdx  = if (bankedItcm.isDefined) 2 else 1
+    bankedDtcm.io.tl_h(3) <> dmRouter.io.tl_d(dmDtcmIdx)
 
     val dmaExtHost = Option.when(p.enableDma) {
       val dmaRouteFn = (a: TileLink_A_Channel) => {
-        val inItcm     = itcmRegion.contains(a.address)
+        val inItcm     = itcmRegion.map(_.contains(a.address)).getOrElse(false.B)
         val inDtcm     = dtcmRegion.contains(a.address)
         val inCsr      = csrRegion.contains(a.address)
         val inDma      = dmaRegion.get.contains(a.address)
@@ -483,17 +545,17 @@ class CoreAxi(p: Parameters, coreModuleName: String) extends RawModule {
           hostIsInstr = Seq(false, false, true) ++ Option.when(p.enableDma)(false)
         )
       )
-      extArbiter.io.hosts(0) <> tlulRouter.io.tl_d(2)
-      extArbiter.io.hosts(1) <> dmRouter.io.tl_d(2)
-      extArbiter.io.hosts(2) <> fetchRouter.io.tl_d(1)
+      extArbiter.io.hosts(0) <> tlulRouter.io.tl_d(lsuExtIdx)
+      extArbiter.io.hosts(1) <> dmRouter.io.tl_d(dmExtIdx)
+      extArbiter.io.hosts(2) <> fetchRouter.io.tl_d(fetchExtIdx)
       dmaExtHost.foreach(extArbiter.io.hosts(3) <> _)
 
       tlul2Axi.io.tl_a <> extArbiter.io.out.a
       extArbiter.io.out.d <> tlul2Axi.io.tl_d
     } else {
-      fetchRouter.io.tl_d(1).a.ready := false.B
-      fetchRouter.io.tl_d(1).d.valid := false.B
-      fetchRouter.io.tl_d(1).d.bits  := DontCare
+      fetchRouter.io.tl_d(fetchExtIdx).a.ready := false.B
+      fetchRouter.io.tl_d(fetchExtIdx).d.valid := false.B
+      fetchRouter.io.tl_d(fetchExtIdx).d.bits  := DontCare
 
       val extArbiter = Module(
         new ExtArbiter(
@@ -502,8 +564,8 @@ class CoreAxi(p: Parameters, coreModuleName: String) extends RawModule {
           hostIsInstr = Seq(false, false) ++ Option.when(p.enableDma)(false)
         )
       )
-      extArbiter.io.hosts(0) <> tlulRouter.io.tl_d(2)
-      extArbiter.io.hosts(1) <> dmRouter.io.tl_d(2)
+      extArbiter.io.hosts(0) <> tlulRouter.io.tl_d(lsuExtIdx)
+      extArbiter.io.hosts(1) <> dmRouter.io.tl_d(dmExtIdx)
       dmaExtHost.foreach(extArbiter.io.hosts(2) <> _)
 
       tlul2Axi.io.tl_a <> extArbiter.io.out.a
