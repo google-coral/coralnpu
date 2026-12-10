@@ -1,13 +1,12 @@
-#include "sw/opt/litert-micro/depthwise_conv.h"
+#include "tensorflow/lite/micro/kernels/depthwise_conv.h"
 
 #include <cmath>
 #include <cstdint>
 
+#include "sw/opt/test/kernel_runner.h"
+#include "sw/opt/test/test_util.h"
 #include "sw/opt/vme/conv.h"
-#include "sw/opt/vme/test/kernel_runner.h"
-#include "sw/opt/vme/test/test_util.h"
 #include "tensorflow/lite/kernels/padding.h"
-#include "tensorflow/lite/micro/kernels/depthwise_conv.h"
 #include "tensorflow/lite/micro/test_helpers.h"
 
 namespace {
@@ -33,27 +32,10 @@ alignas(16) int8_t filter[kMaxTensor];
 alignas(16) int32_t bias[kMaxChannels];
 alignas(16) int8_t expected[kMaxTensor];
 alignas(16) int8_t actual[kMaxTensor];
-alignas(16) uint8_t arena[256 * 1024];
 // Size first, as TFLM's test helpers expect
 float filter_scales[kMaxChannels + 1];
 float bias_scales[kMaxChannels + 1];
 int zero_points[kMaxChannels + 1];
-
-bool Run(const TFLMRegistration &registration, TfLiteTensor *tensors, bool has_bias,
-         const TfLiteDepthwiseConvParams &params, uint32_t *instructions) {
-  // TFLM's depthwise kernels count inputs to find the bias
-  int inputs[]  = {has_bias ? 3 : 2, 0, 1, 2};
-  int outputs[] = {1, 3};
-  KernelRunner runner(registration, tensors, IntArrayFromInts(inputs), IntArrayFromInts(outputs),
-                      &params, arena, sizeof(arena));
-  if (runner.InitAndPrepare() != kTfLiteOk) {
-    return false;
-  }
-  const uint32_t start = Instret();
-  const bool ok        = runner.Invoke() == kTfLiteOk;
-  *instructions        = Instret() - start;
-  return ok;
-}
 
 int TestCase(Rng &rng, const Case &c) {
   const int out_h = tflite::ComputeOutSize(c.padding, c.in_h, c.filter_h, c.stride_h, c.dilation);
@@ -119,30 +101,15 @@ int TestCase(Rng &rng, const Case &c) {
       "bias %d: ",
       c.batches, c.in_h, c.in_w, c.in_c, c.multiplier, c.filter_h, c.filter_w, c.stride_h,
       c.stride_w, c.dilation, c.padding, c.activation, c.has_bias);
-  const bool vme                  = c.in_c == 1;
-  uint32_t reference_instructions = 0;
-  uint32_t vme_instructions       = 0;
-  if (!Run(vme ? tflite::Register_DEPTHWISE_CONV_2D()
-               : coralnpu_v2::opt::litert_micro::Register_DEPTHWISE_CONV_2D(),
-           tensors, c.has_bias, params, &reference_instructions)) {
-    Log("reference failed\n");
-    return 1;
-  }
-  tensors[3].data.int8 = actual;
-  if (!Run(coralnpu_v2::opt::vme::Register_DEPTHWISE_CONV_2D(), tensors, c.has_bias, params,
-           &vme_instructions)) {
-    Log("VME failed\n");
-    return 1;
-  }
-  Log("%lu -> %lu instructions\n", static_cast<unsigned long>(reference_instructions),
-      static_cast<unsigned long>(vme_instructions));
-  const int mismatches = CountMismatches(actual, expected, output_size);
-  // Rules out silently taking the fallback with one input channel
-  const bool fell_back = vme && vme_instructions >= reference_instructions;
-  if (fell_back) {
-    Log("  VME kernel not faster than the reference\n");
-  }
-  return mismatches != 0 || fell_back;
+  // TFLM's depthwise kernels count inputs to find the bias
+  int inputs[]   = {c.has_bias ? 3 : 2, 0, 1, 2};
+  int outputs[]  = {1, 3};
+  const bool vme = c.in_c == 1;
+  // sw/opt fallback rounds differently from TFLM
+  return CompareKernels(tflite::Register_DEPTHWISE_CONV_2D(),
+                        coralnpu_v2::opt::vme::Register_DEPTHWISE_CONV_2D(), tensors,
+                        IntArrayFromInts(inputs), IntArrayFromInts(outputs), &params, actual,
+                        /*expect_faster=*/vme, /*tolerance=*/vme ? 0 : 1);
 }
 
 }  // namespace
@@ -158,6 +125,10 @@ int main() {
       {2, 9, 7, 1, 3, 5, 5, 2, 2, 2, kTfLitePaddingValid, kTfLiteActNone},
       {1, 10, 10, 8, 1, 3, 3, 1, 1, 1, kTfLitePaddingSame, kTfLiteActRelu},
       {1, 8, 8, 4, 2, 3, 3, 2, 2, 1, kTfLitePaddingSame, kTfLiteActNone},
+      // Filters larger than the output in one or both dimensions, padding larger than the output
+      {1, 7, 7, 8, 1, 7, 7, 1, 1, 1, kTfLitePaddingValid, kTfLiteActNone},
+      {1, 12, 3, 8, 1, 3, 3, 1, 1, 1, kTfLitePaddingValid, kTfLiteActNone},
+      {1, 1, 2, 8, 1, 7, 7, 1, 1, 1, kTfLitePaddingSame, kTfLiteActNone},
   };
   int failures = 0;
   for (const Case &c : cases) {

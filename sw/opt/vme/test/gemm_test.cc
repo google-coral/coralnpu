@@ -4,7 +4,7 @@
 #include <cmath>
 #include <cstdint>
 
-#include "sw/opt/vme/test/test_util.h"
+#include "sw/opt/test/test_util.h"
 #include "sw/opt/vme/zvt.h"
 #include "tensorflow/lite/kernels/internal/common.h"
 

@@ -1,10 +1,10 @@
 // Device-side helpers for tests run by spike_runner
-#ifndef SW_OPT_VME_TEST_TEST_UTIL_H_
-#define SW_OPT_VME_TEST_TEST_UTIL_H_
+#ifndef SW_OPT_TEST_TEST_UTIL_H_
+#define SW_OPT_TEST_TEST_UTIL_H_
 
 #include <cstdint>
 
-#include "sw/opt/vme/test/test_log.h"
+#include "sw/opt/test/test_log.h"
 
 extern "C" char test_log[kTestLogBytes];
 
@@ -17,8 +17,8 @@ inline uint32_t Instret() {
   return value;
 }
 
-// Logs the first few mismatches and returns their count
-int CountMismatches(const int8_t *actual, const int8_t *expected, int size);
+// Logs the first few differences above tolerance and returns their count
+int CountMismatches(const int8_t *actual, const int8_t *expected, int size, int tolerance = 0);
 
 // xorshift32, deterministic across runs
 class Rng {
@@ -38,4 +38,4 @@ class Rng {
   uint32_t state_;
 };
 
-#endif  // SW_OPT_VME_TEST_TEST_UTIL_H_
+#endif  // SW_OPT_TEST_TEST_UTIL_H_

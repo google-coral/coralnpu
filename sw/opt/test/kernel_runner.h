@@ -1,6 +1,6 @@
 // tflite::micro::KernelRunner with a caller-provided arena, as its own holds only 10 KB
-#ifndef SW_OPT_VME_TEST_KERNEL_RUNNER_H_
-#define SW_OPT_VME_TEST_KERNEL_RUNNER_H_
+#ifndef SW_OPT_TEST_KERNEL_RUNNER_H_
+#define SW_OPT_TEST_KERNEL_RUNNER_H_
 
 #include <cstddef>
 #include <cstdint>
@@ -29,4 +29,12 @@ class KernelRunner {
   TfLiteNode node_       = {};
 };
 
-#endif  // SW_OPT_VME_TEST_KERNEL_RUNNER_H_
+// Runs reference, then optimized with output redirected to actual, and compares int8 outputs
+// Outputs may differ by up to tolerance
+// expect_faster also fails optimized runs not faster than reference, ruling out silent fallbacks
+// Returns 1 on failure
+int CompareKernels(const TFLMRegistration &reference, const TFLMRegistration &optimized,
+                   TfLiteTensor *tensors, TfLiteIntArray *inputs, TfLiteIntArray *outputs,
+                   const void *builtin_data, int8_t *actual, bool expect_faster, int tolerance = 0);
+
+#endif  // SW_OPT_TEST_KERNEL_RUNNER_H_
