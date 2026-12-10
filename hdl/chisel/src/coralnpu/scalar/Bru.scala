@@ -25,20 +25,21 @@ object Bru {
 }
 
 object BruOp extends ChiselEnum {
-  val JAL    = Value
-  val JALR   = Value
-  val BEQ    = Value
-  val BNE    = Value
-  val BLT    = Value
-  val BGE    = Value
-  val BLTU   = Value
-  val BGEU   = Value
-  val EBREAK = Value
-  val ECALL  = Value
-  val MPAUSE = Value
-  val MRET   = Value
-  val WFI    = Value
-  val FAULT  = Value
+  val JAL       = Value
+  val JALR      = Value
+  val BEQ       = Value
+  val BNE       = Value
+  val BLT       = Value
+  val BGE       = Value
+  val BLTU      = Value
+  val BGEU      = Value
+  val EBREAK    = Value
+  val ECALL     = Value
+  val MPAUSE    = Value
+  val MRET      = Value
+  val WFI       = Value
+  val FAULT     = Value
+  val INTERRUPT = Value
 }
 
 class BruCmd(p: Parameters) extends Bundle {
@@ -60,6 +61,7 @@ class BranchState(p: Parameters) extends Bundle {
   val linkData       = UInt(p.programCounterBits.W)
   val pcEx           = UInt(p.programCounterBits.W)
   val inst           = UInt(p.instructionBits.W)
+  val interruptCause = UInt(p.xlen.W)
 }
 
 object BranchState {
@@ -74,6 +76,7 @@ object BranchState {
     result.linkData       := 0.U
     result.pcEx           := 0.U
     result.inst           := 0.U
+    result.interruptCause := 0.U
     result
   }
 }
@@ -101,33 +104,43 @@ class Bru(p: Parameters, first: Boolean) extends Module {
     val pc             = Output(UInt(p.programCounterBits.W))
     val target         = Flipped(new RegfileBranchTargetIO(p))
     val interlock      = Option.when(first)(Output(Bool()))
-    val wfi            = Option.when(first)(Output(Bool()))
+    val wfi            = Option.when(first)(Output(Valid(UInt(p.programCounterBits.W))))
     val bxx_fault      = Option.when(first)(Output(Valid(new FaultManagerOutput(p))))
 
     val fault_manager = Option.when(first)(Input(Valid(Flipped(new FaultManagerOutput(p)))))
+    val interrupt     = Option.when(first)(Flipped(Valid(UInt(p.programCounterBits.W))))
   })
 
   // Assign state
   val mode = if (first) { io.csr.get.out.mode }
   else { CsrMode.Machine }
   val fault_manager_valid = io.fault_manager.map(_.valid).getOrElse(false.B)
+  val interrupt_req_valid = io.interrupt.map(_.valid).getOrElse(false.B)
+  val interrupt_req_pc    = io.interrupt.map(_.bits).getOrElse(0.U)
 
   val pcDe  = io.req.bits.pc
   val pc4De = io.req.bits.pc + (p.instructionBits / 8).U
 
   val stateReg  = RegInit(MakeValid(false.B, BranchState.default(p)))
   val nextState = Wire(new BranchState(p))
-  nextState.linkValid := io.req.valid && (io.req.bits.link =/= 0.U) &&
-    (io.req.bits.op.isOneOf(BruOp.JAL, BruOp.JALR))
+  nextState.linkValid := io.req.valid && !fault_manager_valid && !interrupt_req_valid &&
+    (io.req.bits.link =/= 0.U) && (io.req.bits.op.isOneOf(BruOp.JAL, BruOp.JALR))
 
-  nextState.op  := Mux(fault_manager_valid, BruOp.FAULT, io.req.bits.op)
+  nextState.op := MuxCase(
+    io.req.bits.op,
+    Seq(
+      fault_manager_valid -> BruOp.FAULT,
+      interrupt_req_valid -> BruOp.INTERRUPT
+    )
+  )
   nextState.fwd := io.req.valid && io.req.bits.fwd
 
-  nextState.linkAddr       := io.req.bits.link
-  nextState.linkData       := pc4De
-  nextState.pcEx           := pcDe
-  nextState.inst           := io.req.bits.inst
+  nextState.linkAddr := io.req.bits.link
+  nextState.linkData := pc4De
+  nextState.pcEx     := Mux(interrupt_req_valid && !fault_manager_valid, interrupt_req_pc, pcDe)
+  nextState.inst     := io.req.bits.inst
   nextState.originalTarget := io.req.bits.target
+  nextState.interruptCause := io.csr.map(_.out.interrupt_cause).getOrElse(0.U)
 
   val mtvec = if (first) { Cat(io.csr.get.out.mtvec(p.programCounterBits - 1, 2), 0.U(2.W)) }
   else { 0.U(p.programCounterBits.W) }
@@ -146,14 +159,15 @@ class Bru(p: Parameters, first: Boolean) extends Module {
   nextState.target := MuxCase(
     pipeline0Target,
     Seq(
-      // Faults
+      // Faults and interrupts
       fault_manager_valid -> mtvec,
+      interrupt_req_valid -> mtvec,
       // Normal operation
       io.req.bits.fwd                   -> pc4De,
       ((io.req.bits.op === BruOp.JALR)) -> (io.target.data & ~1.U(p.programCounterBits.W))
     )
   )
-  val stateRegValid = io.req.valid || fault_manager_valid
+  val stateRegValid = io.req.valid || fault_manager_valid || interrupt_req_valid
   stateReg.valid := stateRegValid
   stateReg.bits  := Mux(stateRegValid, nextState, stateReg.bits)
 
@@ -179,22 +193,17 @@ class Bru(p: Parameters, first: Boolean) extends Module {
         BruOp.ECALL,
         BruOp.MPAUSE,
         BruOp.MRET,
-        BruOp.WFI
+        BruOp.WFI,
+        BruOp.INTERRUPT
       )
     )
   }
 
-  // This mux contains the subset of ops that are only emitted in pipeline slot 0.
-  val interrupt_taken = if (first) {
-    val interruptible =
-      !op.isOneOf(BruOp.ECALL, BruOp.MRET, BruOp.EBREAK, BruOp.MPAUSE, BruOp.FAULT)
-    stateReg.valid && io.csr.get.out.interrupt && interruptible
-  } else { false.B }
-
-  val wfiExit = Option.when(first) {
-    val state = RegInit(MakeInvalid(UInt(p.programCounterBits.W)))
-    val entry = stateReg.valid && (op === BruOp.WFI) && !interrupt_taken
-    val exit  = state.valid && io.csr.get.out.wfi_wakeup
+  val wfiResume = Option.when(first) {
+    val state  = RegInit(MakeInvalid(UInt(p.programCounterBits.W)))
+    val entry  = stateReg.valid && (op === BruOp.WFI)
+    val resume = state.valid && io.csr.get.out.wfi_wakeup && !io.csr.get.out.interrupt
+    val exit   = resume || (state.valid && interrupt_req_valid)
     state := MuxCase(
       state,
       Seq(
@@ -203,20 +212,22 @@ class Bru(p: Parameters, first: Boolean) extends Module {
       )
     )
     assert(!(exit && stateReg.valid))
-    io.wfi.get := state.valid
-    MakeValid(exit, state.bits)
+    io.wfi.get := state
+    MakeValid(resume, state.bits)
   }
 
+  // This mux contains the subset of ops that are only emitted in pipeline slot 0.
   val pipeline0Taken = if (first) {
     MuxLookup(op, false.B)(
       Seq(
-        BruOp.EBREAK -> false.B,
-        BruOp.ECALL  -> true.B,
-        BruOp.MPAUSE -> false.B,
-        BruOp.MRET   -> true.B,
-        BruOp.WFI    -> false.B
+        BruOp.EBREAK    -> false.B,
+        BruOp.ECALL     -> true.B,
+        BruOp.MPAUSE    -> false.B,
+        BruOp.MRET      -> true.B,
+        BruOp.WFI       -> false.B,
+        BruOp.INTERRUPT -> true.B
       )
-    ) || interrupt_taken
+    )
   } else { false.B }
 
   val isTaken = MuxLookup(op, pipeline0Taken)(
@@ -234,12 +245,12 @@ class Bru(p: Parameters, first: Boolean) extends Module {
   )
 
   val bxxAlignFault = if (first) {
-    stateReg.valid && !io.csr.get.out.interrupt &&
+    stateReg.valid &&
     op.isOneOf(BruOp.BEQ, BruOp.BNE, BruOp.BLT, BruOp.BGE, BruOp.BLTU, BruOp.BGEU) &&
     isTaken && (stateReg.bits.originalTarget(1, 0) =/= 0.U)
   } else { false.B }
 
-  val branchTakenValid = stateReg.valid && (interrupt_taken || bxxAlignFault || MuxLookup(
+  val branchTakenValid = stateReg.valid && (bxxAlignFault || MuxLookup(
     op,
     pipeline0Taken
   )(
@@ -255,7 +266,7 @@ class Bru(p: Parameters, first: Boolean) extends Module {
       BruOp.FAULT -> true.B
     )
   ))
-  io.taken.valid    := wfiExit.map(_.valid || branchTakenValid).getOrElse(branchTakenValid)
+  io.taken.valid    := wfiResume.map(_.valid || branchTakenValid).getOrElse(branchTakenValid)
   io.actually_taken := stateReg.valid && isTaken
   io.real_target    := Mux(
     stateReg.bits.fwd,
@@ -268,10 +279,10 @@ class Bru(p: Parameters, first: Boolean) extends Module {
   )
   io.pc := stateReg.bits.pcEx
 
-  val branchTakenBits = Mux(interrupt_taken || bxxAlignFault, mtvec, stateReg.bits.target)
-  io.taken.bits := wfiExit
-    .map(w => Mux(w.valid, w.bits, branchTakenBits))
-    .getOrElse(branchTakenBits)
+  val targetBits = wfiResume
+    .map(w => Mux(w.valid, w.bits, stateReg.bits.target))
+    .getOrElse(stateReg.bits.target)
+  io.taken.bits := Mux(bxxAlignFault, mtvec, targetBits)
 
   io.rd.valid     := stateReg.valid && stateReg.bits.linkValid
   io.rd.bits.addr := stateReg.bits.linkAddr
@@ -285,7 +296,8 @@ class Bru(p: Parameters, first: Boolean) extends Module {
         BruOp.MPAUSE,
         BruOp.MRET,
         BruOp.WFI,
-        BruOp.FAULT
+        BruOp.FAULT,
+        BruOp.INTERRUPT
       ))
     io.bxx_fault.get.valid       := bxxAlignFault
     io.bxx_fault.get.bits.mepc   := stateReg.bits.pcEx
@@ -299,28 +311,27 @@ class Bru(p: Parameters, first: Boolean) extends Module {
     }
 
     // Usage Fault.
-    val usageFault = stateReg.valid && op.isOneOf(BruOp.EBREAK)
+    val usageFault  = stateReg.valid && op.isOneOf(BruOp.EBREAK)
+    val isInterrupt = stateReg.valid && (op === BruOp.INTERRUPT)
 
     io.csr.get.in.mode.valid := stateReg.valid && (op === BruOp.MRET)
     io.csr.get.in.mode.bits  := CsrMode.Machine
 
     io.csr.get.in.mepc.valid :=
-      (stateReg.valid && (op === BruOp.ECALL || bxxAlignFault)) ||
-        interrupt_taken ||
+      (stateReg.valid && (op.isOneOf(BruOp.ECALL, BruOp.INTERRUPT) || bxxAlignFault)) ||
         io.fault_manager.get.valid
-    io.csr.get.in.mepc.bits := MuxCase(
-      stateReg.bits.pcEx,
-      Seq(
-        io.fault_manager.get.valid -> io.fault_manager.get.bits.mepc
-      )
+    io.csr.get.in.mepc.bits := Mux(
+      io.fault_manager.get.valid,
+      io.fault_manager.get.bits.mepc,
+      stateReg.bits.pcEx
     )
 
     io.csr.get.in.mcause.valid := (stateReg.valid &&
       (
         usageFault ||
-          (op === BruOp.ECALL) ||
+          op.isOneOf(BruOp.ECALL, BruOp.INTERRUPT) ||
           bxxAlignFault
-      ) || interrupt_taken || io.fault_manager.get.valid)
+      ) || io.fault_manager.get.valid)
 
     io.csr.get.in.mcause.bits := MuxCase(
       0.U,
@@ -332,16 +343,16 @@ class Bru(p: Parameters, first: Boolean) extends Module {
         // CoralNPU-specific things, use the custom reserved region of the encoding space.
         usageFault -> (24 + 1).U,
         // Asynchronous, so lowest priority.
-        interrupt_taken -> io.csr.get.out.interrupt_cause
+        isInterrupt -> stateReg.bits.interruptCause
       )
     )
 
     io.csr.get.in.mtval.valid := (stateReg.valid &&
       (
         usageFault ||
-          (op === BruOp.ECALL) ||
+          op.isOneOf(BruOp.ECALL, BruOp.INTERRUPT) ||
           bxxAlignFault
-      ) || interrupt_taken || io.fault_manager.get.valid)
+      ) || io.fault_manager.get.valid)
     io.csr.get.in.mtval.bits := MuxCase(
       0.U,
       Seq(
@@ -368,7 +379,8 @@ class Bru(p: Parameters, first: Boolean) extends Module {
     BruOp.MPAUSE,
     BruOp.MRET,
     BruOp.WFI,
-    BruOp.FAULT
+    BruOp.FAULT,
+    BruOp.INTERRUPT
   )
 
   assert(!(stateReg.valid && !io.rs1.valid) || ignore)

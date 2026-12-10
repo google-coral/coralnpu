@@ -7,6 +7,9 @@ object DispatchTestUtils {
 
   def initialize(dut: DispatchV2, p: Parameters): Unit = {
     dut.io.halted.poke(false.B)
+    dut.io.wfi.valid.poke(false.B)
+    dut.io.wfi.bits.poke(0.U)
+    dut.io.interrupt.poke(false.B)
     dut.io.interlock.poke(false.B)
     dut.io.lsuActive.poke(false.B)
     dut.io.fetchActive.poke(false.B)
@@ -18,6 +21,8 @@ object DispatchTestUtils {
     dut.io.single_step.poke(false.B)
     dut.io.inst.foreach(_.valid.poke(false.B))
     dut.io.lsu.foreach(_.ready.poke(true.B))
+    dut.io.dvu.foreach(_.ready.poke(true.B))
+    dut.io.retirement_buffer_empty.poke(true.B)
     dut.io.rvv.foreach(_.foreach(_.ready.poke(true.B)))
     dut.io.rvvIdle.foreach(_.poke(true.B))
     dut.io.rvvQueueCapacity.foreach(_.poke(p.instructionLanes.U))

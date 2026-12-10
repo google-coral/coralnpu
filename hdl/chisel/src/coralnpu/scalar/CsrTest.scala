@@ -743,6 +743,44 @@ class CsrSpec extends AnyFreeSpec with ChiselSim {
           dut.io.rd.bits.data.peek().litValue == BigInt("00001234", 16),
           s"dpc read coinciding with entering_debug_mode must still capture 0x00001234, got 0x${dut.io.rd.bits.data.peek().litValue.toString(16)}"
         )
+
+        // Reset and verify debug_req suppresses bru.out.interrupt while still keeping wfi_wakeup
+        dut.reset.poke(true.B)
+        dut.clock.step()
+        dut.reset.poke(false.B)
+        initDut(dut)
+        dut.clock.step()
+        // Set mstatus.MIE (bit 3) and mie.MEIE (bit 11); rs1.data is read 1 cycle after req.valid
+        dut.io.req.valid.poke(true.B)
+        dut.io.req.bits.op.poke(CsrOp.CSRRW)
+        dut.io.req.bits.index.poke(0x300.U) // mstatus
+        dut.io.req.bits.rs1.poke(1.U)
+        dut.clock.step()
+        dut.io.req.valid.poke(false.B)
+        dut.io.rs1.data.poke("h8".U)
+        dut.clock.step()
+
+        dut.io.req.valid.poke(true.B)
+        dut.io.req.bits.index.poke(0x304.U) // mie
+        dut.io.req.bits.rs1.poke(1.U)
+        dut.clock.step()
+        dut.io.req.valid.poke(false.B)
+        dut.io.rs1.data.poke("h800".U)
+        dut.clock.step()
+        dut.io.irq.poke(true.B)
+        assert(dut.io.bru.out.wfi_wakeup.peek().litToBoolean)
+        assert(dut.io.bru.out.interrupt.peek().litToBoolean)
+        dut.io.dm.debug_req.poke(true.B)
+        assert(
+          dut.io.bru.out.wfi_wakeup.peek().litToBoolean,
+          "wfi_wakeup must stay asserted when debug_req coincides with irq"
+        )
+        assert(
+          !dut.io.bru.out.interrupt.peek().litToBoolean,
+          "interrupt must stay suppressed when debug_req is asserted"
+        )
+        dut.io.dm.debug_req.poke(false.B)
+        dut.io.irq.poke(false.B)
       }
     }
   }
@@ -853,6 +891,8 @@ class CsrSpec extends AnyFreeSpec with ChiselSim {
         dut.io.fault_manager.get.bits.rob_tag.get.poke(0.U)
         dut.io.fault_manager.get.bits.vstart.get.valid.poke(false.B)
         dut.io.fault_manager.get.bits.vstart.get.bits.poke(0.U)
+        dut.io.interrupt.get.valid.poke(false.B)
+        dut.io.interrupt.get.bits.poke(0.U)
         dut.clock.step()
         dut.reset.poke(false.B)
         dut.clock.step()
@@ -896,14 +936,25 @@ class CsrSpec extends AnyFreeSpec with ChiselSim {
           s"EBREAK must write 0 to mtval, got 0x${dut.io.csr.get.in.mtval.bits.peek().litValue.toString(16)}"
         )
 
-        // 3. Asynchronous interrupt taken on an interruptible op must write 0 to mtval
+        // 3. Dispatch-injected BruOp.INTERRUPT traps with latched cause, mepc, mtval = 0, no rd write
         dut.io.req.valid.poke(true.B)
         dut.io.req.bits.op.poke(BruOp.JAL)
+        dut.io.req.bits.link.poke(1.U)
         dut.io.req.bits.pc.poke("h00000208".U)
+        dut.io.req.bits.target.poke("h00000220".U)
+        dut.io.interrupt.get.valid.poke(true.B)
+        dut.io.interrupt.get.bits.poke("h0000020c".U)
+        dut.io.csr.get.out.interrupt_cause.poke("h80000007".U)
         dut.clock.step()
         dut.io.req.valid.poke(false.B)
-        dut.io.csr.get.out.interrupt.poke(true.B)
-        dut.io.csr.get.out.interrupt_cause.poke("h80000007".U)
+        dut.io.interrupt.get.valid.poke(false.B)
+        dut.io.csr.get.out.interrupt_cause.poke(0.U)
+        dut.io.interlock.get.expect(true.B)
+        dut.io.taken.valid.expect(true.B)
+        dut.io.taken.bits.expect("h00000100".U)
+        dut.io.rd.valid.expect(false.B)
+        dut.io.csr.get.in.mepc.valid.expect(true.B)
+        dut.io.csr.get.in.mepc.bits.expect("h0000020c".U)
         assert(dut.io.csr.get.in.mcause.valid.peek().litToBoolean)
         assert(dut.io.csr.get.in.mcause.bits.peek().litValue == BigInt("80000007", 16))
         assert(
@@ -914,7 +965,7 @@ class CsrSpec extends AnyFreeSpec with ChiselSim {
           dut.io.csr.get.in.mtval.bits.peek().litValue == 0,
           s"Interrupt entry must write 0 to mtval, got 0x${dut.io.csr.get.in.mtval.bits.peek().litValue.toString(16)}"
         )
-        dut.io.csr.get.out.interrupt.poke(false.B)
+        dut.clock.step()
 
         // 4. FaultManager exception must forward fault_manager.mtval
         dut.io.fault_manager.get.valid.poke(true.B)
@@ -926,49 +977,72 @@ class CsrSpec extends AnyFreeSpec with ChiselSim {
         dut.io.fault_manager.get.valid.poke(false.B)
       }
 
-      // WFI entry, interrupt preemption, and wakeup branch
+      // WFI entry and non-interrupt vs interrupt wakeup
       {
         resetBru()
 
         // 1. WFI entry interlocks dispatch without taking a branch on entry, then latches wfi
         dut.io.req.valid.poke(true.B)
         dut.io.req.bits.op.poke(BruOp.WFI)
+        dut.io.req.bits.link.poke(0.U)
         dut.io.req.bits.pc.poke("h00000200".U)
         dut.clock.step()
         dut.io.req.valid.poke(false.B)
-        dut.io.wfi.get.expect(false.B)
+        dut.io.wfi.get.valid.expect(false.B)
         dut.io.interlock.get.expect(true.B)
         dut.io.taken.valid.expect(false.B)
 
-        // Next cycle: wfi state is latched in Bru
+        // Next cycle: wfi state is latched in Bru with pc + 4
         dut.clock.step()
-        dut.io.wfi.get.expect(true.B)
+        dut.io.wfi.get.valid.expect(true.B)
+        dut.io.wfi.get.bits.expect("h00000204".U)
         dut.io.taken.valid.expect(false.B)
 
-        // 2. Wakeup from WFI asserts a branch to the latched pc + 4 resume address and clears wfi
+        // 2. Non-interrupt wakeup from WFI resumes at pc + 4 with no CSR writes
         dut.io.csr.get.out.wfi_wakeup.poke(true.B)
         dut.io.taken.valid.expect(true.B)
         dut.io.taken.bits.expect("h00000204".U)
+        dut.io.csr.get.in.mepc.valid.expect(false.B)
+        dut.io.csr.get.in.mcause.valid.expect(false.B)
         dut.clock.step()
         dut.io.csr.get.out.wfi_wakeup.poke(false.B)
-        dut.io.wfi.get.expect(false.B)
+        dut.io.wfi.get.valid.expect(false.B)
         dut.io.taken.valid.expect(false.B)
 
-        // 3. Interrupt coinciding with WFI execution preempts WFI and traps to mtvec
+        // 3. Wakeup from WFI with interrupt emits no wakeup branch on cycle T,
+        //    and takes a single BruOp.INTERRUPT branch to mtvec on cycle T+1
         dut.io.req.valid.poke(true.B)
         dut.io.req.bits.op.poke(BruOp.WFI)
-        dut.io.req.bits.pc.poke("h00000208".U)
+        dut.io.req.bits.pc.poke("h00000210".U)
         dut.clock.step()
         dut.io.req.valid.poke(false.B)
+        dut.clock.step()
+        dut.io.wfi.get.valid.expect(true.B)
+        dut.io.wfi.get.bits.expect("h00000214".U)
+
+        dut.io.csr.get.out.wfi_wakeup.poke(true.B)
         dut.io.csr.get.out.interrupt.poke(true.B)
         dut.io.csr.get.out.interrupt_cause.poke("h8000000b".U)
+        dut.io.interrupt.get.valid.poke(true.B)
+        dut.io.interrupt.get.bits.poke("h00000214".U)
+        dut.io.taken.valid.expect(false.B)
+        dut.clock.step()
+
+        dut.io.csr.get.out.wfi_wakeup.poke(false.B)
+        dut.io.csr.get.out.interrupt.poke(false.B)
+        dut.io.csr.get.out.interrupt_cause.poke(0.U)
+        dut.io.interrupt.get.valid.poke(false.B)
+        dut.io.wfi.get.valid.expect(false.B)
         dut.io.taken.valid.expect(true.B)
         dut.io.taken.bits.expect("h00000100".U)
         dut.io.csr.get.in.mepc.valid.expect(true.B)
-        dut.io.csr.get.in.mepc.bits.expect("h00000208".U)
+        dut.io.csr.get.in.mepc.bits.expect("h00000214".U)
+        dut.io.csr.get.in.mcause.valid.expect(true.B)
+        dut.io.csr.get.in.mcause.bits.expect("h8000000b".U)
+        dut.io.csr.get.in.mtval.valid.expect(true.B)
+        dut.io.csr.get.in.mtval.bits.expect(0.U)
         dut.clock.step()
-        dut.io.csr.get.out.interrupt.poke(false.B)
-        dut.io.wfi.get.expect(false.B)
+        dut.io.taken.valid.expect(false.B)
       }
     }
   }

@@ -192,7 +192,7 @@ class CoreAxi(p: Parameters, coreModuleName: String) extends RawModule {
     io.halted               := core.io.halted
     io.fault                := core.io.fault
     io.wfi                  := core.io.wfi
-    core.io.irq             := irq_reg || dm.io.haltreq(0)
+    core.io.irq             := irq_reg
     core.io.timer_irq       := timer_irq_reg
     core.io.software_irq    := software_irq_reg
     csr.io.halted           := core.io.halted

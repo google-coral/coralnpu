@@ -309,6 +309,8 @@ class Dispatch(p: Parameters) extends Module {
   val io = IO(new Bundle {
     // Core controls.
     val halted      = Input(Bool())
+    val wfi         = Input(Valid(UInt(p.programCounterBits.W)))
+    val interrupt   = Input(Bool())
     val lsuActive   = Input(Bool()) // lsu active
     val fetchActive = Input(Bool()) // fetch active
 
@@ -359,7 +361,8 @@ class Dispatch(p: Parameters) extends Module {
     val alu = Vec(p.instructionLanes, Valid(new AluCmd(p)))
 
     // Branch interface.
-    val bru = Vec(p.instructionLanes, Valid(new BruCmd(p)))
+    val bru          = Vec(p.instructionLanes, Valid(new BruCmd(p)))
+    val interruptReq = Output(Valid(UInt(p.programCounterBits.W)))
 
     // CSR interface.
     val csr = Valid(new CsrCmd(p))
@@ -739,7 +742,9 @@ class DispatchV2(p: Parameters) extends Dispatch(p) {
       (io.scoreboard.regd === 0.U) &&
         (io.fscoreboard.getOrElse(0.U) === 0.U) &&
         io.rvvIdle.getOrElse(true.B) &&
-        !io.lsuActive
+        !io.lsuActive &&
+        io.dvu(0).ready &&
+        io.float.map(_.ready).getOrElse(true.B)
     )
 
   // ---------------------------------------------------------------------------
@@ -751,6 +756,12 @@ class DispatchV2(p: Parameters) extends Dispatch(p) {
   // MPAUSE
   val mpauseInterlock =
     (0 until p.instructionLanes).map(i => !decodedInsts(i).mpause || ((i == 0).B && coreIdle))
+
+  // ---------------------------------------------------------------------------
+  // WFI
+  val wfiInterlock = (0 until p.instructionLanes).map(i =>
+    !decodedInsts(i).wfi || ((i == 0).B && coreIdle && io.retirement_buffer_empty)
+  )
 
   // ---------------------------------------------------------------------------
   // VME Tile Load/Store Misalignment (Zvt v0.4 §1.1.6)
@@ -783,6 +794,8 @@ class DispatchV2(p: Parameters) extends Dispatch(p) {
   // dispatched before in-orderness and back-pressure are considered.
   val canDispatch = (0 until p.instructionLanes).map(i =>
     !io.halted &&                 // Don't dispatch if halted
+      !io.wfi.valid &&            // Don't dispatch while waiting in WFI
+      !io.interrupt &&            // Stall new dispatches while taking an interrupt
       !io.interlock &&            // Don't dispatch when interlocked
       io.inst(i).valid &&         // Instruction should be valid to dispatch
       !jumped(i) &&               // Don't dispatch after a jump
@@ -812,13 +825,26 @@ class DispatchV2(p: Parameters) extends Dispatch(p) {
       // Branches with a misaligned target must wait for ROB to be empty, like CSRs.
       (!decodedInsts(i).isMisalignedBr() || io.retirement_buffer_empty) &&
       singleStepInterlock(i) &&
-      mpauseInterlock(i)
+      mpauseInterlock(i) &&
+      wfiInterlock(i)
   )
 
   io.undefFault := (0 until p.instructionLanes).map(i =>
     if (i == 0) { canDispatch(0) && decodedInsts(0).undef }
     else { false.B }
   )
+
+  // Drain all in-flight work before injecting a precise interrupt into Bru(0).
+  val interruptPc   = Mux(io.wfi.valid, io.wfi.bits, io.inst(0).bits.addr)
+  val takeInterrupt = io.interrupt &&
+    !io.halted &&
+    !io.interlock &&
+    !io.branchTaken &&
+    (io.inst(0).valid || io.wfi.valid) &&
+    coreIdle &&
+    io.retirement_buffer_empty &&
+    !io.retirement_buffer_trap_pending
+  io.interruptReq := MakeValid(takeInterrupt, interruptPc)
 
   // ---------------------------------------------------------------------------
   // Try-dispatch loop.
@@ -1189,6 +1215,8 @@ class DispatchV2(p: Parameters) extends Dispatch(p) {
                                    !csrInFlight && io.rvvState.get.valid
 
                                !io.halted &&
+                               !io.wfi.valid &&
+                               !io.interrupt &&
                                !io.interlock &&
                                !io.branchTaken &&
                                io.inst(0).valid &&
@@ -1303,6 +1331,8 @@ class DispatchV2(p: Parameters) extends Dispatch(p) {
       vmeMisaligned.get(0) &&
       io.retirement_buffer_empty &&
       !io.halted &&
+      !io.wfi.valid &&
+      !io.interrupt &&
       !io.interlock &&
       !io.branchTaken &&
       !io.lsuFfLoadActive.get &&

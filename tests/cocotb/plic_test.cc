@@ -42,53 +42,26 @@ volatile int intr_count      = 0;
 extern "C" {
 
 void plic_isr_wrapper(void);
-__attribute__((naked)) void plic_isr_wrapper(void) {
-  asm volatile(
-      "addi sp, sp, -32 \n"
-      "sw t0, 0(sp)     \n"
-      "sw t1, 4(sp)     \n"
-      "sw t2, 8(sp)     \n"
-      "sw ra, 12(sp)    \n"
-      "sw a0, 16(sp)    \n"
+__attribute__((interrupt("machine"), aligned(4))) void plic_isr_wrapper(void) {
+  uint32_t mcause;
+  asm volatile("csrr %0, mcause" : "=r"(mcause));
+  if (mcause == 0x8000000Bu) {
+    // 1. Claim the interrupt
+    uint32_t id = PLIC_CLAIM;
 
-      // Check mcause == 0x8000000B (Machine External Interrupt)
-      "csrr t0, mcause  \n"
-      "li t1, 0x8000000B\n"
-      "bne t0, t1, 1f   \n"
+    // 2. Store claimed ID
+    last_claimed_id = id;
 
-      // 1. Claim the interrupt
-      "li t0, 0x0C200004\n"   // PLIC_CLAIM address
-      "lw t1, 0(t0)      \n"  // t1 = id
+    // 3. Increment interrupt count
+    intr_count = intr_count + 1;
 
-      // 2. Store claimed ID
-      "la t2, last_claimed_id \n"
-      "sw t1, 0(t2)      \n"
+    // 4. Log
+    UART1_PUT('I');
+    print_hex(id);
 
-      // 3. Increment interrupt count
-      "la t2, intr_count \n"
-      "lw t0, 0(t2)      \n"
-      "addi t0, t0, 1    \n"
-      "sw t0, 0(t2)      \n"
-
-      // 4. Log
-      "li a0, 'I'        \n"
-      "li t0, 0x40010000 \n"  // UART1 address
-      "sw a0, 0(t0)      \n"
-      "mv a0, t1         \n"
-      "jal print_hex     \n"
-
-      // 5. Complete the interrupt
-      "li t0, 0x0C200004\n"  // PLIC_COMPLETE address
-      "sw t1, 0(t0)      \n"
-
-      "1:                \n"
-      "lw t0, 0(sp)     \n"
-      "lw t1, 4(sp)     \n"
-      "lw t2, 8(sp)     \n"
-      "lw ra, 12(sp)    \n"
-      "lw a0, 16(sp)    \n"
-      "addi sp, sp, 32  \n"
-      "mret             \n");
+    // 5. Complete the interrupt
+    PLIC_COMPLETE = id;
+  }
 }
 
 }  // extern "C"

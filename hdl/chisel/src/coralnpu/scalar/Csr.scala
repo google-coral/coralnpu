@@ -862,7 +862,12 @@ class Csr(p: Parameters) extends Module {
   }
 
   // Interrupt generation
-  val interrupt_pending = (mtip_pending || meip_pending || msip_pending) && mstatus_mie && !in_debug
+  // Do not raise interrupt_pending alongside debug_req (registered DM haltreq / step),
+  // avoiding a combinational path through entering_debug_mode -> trigger_match -> nextPc,
+  // or while single-stepping with dcsr.stepie cleared (RISC-V Debug Spec §4.4.1).
+  val interrupt_pending =
+    (mtip_pending || meip_pending || msip_pending) && mstatus_mie &&
+      !in_debug && !io.dm.debug_req && !(dcsr.step && !dcsr.stepie)
 
   io.bru.out.interrupt := interrupt_pending
   val interrupt_bit = BigInt(1) << (p.xlen - 1)

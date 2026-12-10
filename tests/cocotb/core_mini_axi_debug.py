@@ -549,6 +549,50 @@ async def core_mini_axi_debug_scalar_registers(fixture):
 
 
 @coralflow_test
+async def core_mini_axi_debug_wfi_halt_with_mie(fixture):
+    """Verifies DM haltreq during WFI with MIE=1 does not trigger an IRQ trap."""
+    core_mini_axi = fixture.core_mini_axi
+    r = runfiles.Create()
+    with open(r.Rlocation("coralnpu_hw/tests/cocotb/wfi_irq_test.elf"),
+              "rb") as f:
+        entry_point = await core_mini_axi.load_elf(f)
+        after_wfi = core_mini_axi.lookup_symbol(f, "after_wfi")
+        isr_ran_addr = core_mini_axi.lookup_symbol(f, "isr_ran")
+        result_after_wfi_addr = core_mini_axi.lookup_symbol(
+            f, "result_after_wfi"
+        )
+
+    await core_mini_axi.execute_from(entry_point)
+    await core_mini_axi.wait_for_wfi()
+
+    await core_mini_axi.dm_request_halt()
+    await core_mini_axi.dm_wait_for_halted()
+
+    dpc = await core_mini_axi.dm_read_reg(0x7B1)
+    mstatus = await core_mini_axi.dm_read_reg(0x300)
+    assert dpc == after_wfi, f"Expected dpc={hex(after_wfi)}, got {hex(dpc)}"
+    assert (
+        mstatus & 0x8
+    ) != 0, f"Expected MIE still set, got mstatus={hex(mstatus)}"
+
+    await core_mini_axi.dm_request_resume()
+    await core_mini_axi.wait_for_halted()
+    assert core_mini_axi.dut.io_fault.value == 0
+
+    isr_ran = int.from_bytes(
+        await core_mini_axi.read_word(isr_ran_addr), byteorder="little"
+    )
+    result_after_wfi = int.from_bytes(
+        await core_mini_axi.read_word(result_after_wfi_addr),
+        byteorder="little",
+    )
+    assert isr_ran == 0, f"Expected isr_ran == 0 on DM halt wakeup, got {isr_ran}"
+    assert result_after_wfi == 0, (
+        f"Expected result_after_wfi == 0 on DM halt wakeup, got {result_after_wfi}"
+    )
+
+
+@coralflow_test
 async def core_mini_axi_debug_trigger_match(fixture):
     core_mini_axi = fixture.core_mini_axi
 

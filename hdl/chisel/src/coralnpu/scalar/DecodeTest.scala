@@ -328,6 +328,9 @@ class DecodeInstructionSpec extends AnyFreeSpec with Matchers with ChiselSim {
       p64.enableVme = false
       simulate(new DispatchV2(p64)) { dut =>
         dut.io.halted.poke(false.B)
+        dut.io.wfi.valid.poke(false.B)
+        dut.io.wfi.bits.poke(0.U)
+        dut.io.interrupt.poke(false.B)
         dut.io.lsuActive.poke(false.B)
         dut.io.scoreboard.regd.poke(0.U)
         dut.io.scoreboard.comb.poke(0.U)

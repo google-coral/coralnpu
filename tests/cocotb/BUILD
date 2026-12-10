@@ -54,6 +54,8 @@ COCOTB_TEST_BINARY_TARGETS = glob(["**/*.elf"]) + glob(["**/*.o"]) + [
     ":wfi_slot_1.elf",
     ":wfi_slot_2.elf",
     ":wfi_slot_3.elf",
+    ":wfi_irq_test.elf",
+    ":multi_irq_priority_test.elf",
     ":zfbfmin_test.elf",
     ":zvfbf_test.elf",
     ":rvv_fflags_test.elf",
@@ -239,6 +241,8 @@ vcs_cocotb_model(
 CORE_MINI_AXI_SIM_TESTCASES = [
     "core_mini_axi_basic_write_read_memory",
     "core_mini_axi_run_wfi_in_all_slots",
+    "core_mini_axi_wfi_irq_test",
+    "core_mini_axi_multi_irq_priority_test",
     "core_mini_axi_slow_bready",
     "core_mini_axi_write_read_memory_stress_test",
     "core_mini_axi_master_write_alignment",
@@ -281,6 +285,8 @@ CORE_MINI_DMA_AXI_SIM_TESTCASES = [
 RVV_CORE_MINI_AXI_SIM_TESTCASES = [
     "core_mini_axi_basic_write_read_memory",
     "core_mini_axi_run_wfi_in_all_slots",
+    "core_mini_axi_wfi_irq_test",
+    "core_mini_axi_multi_irq_priority_test",
     "core_mini_axi_slow_bready",
     "core_mini_axi_write_read_memory_stress_test",
     "core_mini_axi_master_write_alignment",
@@ -371,6 +377,9 @@ coralflow_test(
             "vfwadd_trap",
             "vfwmul_trap",
             "vfwsub_trap",
+            # MPACT co-sim does not model external IRQ injection.
+            "wfi_irq_test",
+            "multi_irq_priority_test",
             "zfbfmin_test",
             "zvfbf_test",
         ],
@@ -394,6 +403,7 @@ COCOTB_DEBUG_TEST_BINARY_TARGETS = [
     ":math.elf",
     ":noop.elf",
     ":registers.elf",
+    ":wfi_irq_test.elf",
 ]
 
 CORE_MINI_AXI_DEBUG_DEPS = [
@@ -823,6 +833,16 @@ coralnpu_v2_binary(
 coralnpu_v2_binary(
     name = "csr_behavior",
     srcs = ["csr_behavior.S"],
+)
+
+coralnpu_v2_binary(
+    name = "wfi_irq_test",
+    srcs = ["wfi_irq_test.S"],
+)
+
+coralnpu_v2_binary(
+    name = "multi_irq_priority_test",
+    srcs = ["multi_irq_priority_test.S"],
 )
 
 coralnpu_v2_binary(

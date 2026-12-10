@@ -94,6 +94,123 @@ async def core_mini_axi_run_wfi_in_all_slots(fixture):
 
 
 @coralflow_test
+async def core_mini_axi_wfi_irq_test(fixture):
+    """Tests that waking WFI with MIE=1 via a 1-cycle IRQ traps before after_wfi."""
+    if not hasattr(fixture, "core_mini_axi"):
+        return
+    r = runfiles.Create()
+    await fixture.load_elf_and_lookup_symbols(
+        r.Rlocation("coralnpu_hw/tests/cocotb/wfi_irq_test.elf"),
+        [
+            "after_wfi", "trap_info", "isr_ran", "result_after_wfi",
+            "mstatus_after_wfi"
+        ],
+    )
+    await fixture.run_to_wfi()
+    await fixture.core_mini_axi.raise_irq(cycles=1)
+    await fixture.core_mini_axi.wait_for_halted()
+
+    assert not fixture.fault(), "Expected clean halt without fault"
+    isr_ran = int(await fixture.read_word("isr_ran"))
+    result_after_wfi = int(await fixture.read_word("result_after_wfi"))
+    mcause, mepc, mtval, isr_mstatus = (await
+                                        fixture.read("trap_info",
+                                                     16)).view(np.uint32)
+    mstatus_after_wfi = int(await fixture.read_word("mstatus_after_wfi"))
+
+    assert isr_ran == 1, f"Expected isr_ran == 1, got {isr_ran}"
+    assert result_after_wfi == 1, (
+        f"Expected result_after_wfi == 1 (ISR before after_wfi), got {result_after_wfi}"
+    )
+    assert int(
+        mcause
+    ) == 0x8000000B, f"Expected mcause=0x8000000b, got {hex(int(mcause))}"
+    assert int(mepc) == fixture.symbols["after_wfi"], (
+        f"Expected mepc={hex(fixture.symbols['after_wfi'])}, got {hex(int(mepc))}"
+    )
+    assert int(mtval) == 0, f"Expected mtval=0, got {hex(int(mtval))}"
+    assert (int(isr_mstatus) & 0x8) == 0, (
+        f"Expected MIE cleared inside ISR, mstatus={hex(int(isr_mstatus))}"
+    )
+    assert (int(isr_mstatus) & 0x80) != 0, (
+        f"Expected MPIE set inside ISR, mstatus={hex(int(isr_mstatus))}"
+    )
+    assert (mstatus_after_wfi & 0x8) != 0, (
+        f"Expected MIE restored after mret, mstatus={hex(mstatus_after_wfi)}"
+    )
+
+
+@coralflow_test
+async def core_mini_axi_multi_irq_priority_test(fixture):
+    """Tests MEI > MSI > MTI priority and straight-line interruptibility."""
+    if not hasattr(fixture, "core_mini_axi"):
+        return
+    r = runfiles.Create()
+    await fixture.load_elf_and_lookup_symbols(
+        r.Rlocation("coralnpu_hw/tests/cocotb/multi_irq_priority_test.elf"),
+        [
+            "after_wfi", "after_csrs_start", "after_csrs", "irq_count",
+            "count_at_after_wfi", "count_at_straight_line", "irq_causes",
+            "irq_mepcs", "irq_fflags"
+        ],
+    )
+    await fixture.run_to_wfi()
+
+    dut = fixture.core_mini_axi.dut
+    try:
+        dut.io_irq.value = 1
+        dut.io_software_irq.value = 1
+        dut.io_timer_irq.value = 1
+        await fixture.core_mini_axi.wait_for_halted()
+    finally:
+        dut.io_irq.value = 0
+        dut.io_software_irq.value = 0
+        dut.io_timer_irq.value = 0
+
+    assert not fixture.fault(), "Expected clean halt without fault"
+    irq_count = int(await fixture.read_word("irq_count"))
+    count_at_after_wfi = int(await fixture.read_word("count_at_after_wfi"))
+    count_at_straight_line = int(
+        await fixture.read_word("count_at_straight_line")
+    )
+    causes = [
+        int(x) for x in (await fixture.read("irq_causes", 16)).view(np.uint32)
+    ]
+    mepcs = [
+        int(x) for x in (await fixture.read("irq_mepcs", 16)).view(np.uint32)
+    ]
+    fflags = [
+        int(x) for x in (await fixture.read("irq_fflags", 16)).view(np.uint32)
+    ]
+
+    assert irq_count == 4, f"Expected 4 interrupts total, got {irq_count}"
+    assert count_at_after_wfi == 3, (
+        f"Expected 3 traps before after_wfi, got {count_at_after_wfi}"
+    )
+    assert count_at_straight_line == 4, (
+        f"Expected straight-line trap before mpause, got {count_at_straight_line}"
+    )
+    assert causes == [0x8000000B, 0x80000003, 0x80000007, 0x8000000B], (
+        f"Expected causes [MEI, MSI, MTI, MEI], got {[hex(c) for c in causes]}"
+    )
+    assert (fflags[3] & 0x1) != 0, (
+        f"Expected NX flag set before 4th ISR (FloatCore drained), got fflags={hex(fflags[3])}"
+    )
+    after_wfi = fixture.symbols["after_wfi"]
+    assert mepcs[:3] == [after_wfi, after_wfi, after_wfi], (
+        f"Expected mepcs[:3] == {hex(after_wfi)}, got {[hex(m) for m in mepcs[:3]]}"
+    )
+    assert (
+        fixture.symbols["after_csrs_start"] <= mepcs[3] <=
+        fixture.symbols["after_csrs"]
+    ), (
+        f"Expected straight-line mepc in "
+        f"[{hex(fixture.symbols['after_csrs_start'])}, {hex(fixture.symbols['after_csrs'])}], "
+        f"got {hex(mepcs[3])}"
+    )
+
+
+@coralflow_test
 async def core_mini_axi_slow_bready(fixture):
     """Test that BVALID stays high until BREADY is presented"""
     core_mini_axi = fixture.core_mini_axi

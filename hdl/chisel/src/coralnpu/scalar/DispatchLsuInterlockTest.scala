@@ -88,6 +88,84 @@ class DispatchLsuInterlockSpec extends AnyFreeSpec with ChiselSim {
           dut.io.jump(0).expect(true.B)
         }
       }
+
+      // Pending interrupt blocks dispatch, waits for drain, and injects interruptReq
+      {
+        DispatchTestUtils.initialize(dut, p)
+        dut.io.inst(0).valid.poke(true.B)
+        dut.io.inst(0).bits.addr.poke("h00000200".U)
+        dut.io.inst(0).bits.inst.poke(0x93.U) // addi x1, x0, 0
+        dut.io.lsuActive.poke(true.B)
+        dut.io.retirement_buffer_empty.poke(false.B)
+
+        // Straight-line instruction is stalled and interrupt waits while in-flight work drains.
+        dut.io.interrupt.poke(true.B)
+        dut.io.inst(0).ready.expect(false.B)
+        dut.io.alu(0).valid.expect(false.B)
+        dut.io.interruptReq.valid.expect(false.B)
+
+        dut.io.lsuActive.poke(false.B)
+        dut.io.interruptReq.valid.expect(false.B)
+
+        // Once drained, interruptReq fires with the next unexecuted instruction PC.
+        dut.io.retirement_buffer_empty.poke(true.B)
+        dut.io.interruptReq.valid.expect(true.B)
+        dut.io.interruptReq.bits.expect("h00000200".U)
+
+        // Multi-cycle x0-destination Float / DVU ops still busy block interruptReq
+        // even with scoreboards clear and ROB empty.
+        dut.io.float.foreach { flt =>
+          flt.ready.poke(false.B)
+          dut.io.interruptReq.valid.expect(false.B)
+          flt.ready.poke(true.B)
+        }
+        dut.io.dvu(0).ready.poke(false.B)
+        dut.io.interruptReq.valid.expect(false.B)
+        dut.io.dvu(0).ready.poke(true.B)
+        dut.io.interruptReq.valid.expect(true.B)
+
+        // WFI wakeup injects interruptReq at wfi.bits without requiring inst(0).valid.
+        dut.io.inst(0).valid.poke(false.B)
+        dut.io.wfi.valid.poke(true.B)
+        dut.io.wfi.bits.poke("h00000204".U)
+        dut.io.interruptReq.valid.expect(true.B)
+        dut.io.interruptReq.bits.expect("h00000204".U)
+
+        // Debug/core halt blocks interruptReq.
+        dut.io.halted.poke(true.B)
+        dut.io.interruptReq.valid.expect(false.B)
+      }
+
+      // WFI waits for coreIdle and retirement_buffer_empty before dispatching
+      {
+        DispatchTestUtils.initialize(dut, p)
+        dut.io.inst(0).valid.poke(true.B)
+        dut.io.inst(0).bits.inst.poke("h10500073".U) // wfi
+        dut.io.inst(0).ready.expect(true.B)
+
+        dut.io.scoreboard.regd.poke(1.U)
+        dut.io.inst(0).ready.expect(false.B)
+        dut.io.scoreboard.regd.poke(0.U)
+
+        dut.io.lsuActive.poke(true.B)
+        dut.io.inst(0).ready.expect(false.B)
+        dut.io.lsuActive.poke(false.B)
+
+        dut.io.dvu(0).ready.poke(false.B)
+        dut.io.inst(0).ready.expect(false.B)
+        dut.io.dvu(0).ready.poke(true.B)
+
+        dut.io.float.foreach { flt =>
+          flt.ready.poke(false.B)
+          dut.io.inst(0).ready.expect(false.B)
+          flt.ready.poke(true.B)
+        }
+
+        dut.io.retirement_buffer_empty.poke(false.B)
+        dut.io.inst(0).ready.expect(false.B)
+        dut.io.retirement_buffer_empty.poke(true.B)
+        dut.io.inst(0).ready.expect(true.B)
+      }
     }
   }
 }

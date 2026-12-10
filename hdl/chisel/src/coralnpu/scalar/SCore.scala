@@ -149,11 +149,10 @@ class SCore(p: Parameters) extends Module {
   // Decode
   // Decode/Dispatch
   dispatch.io.inst <> fetch.io.inst.lanes
-  dispatch.io.halted := csr.io.halted || bru(
-    0
-  ).io.wfi.get || csr.io.dm.debug_mode || csr.io.dm.entering_debug_mode
-  dispatch.io.lsuActive        := lsu.io.active
-  dispatch.io.fetchActive      := fetch.io.active
+  dispatch.io.halted      := csr.io.halted || csr.io.dm.debug_mode || csr.io.dm.entering_debug_mode
+  dispatch.io.wfi         := bru(0).io.wfi.get
+  dispatch.io.lsuActive   := lsu.io.active
+  dispatch.io.fetchActive := fetch.io.active
   dispatch.io.lsuQueueCapacity := lsu.io.queueCapacity
   dispatch.io.scoreboard.comb  := regfile.io.scoreboard.comb
   dispatch.io.scoreboard.regd  := regfile.io.scoreboard.regd
@@ -221,6 +220,8 @@ class SCore(p: Parameters) extends Module {
   }
 
   bru(0).io.csr.get <> csr.io.bru
+  dispatch.io.interrupt   := csr.io.bru.out.interrupt
+  bru(0).io.interrupt.get := dispatch.io.interruptReq
 
   // Instruction counters
   csr.io.counters.nRetired := rob_io.nRetired
@@ -266,7 +267,7 @@ class SCore(p: Parameters) extends Module {
   // Status
   io.halted           := csr.io.halted
   io.fault            := csr.io.fault
-  io.wfi              := bru(0).io.wfi.get
+  io.wfi              := bru(0).io.wfi.get.valid
   csr.io.irq          := io.irq
   csr.io.timer_irq    := io.timer_irq
   csr.io.software_irq := io.software_irq
