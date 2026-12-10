@@ -363,8 +363,8 @@ module zvt_pe_block (
   // fp status
   always_comb begin
     fpexp    = 'b0;
-    fpexp.of = adderResTag.status.OF;
-    fpexp.nv = adderResTag.status.NV;
+    fpexp.of = adderResVld[0][0] & adderResTag.status.OF;
+    fpexp.nv = adderResVld[0][0] & adderResTag.status.NV;
     for(int i=0; i<`TE/2*`COMPRATIO; i++) begin
       for(int j=0; j<`TE/2; j++) begin
         fpexp.of = fpexp.of | adderResVld[i][j] & adderStatus[i][j].OF;
