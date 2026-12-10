@@ -3,8 +3,8 @@
 #include <cmath>
 #include <cstdint>
 
-#include "sw/opt/vme/test/kernel_runner.h"
-#include "sw/opt/vme/test/test_util.h"
+#include "sw/opt/test/kernel_runner.h"
+#include "sw/opt/test/test_util.h"
 #include "tensorflow/lite/micro/kernels/fully_connected.h"
 #include "tensorflow/lite/micro/test_helpers.h"
 
@@ -31,26 +31,10 @@ alignas(16) int8_t filter[kMaxTensor];
 alignas(16) int32_t bias[kMaxChannels];
 alignas(16) int8_t expected[kMaxTensor];
 alignas(16) int8_t actual[kMaxTensor];
-alignas(16) uint8_t arena[256 * 1024];
 // Size first, as TFLM's test helpers expect
 float filter_scales[kMaxChannels + 1];
 float bias_scales[kMaxChannels + 1];
 int zero_points[kMaxChannels + 1];
-
-bool Run(const TFLMRegistration &registration, TfLiteTensor *tensors, bool has_bias,
-         const TfLiteFullyConnectedParams &params, uint32_t *instructions) {
-  int inputs[]  = {3, 0, 1, has_bias ? 2 : -1};
-  int outputs[] = {1, 3};
-  KernelRunner runner(registration, tensors, IntArrayFromInts(inputs), IntArrayFromInts(outputs),
-                      &params, arena, sizeof(arena));
-  if (runner.InitAndPrepare() != kTfLiteOk) {
-    return false;
-  }
-  const uint32_t start = Instret();
-  const bool ok        = runner.Invoke() == kTfLiteOk;
-  *instructions        = Instret() - start;
-  return ok;
-}
 
 int TestCase(Rng &rng, const Case &c) {
   const int input_size  = c.rows * c.depth;
@@ -113,28 +97,12 @@ int TestCase(Rng &rng, const Case &c) {
 
   Log("fully connected %dx%d -> %d, per-channel %d bias %d act %d outer %d keep dims %d: ", c.rows,
       c.depth, c.channels, c.per_channel, c.has_bias, c.activation, c.outer, c.keep_num_dims);
-  uint32_t reference_instructions = 0;
-  uint32_t vme_instructions       = 0;
-  if (!Run(tflite::Register_FULLY_CONNECTED(), tensors, c.has_bias, params,
-           &reference_instructions)) {
-    Log("reference failed\n");
-    return 1;
-  }
-  tensors[3].data.int8 = actual;
-  if (!Run(coralnpu_v2::opt::vme::Register_FULLY_CONNECTED(), tensors, c.has_bias, params,
-           &vme_instructions)) {
-    Log("VME failed\n");
-    return 1;
-  }
-  Log("%lu -> %lu instructions\n", static_cast<unsigned long>(reference_instructions),
-      static_cast<unsigned long>(vme_instructions));
-  const int mismatches = CountMismatches(actual, expected, output_size);
-  // Rules out silently taking the reference fallback
-  const bool fell_back = vme_instructions >= reference_instructions;
-  if (fell_back) {
-    Log("  VME kernel not faster than the reference\n");
-  }
-  return mismatches != 0 || fell_back;
+  int inputs[]  = {3, 0, 1, c.has_bias ? 2 : -1};
+  int outputs[] = {1, 3};
+  return CompareKernels(tflite::Register_FULLY_CONNECTED(),
+                        coralnpu_v2::opt::vme::Register_FULLY_CONNECTED(), tensors,
+                        IntArrayFromInts(inputs), IntArrayFromInts(outputs), &params, actual,
+                        /*expect_faster=*/true);
 }
 
 }  // namespace

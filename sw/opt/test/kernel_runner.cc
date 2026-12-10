@@ -1,6 +1,26 @@
-#include "sw/opt/vme/test/kernel_runner.h"
+#include "sw/opt/test/kernel_runner.h"
 
+#include "sw/opt/test/test_util.h"
 #include "tensorflow/lite/micro/micro_context.h"
+#include "tensorflow/lite/micro/micro_utils.h"
+
+namespace {
+
+alignas(16) uint8_t arena[256 * 1024];
+
+bool Run(const TFLMRegistration &registration, TfLiteTensor *tensors, TfLiteIntArray *inputs,
+         TfLiteIntArray *outputs, const void *builtin_data, uint32_t *instructions) {
+  KernelRunner runner(registration, tensors, inputs, outputs, builtin_data, arena, sizeof(arena));
+  if (runner.InitAndPrepare() != kTfLiteOk) {
+    return false;
+  }
+  const uint32_t start = Instret();
+  const bool ok        = runner.Invoke() == kTfLiteOk;
+  *instructions        = Instret() - start;
+  return ok;
+}
+
+}  // namespace
 
 KernelRunner::KernelRunner(const TFLMRegistration &registration, TfLiteTensor *tensors,
                            TfLiteIntArray *inputs, TfLiteIntArray *outputs,
@@ -42,4 +62,30 @@ TfLiteStatus KernelRunner::Invoke() {
   TF_LITE_ENSURE_STATUS(registration_.invoke(&context_, &node_));
   TF_LITE_ENSURE(&context_, fake_micro_context_.IsAllTempTfLiteTensorDeallocated());
   return kTfLiteOk;
+}
+
+int CompareKernels(const TFLMRegistration &reference, const TFLMRegistration &optimized,
+                   TfLiteTensor *tensors, TfLiteIntArray *inputs, TfLiteIntArray *outputs,
+                   const void *builtin_data, int8_t *actual, bool expect_faster) {
+  TfLiteTensor &output            = tensors[outputs->data[0]];
+  const int8_t *expected          = output.data.int8;
+  uint32_t reference_instructions = 0;
+  uint32_t optimized_instructions = 0;
+  if (!Run(reference, tensors, inputs, outputs, builtin_data, &reference_instructions)) {
+    Log("reference failed\n");
+    return 1;
+  }
+  output.data.int8 = actual;
+  if (!Run(optimized, tensors, inputs, outputs, builtin_data, &optimized_instructions)) {
+    Log("optimized kernel failed\n");
+    return 1;
+  }
+  Log("%lu -> %lu instructions\n", static_cast<unsigned long>(reference_instructions),
+      static_cast<unsigned long>(optimized_instructions));
+  const int mismatches = CountMismatches(actual, expected, tflite::ElementCount(*output.dims));
+  const bool fell_back = expect_faster && optimized_instructions >= reference_instructions;
+  if (fell_back) {
+    Log("  optimized kernel not faster than reference\n");
+  }
+  return mismatches != 0 || fell_back;
 }

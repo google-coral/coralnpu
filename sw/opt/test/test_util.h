@@ -1,10 +1,10 @@
 // Device-side helpers for tests run by spike_runner
-#ifndef SW_OPT_VME_TEST_TEST_UTIL_H_
-#define SW_OPT_VME_TEST_TEST_UTIL_H_
+#ifndef SW_OPT_TEST_TEST_UTIL_H_
+#define SW_OPT_TEST_TEST_UTIL_H_
 
 #include <cstdint>
 
-#include "sw/opt/vme/test/test_log.h"
+#include "sw/opt/test/test_log.h"
 
 extern "C" char test_log[kTestLogBytes];
 
@@ -38,4 +38,4 @@ class Rng {
   uint32_t state_;
 };
 
-#endif  // SW_OPT_VME_TEST_TEST_UTIL_H_
+#endif  // SW_OPT_TEST_TEST_UTIL_H_

@@ -1,4 +1,4 @@
-#include "sw/opt/vme/test/test_util.h"
+#include "sw/opt/test/test_util.h"
 
 #include <cstdarg>
 #include <cstdio>

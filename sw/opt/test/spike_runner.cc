@@ -7,7 +7,7 @@
 #include <vector>
 
 #include "sw/coralnpu_sim/spike_simulator.h"
-#include "sw/opt/vme/test/test_log.h"
+#include "sw/opt/test/test_log.h"
 #include "tests/verilator_sim/elf.h"
 
 int main(int argc, char **argv) {
