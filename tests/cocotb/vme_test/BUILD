@@ -16,6 +16,7 @@ load("@coralnpu_hw//third_party/python:requirements.bzl", "requirement")
 load("//rules:coco_tb.bzl", "cocotb_test_suite")
 load("//rules:coralflow_test.bzl", "coralflow_test")
 load("//rules:coralnpu_v2.bzl", "coralnpu_v2_binary")
+load("//rules:utils.bzl", "template_rule")
 load(
     "//tests/cocotb:build_defs.bzl",
     "VCS_BUILD_ARGS",
@@ -51,8 +52,26 @@ VME_TEST_TESTCASES = [
     "vme_misaligned_load_store_test",
 ]
 
-coralflow_test(
-    name = "vme_test",
+template_rule(
+    coralflow_test,
+    {
+        "vme_test": {
+            "hdl_toplevel": "VmeCoreMiniAxi",
+            "targets": [
+                "verilator",
+                "vcs",
+                "uvm",
+            ],
+            "uvm_batch": True,
+        },
+        "vme_test_vme_icache": {
+            "hdl_toplevel": "VmeCoreMiniICacheAxi",
+            "targets": [
+                "verilator",
+                "vcs",
+            ],
+        },
+    },
     size = "large",
     srcs = ["vme_test_bench.py"],
     data = [
@@ -70,33 +89,37 @@ coralflow_test(
         ":vme_transpose_test",
         ":vme_vset_mtype_reset_test",
     ],
-    hdl_toplevel = "VmeCoreMiniAxi",
     shard_count = 4,
-    targets = [
-        "verilator",
-        "vcs",
-        "uvm",
-    ],
-    uvm_batch = True,
     deps = [
         requirement("tqdm"),
         "@bazel_tools//tools/python/runfiles",
     ],
 )
 
-coralflow_test(
-    name = "vme_rvvi_retire_test",
+template_rule(
+    coralflow_test,
+    {
+        "vme_rvvi_retire_test": {
+            "hdl_toplevel": "VmeCoreMiniAxi",
+            "targets": [
+                "verilator",
+                "vcs",
+                "uvm",
+            ],
+        },
+        "vme_rvvi_retire_test_vme_icache": {
+            "hdl_toplevel": "VmeCoreMiniICacheAxi",
+            "targets": [
+                "verilator",
+                "vcs",
+            ],
+        },
+    },
     size = "medium",
     srcs = ["vme_test_bench.py"],
     data = [
         ":vme_rvvi_mtype_retire_test",
         ":vme_rvvi_v0_writeback_test",
-    ],
-    hdl_toplevel = "VmeCoreMiniAxi",
-    targets = [
-        "verilator",
-        "vcs",
-        "uvm",
     ],
     testcases = [
         "vme_rvvi_mtype_retire_test",

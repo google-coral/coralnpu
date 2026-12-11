@@ -14,6 +14,7 @@
 
 load("//rules:coralflow_test.bzl", "coralflow_test")
 load("//rules:coralnpu_v2.bzl", "coralnpu_v2_binary")
+load("//rules:utils.bzl", "template_rule")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -72,18 +73,30 @@ exports_files([
 ])
 
 # Float static netlist test suite
-coralflow_test(
-    name = "float_matmul_16x48x16_test_suite",
+template_rule(
+    coralflow_test,
+    {
+        "float_matmul_16x48x16_test_suite": {
+            "data": [":float_matmul_16x48x16_highmem.elf"],
+            "hdl_toplevel": "RvvCoreMiniAxi",
+            "targets": [
+                "verilator",
+                "vcs",
+                "uvm",
+                "nexus_fpga",
+            ],
+        },
+        "float_matmul_16x48x16_test_suite_vme_icache": {
+            "hdl_toplevel": "VmeCoreMiniICacheAxi",
+            "targets": [
+                "verilator",
+                "vcs",
+            ],
+        },
+    },
     size = "enormous",
     srcs = ["static_reference_tests.py"],
-    data = [":float_matmul_16x48x16_highmem.elf"],
     elf = ":float_matmul_16x48x16.elf",
-    targets = [
-        "verilator",
-        "vcs",
-        "uvm",
-        "nexus_fpga",
-    ],
     testcases = [
         "float_matmul_16x48x16_test",
     ],
@@ -93,19 +106,31 @@ coralflow_test(
 )
 
 # Integer static netlist test suite
-coralflow_test(
-    name = "int_matmul_16x48x16_test_suite",
+template_rule(
+    coralflow_test,
+    {
+        "int_matmul_16x48x16_test_suite": {
+            "data": [":int_matmul_16x48x16_highmem.elf"],
+            "hdl_toplevel": "RvvCoreMiniAxi",
+            "targets": [
+                "npusim",
+                "verilator",
+                "vcs",
+                "uvm",
+                "nexus_fpga",
+            ],
+        },
+        "int_matmul_16x48x16_test_suite_vme_icache": {
+            "hdl_toplevel": "VmeCoreMiniICacheAxi",
+            "targets": [
+                "verilator",
+                "vcs",
+            ],
+        },
+    },
     size = "enormous",
     srcs = ["static_reference_tests.py"],
-    data = [":int_matmul_16x48x16_highmem.elf"],
     elf = ":int_matmul_16x48x16.elf",
-    targets = [
-        "npusim",
-        "verilator",
-        "vcs",
-        "uvm",
-        "nexus_fpga",
-    ],
     testcases = [
         "int_matmul_16x48x16_test",
     ],

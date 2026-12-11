@@ -15,7 +15,7 @@ int WriteReadAccumulateArray(volatile T* data) {
   return acc;
 }
 
-volatile int8_t* extmem = reinterpret_cast<volatile int8_t*>(0x20000000L);
+alignas(4096) volatile int8_t extmem[8192] __attribute__((section(".extbss")));
 
 int main() {
   for (size_t i = 0; i < sizeof(int32_t); i++) {
@@ -39,7 +39,7 @@ int main() {
     }
   }
 
-  volatile int32_t* extmem_boundary = reinterpret_cast<volatile int32_t*>(0x20000ffe);
+  volatile int32_t *extmem_boundary = reinterpret_cast<volatile int32_t *>(extmem + 0xffe);
   *extmem_boundary = 0xdeadbeef;
 
   if (*extmem_boundary != static_cast<int32_t>(0xdeadbeef)) {

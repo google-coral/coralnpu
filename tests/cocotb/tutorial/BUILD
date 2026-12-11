@@ -14,7 +14,7 @@
 
 load("//rules:coralflow_test.bzl", "coralflow_test")
 load("//rules:coralnpu_v2.bzl", "coralnpu_v2_binary")
-load("//rules:utils.bzl", "generate_cc_arrays")
+load("//rules:utils.bzl", "generate_cc_arrays", "template_rule")
 
 # BEGIN_TESTCASES_FOR_tutorial
 TUTORIAL_TESTCASES = [
@@ -45,19 +45,30 @@ coralflow_test(
     ],
 )
 
-coralflow_test(
-    name = "hello_world_float_core_mini_axi",
+template_rule(
+    coralflow_test,
+    {
+        "hello_world_float_core_mini_axi": {
+            "data": ["//examples:coralnpu_v2_hello_world_add_floats_highmem.elf"],
+            "hdl_toplevel": "CoreMiniAxi",
+            "targets": [
+                "verilator",
+                "vcs",
+                "uvm",
+                "nexus_fpga",
+            ],
+        },
+        "hello_world_float_core_mini_axi_vme_icache": {
+            "hdl_toplevel": "VmeCoreMiniICacheAxi",
+            "targets": [
+                "verilator",
+                "vcs",
+            ],
+        },
+    },
     size = "medium",
     srcs = ["hello_world_float_core_mini_axi.py"],
-    data = ["//examples:coralnpu_v2_hello_world_add_floats_highmem.elf"],
     elf = "//examples:coralnpu_v2_hello_world_add_floats.elf",
-    hdl_toplevel = "CoreMiniAxi",
-    targets = [
-        "verilator",
-        "vcs",
-        "uvm",
-        "nexus_fpga",
-    ],
     testcases = HELLO_WORLD_TESTCASES,
     deps = [
         "@bazel_tools//tools/python/runfiles",

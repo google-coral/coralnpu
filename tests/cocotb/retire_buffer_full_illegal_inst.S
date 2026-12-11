@@ -14,6 +14,13 @@
  * limitations under the License.
  */
 
+.section .extbss,"aw",@nobits
+.balign 16
+
+.global ext_scratch
+ext_scratch:
+    .space 16
+
 .section .data
 .align 16
 
@@ -45,7 +52,7 @@ coralnpu_exception_handler:
     mret
 
 main:
-    li t2, 0x20000000   // External AXI memory base address
+    la t2, ext_scratch   // External AXI scratch address
 
     // Issue external AXI load (delayed in testbench by 50 cycles)
     lw t1, 0(t2)

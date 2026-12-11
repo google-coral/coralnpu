@@ -354,24 +354,25 @@ def isg_batch(
     # in-process soft resets on Verilator/VCS). Setting uvm_batch = True would
     # inject CORALFLOW_UVM_BATCH=1, causing coralflow_main() to discard
     # isg_batch_test and bypass ISG_ELF_FILTER and ISG_VERBOSE.
-    coralflow_test(
-        name = name,
-        size = batch_test_size,
-        srcs = ["isg_coralflow_test.py"],
-        data = elf_targets,
-        hdl_toplevel = effective_toplevel,
-        uvm_batch = False,
-        targets = [
-            "verilator",
-            "vcs",
-            "uvm",
-        ],
-        deps = [
-            Label("//tests/isg:isg_verbose_config"),
-            "@bazel_tools//tools/python/runfiles",
-        ],
-        tags = sim_tags,
-    )
+    for tl_suffix, tl_name, tl_targets in (
+        ("", effective_toplevel, ["verilator", "vcs", "uvm"]),
+        ("_vme_icache", "VmeCoreMiniICacheAxi", ["verilator", "vcs"]),
+    ):
+        coralflow_test(
+            name = name + tl_suffix,
+            size = batch_test_size,
+            srcs = ["isg_coralflow_test.py"],
+            data = elf_targets,
+            env = {"ISG_BATCH_STEM": name},
+            hdl_toplevel = tl_name,
+            uvm_batch = False,
+            targets = tl_targets,
+            deps = [
+                Label("//tests/isg:isg_verbose_config"),
+                "@bazel_tools//tools/python/runfiles",
+            ],
+            tags = sim_tags,
+        )
 
 def isg_ci_tranche(
         name = "isg_ci_50",

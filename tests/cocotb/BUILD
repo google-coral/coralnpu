@@ -163,6 +163,22 @@ verilator_cocotb_model(
     ],
 )
 
+verilator_cocotb_model(
+    name = "vme_core_mini_icache_axi_model",
+    cflags = VERILATOR_BUILD_ARGS + [
+        "-DZVT_ON",
+        "-DZVTBF16FMM_ON",
+        "-DZVTI16I32MM_ON",
+    ],
+    hdl_toplevel = "VmeCoreMiniICacheAxi",
+    trace = False,
+    verilog_source = "//hdl/chisel/src/coralnpu:VmeCoreMiniICacheAxi.sv",
+    vlt_tpl = "//coralnpu_test_utils:dispatch.vlt.tpl",
+    deps = [
+        "//hdl/verilog:sram_backdoor",
+    ],
+)
+
 vcs_cocotb_model(
     name = "core_mini_axi_vcs_model",
     build_args = VCS_BUILD_ARGS,
@@ -236,6 +252,25 @@ vcs_cocotb_model(
         "vcs",
     ],
     verilog_sources = ["//hdl/chisel/src/coralnpu:vme_core_mini_axi_cc_library_verilog"],
+)
+
+vcs_cocotb_model(
+    name = "vme_core_mini_icache_axi_vcs_model",
+    build_args = VCS_BUILD_ARGS,
+    data = VCS_COMMON_DATA,
+    defines = dict(
+        VCS_DEFINES,
+        ZVTBF16FMM_ON = "",
+        ZVTI16I32MM_ON = "",
+        ZVT_ON = "",
+    ),
+    hdl_toplevel = "VmeCoreMiniICacheAxi",
+    tags = [
+        "manual",
+        "rtl",
+        "vcs",
+    ],
+    verilog_sources = ["//hdl/chisel/src/coralnpu:vme_core_mini_icache_axi_cc_library_verilog"],
 )
 
 # BEGIN_TESTCASES_FOR_core_mini_axi_sim_cocotb
@@ -352,6 +387,35 @@ template_rule(
             "testcases": RVV_CORE_MINI_AXI_SIM_TESTCASES,
             "uvm_batch": True,
         },
+        "vme_icache_core_mini_axi_sim_cocotb": {
+            "exclude_testcases": {
+                "noitcm": [
+                    # Directly reads/writes ITCM (0x0-0x1FFF).
+                    "core_mini_axi_basic_write_read_memory",
+                    # Hardcodes AXI slave writes/reads at ITCM base 0x0.
+                    "core_mini_axi_slow_bready",
+                    # Third-party riscv-tests ELFs are linked at ITCM 0x0.
+                    "core_mini_axi_riscv_tests",
+                    # Pre-compiled riscv-dv .o binaries are linked at ITCM 0x0.
+                    "core_mini_axi_riscv_dv",
+                    # Writes random instructions to 0x0 and relies on default mtvec == 0.
+                    "core_mini_axi_rand_instr_test",
+                    # Hardcodes AXI slave bursts at ITCM base 0x0.
+                    "core_mini_axi_burst_types_test",
+                    # Compares ITCM/DTCM AXI vs. backdoor loads at 0x0-0x1FFF.
+                    "core_mini_axi_backdoor_load_test",
+                    # Sweeps ITCM (0x0-0x1FFF) and overwrites 0x20000000 (.text in EXTMEM).
+                    "core_mini_axi_mem_sweep_test",
+                ],
+            },
+            "hdl_toplevel": "VmeCoreMiniICacheAxi",
+            "size": "enormous",
+            "targets": [
+                "verilator",
+                "vcs",
+            ],
+            "testcases": RVV_CORE_MINI_AXI_SIM_TESTCASES,
+        },
     },
     srcs = ["core_mini_axi_sim.py"],
     data = COCOTB_TEST_BINARY_TARGETS,
@@ -398,6 +462,15 @@ template_rule(
         "rvv_core_mini_axi_debug_cocotb": {
             "hdl_toplevel": "RvvCoreMiniAxi",
         },
+        "vme_icache_core_mini_axi_debug_cocotb": {
+            "exclude_testcases": {
+                "noitcm": [
+                    # Step 1 reads/writes ITCM (0x1F00) via the Debug Module TL-UL port.
+                    "core_mini_axi_debug_abstract_access_memory",
+                ],
+            },
+            "hdl_toplevel": "VmeCoreMiniICacheAxi",
+        },
     },
     size = "large",
     srcs = ["core_mini_axi_debug.py"],
@@ -410,32 +483,43 @@ template_rule(
     deps = CORE_MINI_AXI_DEBUG_DEPS,
 )
 
-coralflow_test(
-    name = "rvv_assembly_cocotb_test",
+template_rule(
+    coralflow_test,
+    {
+        "rvv_assembly_cocotb_test": {
+            "exclude_testcases": {
+                "uvm": [
+                    "rvv_reserved_inst_test",
+                    "rvv_vill_loop_trap_test",
+                    "rvv_vill_trap_squashed_load_test",
+                    "rvv_vstart_forwarding_squash_test",
+                    "rvv_vstart_special_test",
+                    "rvv_vstart_vmv_scalar_test",
+                    "rvv_vstart_vset_test",
+                    "vill_test",
+                    "vill_whole_reg_test",
+                ],
+            },
+            "hdl_toplevel": "RvvCoreMiniAxi",
+            "targets": [
+                "verilator",
+                "vcs",
+                "uvm",
+            ],
+            "uvm_batch": True,
+        },
+        "rvv_assembly_cocotb_test_vme_icache": {
+            "hdl_toplevel": "VmeCoreMiniICacheAxi",
+            "targets": [
+                "verilator",
+                "vcs",
+            ],
+        },
+    },
     size = "large",
     srcs = ["rvv_assembly_cocotb_test.py"],
     data = ["//tests/cocotb/rvv:rvv_assem_tests"],
-    exclude_testcases = {
-        "uvm": [
-            "rvv_reserved_inst_test",
-            "rvv_vill_loop_trap_test",
-            "rvv_vill_trap_squashed_load_test",
-            "rvv_vstart_forwarding_squash_test",
-            "rvv_vstart_special_test",
-            "rvv_vstart_vmv_scalar_test",
-            "rvv_vstart_vset_test",
-            "vill_test",
-            "vill_whole_reg_test",
-        ],
-    },
-    hdl_toplevel = "RvvCoreMiniAxi",
     shard_count = 8,
-    targets = [
-        "verilator",
-        "vcs",
-        "uvm",
-    ],
-    uvm_batch = True,
     deps = [
         "//coralnpu_test_utils:core_mini_axi_sim_interface",
         "//coralnpu_test_utils:dispatch_verifier",
@@ -854,6 +938,13 @@ template_rule(
                 "vcs",
             ],
         },
+        "vme_icache_rvv_load_store_test": {
+            "hdl_toplevel": "VmeCoreMiniICacheAxi",
+            "targets": [
+                "verilator",
+                "vcs",
+            ],
+        },
     },
     size = "enormous",
     srcs = ["rvv_load_store_test.py"],
@@ -866,26 +957,38 @@ template_rule(
     ],
 )
 
-coralflow_test(
-    name = "rvv_arithmetic_cocotb_test",
+template_rule(
+    coralflow_test,
+    {
+        "rvv_arithmetic_cocotb_test": {
+            "exclude_testcases": {
+                "uvm": [
+                    "*bf16*",
+                    "vmsge_vx_test",
+                ],
+            },
+            "hdl_toplevel": "RvvCoreMiniAxi",
+            "targets": [
+                "verilator",
+                "vcs",
+                "uvm",
+            ],
+            "uvm_batch": True,
+        },
+        "rvv_arithmetic_cocotb_test_vme_icache": {
+            "hdl_toplevel": "VmeCoreMiniICacheAxi",
+            "targets": [
+                "verilator",
+                "vcs",
+            ],
+        },
+    },
     size = "enormous",
     srcs = ["rvv_arithmetic_cocotb_test.py"],
     data = [
         "//tests/cocotb/rvv/arithmetics:rvv_arith_tests",
     ],
-    exclude_testcases = {
-        "uvm": [
-            "*bf16*",
-            "vmsge_vx_test",
-        ],
-    },
     shard_count = 8,
-    targets = [
-        "verilator",
-        "vcs",
-        "uvm",
-    ],
-    uvm_batch = True,
     deps = [
         "@bazel_tools//tools/python/runfiles",
         requirement("tqdm"),
@@ -927,21 +1030,33 @@ pkg_zip(
     ],
 )
 
-coralflow_test(
-    name = "rvv_ml_ops_cocotb_test",
+template_rule(
+    coralflow_test,
+    {
+        "rvv_ml_ops_cocotb_test": {
+            "exclude_testcases": {
+                "uvm": ["core_mini_rvv_bf16_matmul_c_test"],
+            },
+            "hdl_toplevel": "RvvCoreMiniAxi",
+            "targets": [
+                "verilator",
+                "vcs",
+                "uvm",
+                "nexus_fpga",
+            ],
+        },
+        "rvv_ml_ops_cocotb_test_vme_icache": {
+            "hdl_toplevel": "VmeCoreMiniICacheAxi",
+            "targets": [
+                "verilator",
+                "vcs",
+            ],
+        },
+    },
     size = "enormous",
     srcs = ["rvv_ml_ops_cocotb_test.py"],
     data = ["//tests/cocotb/rvv/ml_ops:rvv_mlop_tests"],
-    exclude_testcases = {
-        "uvm": ["core_mini_rvv_bf16_matmul_c_test"],
-    },
     shard_count = 5,
-    targets = [
-        "verilator",
-        "vcs",
-        "uvm",
-        "nexus_fpga",
-    ],
     deps = [
         "//sw/utils:metrics",
         requirement("ml_dtypes"),
@@ -949,37 +1064,61 @@ coralflow_test(
     ],
 )
 
-coralflow_test(
-    name = "isa_cycle_bench_test",
+template_rule(
+    coralflow_test,
+    {
+        "isa_cycle_bench_test": {
+            "data": [":isa_cycle_bench_highmem.elf"],
+            "hdl_toplevel": "RvvCoreMiniAxi",
+            "targets": [
+                "verilator",
+                "vcs",
+                "uvm",
+                "nexus_fpga",
+            ],
+        },
+        "isa_cycle_bench_test_vme_icache": {
+            "hdl_toplevel": "VmeCoreMiniICacheAxi",
+            "targets": [
+                "verilator",
+                "vcs",
+            ],
+        },
+    },
     size = "large",
     srcs = ["isa_cycle_bench_test.py"],
-    data = [":isa_cycle_bench_highmem.elf"],
     elf = ":isa_cycle_bench.elf",
-    targets = [
-        "verilator",
-        "vcs",
-        "uvm",
-        "nexus_fpga",
-    ],
     deps = [
         "@bazel_tools//tools/python/runfiles",
     ],
 )
 
 # This test is used for baseline vector power analysis.
-coralflow_test(
-    name = "nop_stress_test",
+template_rule(
+    coralflow_test,
+    {
+        "nop_stress_test": {
+            "data": [":nop_test_highmem.elf"],
+            "hdl_toplevel": "RvvCoreMiniAxi",
+            "targets": [
+                "verilator",
+                "vcs",
+                "npusim",
+                "uvm",
+                "nexus_fpga",
+            ],
+        },
+        "nop_stress_test_vme_icache": {
+            "hdl_toplevel": "VmeCoreMiniICacheAxi",
+            "targets": [
+                "verilator",
+                "vcs",
+            ],
+        },
+    },
     size = "large",
     srcs = ["nop_test.py"],
-    data = [":nop_test_highmem.elf"],
     elf = ":nop_test.elf",
-    targets = [
-        "verilator",
-        "vcs",
-        "npusim",
-        "uvm",
-        "nexus_fpga",
-    ],
     deps = [
         "@bazel_tools//tools/python/runfiles",
     ],
@@ -1001,18 +1140,30 @@ coralnpu_v2_binary(
     itcm_size_kbytes = 1024,
 )
 
-coralflow_test(
-    name = "zvfbf_cocotb_test",
+template_rule(
+    coralflow_test,
+    {
+        "zvfbf_cocotb_test": {
+            "data": [":zvfbf_test_highmem.elf"],
+            "hdl_toplevel": "RvvCoreMiniAxi",
+            "targets": [
+                "verilator",
+                "vcs",
+                "uvm",
+                "nexus_fpga",
+            ],
+        },
+        "zvfbf_cocotb_test_vme_icache": {
+            "hdl_toplevel": "VmeCoreMiniICacheAxi",
+            "targets": [
+                "verilator",
+                "vcs",
+            ],
+        },
+    },
     size = "medium",
     srcs = ["zvfbf_test.py"],
-    data = [":zvfbf_test_highmem.elf"],
     elf = ":zvfbf_test.elf",
-    targets = [
-        "verilator",
-        "vcs",
-        "uvm",
-        "nexus_fpga",
-    ],
     deps = [
         "@bazel_tools//tools/python/runfiles",
     ],
@@ -1034,25 +1185,54 @@ coralnpu_v2_binary(
     itcm_size_kbytes = 1024,
 )
 
-coralflow_test(
-    name = "rvv_fflags_cocotb_test",
+template_rule(
+    coralflow_test,
+    {
+        "rvv_fflags_cocotb_test": {
+            "data": [":rvv_fflags_test_highmem.elf"],
+            "hdl_toplevel": "RvvCoreMiniAxi",
+            "targets": [
+                "verilator",
+                "vcs",
+                "uvm",
+                "nexus_fpga",
+            ],
+        },
+        "rvv_fflags_cocotb_test_vme_icache": {
+            "hdl_toplevel": "VmeCoreMiniICacheAxi",
+            "targets": [
+                "verilator",
+                "vcs",
+            ],
+        },
+    },
     size = "medium",
     srcs = ["rvv_fflags_test.py"],
-    data = [":rvv_fflags_test_highmem.elf"],
     elf = ":rvv_fflags_test.elf",
-    targets = [
-        "verilator",
-        "vcs",
-        "uvm",
-        "nexus_fpga",
-    ],
     deps = [
         "@bazel_tools//tools/python/runfiles",
     ],
 )
 
-coralflow_test(
-    name = "rvv_bf16_ops_cocotb_test",
+template_rule(
+    coralflow_test,
+    {
+        "rvv_bf16_ops_cocotb_test": {
+            "hdl_toplevel": "RvvCoreMiniAxi",
+            "targets": [
+                "verilator",
+                "vcs",
+                "uvm",
+            ],
+        },
+        "rvv_bf16_ops_cocotb_test_vme_icache": {
+            "hdl_toplevel": "VmeCoreMiniICacheAxi",
+            "targets": [
+                "verilator",
+                "vcs",
+            ],
+        },
+    },
     size = "medium",
     srcs = ["rvv_bf16_ops_cocotb_test.py"],
     data = [
@@ -1072,11 +1252,6 @@ coralflow_test(
         ]
     ],
     shard_count = 4,
-    targets = [
-        "verilator",
-        "vcs",
-        "uvm",
-    ],
     deps = [
         requirement("ml_dtypes"),
         "@bazel_tools//tools/python/runfiles",
@@ -1099,17 +1274,29 @@ coralnpu_v2_binary(
     itcm_size_kbytes = 1024,
 )
 
-coralflow_test(
-    name = "zfbfmin_cocotb_test",
+template_rule(
+    coralflow_test,
+    {
+        "zfbfmin_cocotb_test": {
+            "data": [":zfbfmin_test_highmem.elf"],
+            "hdl_toplevel": "RvvCoreMiniAxi",
+            "targets": [
+                "verilator",
+                "vcs",
+                "nexus_fpga",
+            ],
+        },
+        "zfbfmin_cocotb_test_vme_icache": {
+            "hdl_toplevel": "VmeCoreMiniICacheAxi",
+            "targets": [
+                "verilator",
+                "vcs",
+            ],
+        },
+    },
     size = "medium",
     srcs = ["zfbfmin_test.py"],
-    data = [":zfbfmin_test_highmem.elf"],
     elf = ":zfbfmin_test.elf",
-    targets = [
-        "verilator",
-        "vcs",
-        "nexus_fpga",
-    ],
     deps = [
         "@bazel_tools//tools/python/runfiles",
     ],

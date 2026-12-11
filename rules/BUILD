@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-load("@bazel_skylib//rules:common_settings.bzl", "string_flag")
+load("@bazel_skylib//rules:common_settings.bzl", "bool_flag", "string_flag")
 load("@coralnpu_hw//third_party/python:requirements.bzl", "requirement")
 load("@rules_python//python:defs.bzl", "py_binary", "py_test")
 load("//rules:coverage.bzl", "rtl_coverage_mode_file")
@@ -44,6 +44,16 @@ string_flag(
         "toggle",
         "all",
     ],
+)
+
+bool_flag(
+    name = "enable_itcm",
+    build_setting_default = True,
+)
+
+config_setting(
+    name = "enable_itcm_false",
+    flag_values = {":enable_itcm": "false"},
 )
 
 rtl_coverage_mode_file(

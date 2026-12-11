@@ -14,6 +14,7 @@
 
 load("//rules:coralflow_test.bzl", "coralflow_test")
 load("//rules:coralnpu_v2.bzl", "coralnpu_v2_binary")
+load("//rules:utils.bzl", "template_rule")
 
 CSR_TEST_TESTCASES = [
     "csr_read_write_test",
@@ -21,8 +22,25 @@ CSR_TEST_TESTCASES = [
     "csr_readonly_shadow_test",
 ]
 
-coralflow_test(
-    name = "csr_test",
+template_rule(
+    coralflow_test,
+    {
+        "csr_test": {
+            "hdl_toplevel": "CoreMiniAxi",
+            "targets": [
+                "verilator",
+                "vcs",
+                "uvm",
+            ],
+        },
+        "csr_test_vme_icache": {
+            "hdl_toplevel": "VmeCoreMiniICacheAxi",
+            "targets": [
+                "verilator",
+                "vcs",
+            ],
+        },
+    },
     size = "medium",
     srcs = ["csr_test_bench.py"],
     data = [
@@ -36,12 +54,6 @@ coralflow_test(
             "csr_readonly_shadow_test",
         ],
     },
-    hdl_toplevel = "CoreMiniAxi",
-    targets = [
-        "verilator",
-        "vcs",
-        "uvm",
-    ],
     testcases = CSR_TEST_TESTCASES,
     deps = [
         "@bazel_tools//tools/python/runfiles",

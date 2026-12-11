@@ -28,7 +28,8 @@ from cocotb.triggers import ClockCycles
 
 def _is_rvv_core(fixture) -> bool:
     if hasattr(fixture, "core_mini_axi"):
-        return "Rvv" in fixture.core_mini_axi.dut._name
+        name = fixture.core_mini_axi.dut._name
+        return "Rvv" in name or "Vme" in name
     return True
 
 
@@ -519,32 +520,34 @@ async def core_mini_axi_float_hazard_test(fixture):
 async def unreachable_prefetch_fault(fixture):
     r = runfiles.Create()
     cases = [
-        ('mpause', 0),
-        ('jalr', 0),
-        ('branch_forward', 0),
-        ('branch_backward', 0),
-        ('ebreak', 0),
-        ('ecall', 1),
-        # ('vill1', 1),
-        ('vill2', 1),
-        ('unimp', 1),
-        ('load', 1),
-        ('store', 1),
-        ('csrr', 1),
-        ('csrw', 1),
+        ('direct_iaf', 1, 0),
+        ('mpause', 0, 0),
+        ('jalr', 0, 0),
+        ('branch_forward', 0, 0),
+        ('branch_backward', 0, 0),
+        ('ebreak', 0, 0),
+        ('ecall', 0, 1),
+        # ('vill1', 0, 1),
+        ('vill2', 0, 1),
+        ('unimp', 0, 1),
+        ('load', 0, 1),
+        ('store', 0, 1),
+        ('csrr', 0, 1),
+        ('csrw', 0, 1),
     ]
     await fixture.load_elf_and_lookup_symbols(
         r.Rlocation('coralnpu_hw/tests/cocotb/unreachable_prefetch_fault.elf'),
-        ['impl', 'iaf_count', 'other_count'] + [c for c, _ in cases] + ['wfi'],
+        ['impl', 'iaf_count', 'other_count'] + [c for c, _, _ in cases] +
+        ['wfi'],
     )
 
-    for c, expected_exceptions in tqdm.tqdm(cases):
+    for c, expected_iaf, expected_other in tqdm.tqdm(cases):
         await fixture.write_ptr('impl', c)
         await fixture.run_to_halt()
         iaf_count = await fixture.read_word('iaf_count')
         other_count = await fixture.read_word('other_count')
-        assert iaf_count == 0
-        assert other_count == expected_exceptions
+        assert iaf_count == expected_iaf
+        assert other_count == expected_other
 
     for c in tqdm.tqdm(['wfi']):
         await fixture.write_ptr('impl', c)
@@ -634,8 +637,8 @@ async def core_mini_axi_minstret_test(fixture):
     r = runfiles.Create()
     elf_path = r.Rlocation("coralnpu_hw/tests/cocotb/minstret_test.elf")
 
-    await fixture.load_elf_and_lookup_symbols(
-        elf_path, symbols=['minstret_val']
+    symbols = await fixture.load_elf_and_lookup_symbols(
+        elf_path, symbols=['minstret_val', '__init_array_start__']
     )
 
     # Run the test to halt (mpause)
@@ -645,8 +648,16 @@ async def core_mini_axi_minstret_test(fixture):
 
     logging.info(f"minstret_val read from memory: {minstret_val}")
 
-    # We assert strictly equal to 118 (master behavior) to catch timing-fix changes that violate architectural contract.
-    assert minstret_val == 118
+    # In ITCM (__init_array_start__ < 0x800), the linker relaxes both
+    # `la s0/s1, __init_array_{start,end}__` in coralnpu_start.S to single
+    # `li` instructions (118 retired). In no-ITCM/EXTMEM (0x20000000), each
+    # remains a 2-instruction `auipc` + `addi` pair (+2 -> 120 retired).
+    expected_minstret = (
+        120 if symbols['__init_array_start__'] >= 0x800 else 118
+    )
+    assert minstret_val == expected_minstret, (
+        f"Expected minstret={expected_minstret}, got {minstret_val}"
+    )
 
 
 @coralflow_test
@@ -1223,9 +1234,10 @@ async def core_mini_axi_retire_buffer_full_illegal_inst_test(fixture):
     with open(elf_path, "rb") as f:
         trap_info_addr = core_mini_axi.lookup_symbol(f, "trap_info")
         illegal_inst_addr = core_mini_axi.lookup_symbol(f, "illegal_inst")
+        ext_scratch_addr = core_mini_axi.lookup_symbol(f, "ext_scratch")
 
-    # Initialize external memory at 0x20000000
-    await core_mini_axi.write_word(0x20000000, 0x12345678)
+    # Initialize external memory scratch word
+    await core_mini_axi.write_word(ext_scratch_addr, 0x12345678)
     await core_mini_axi.write(trap_info_addr, np.zeros(4, dtype=np.uint32))
 
     await core_mini_axi.execute_from(entry_point)
@@ -1264,8 +1276,9 @@ async def core_mini_axi_retire_buffer_full_fetch_fault_test(fixture):
         prologue_saved_addr = core_mini_axi.lookup_symbol(f, "prologue_saved")
         addi_result_addr = core_mini_axi.lookup_symbol(f, "addi_result")
         after_jump_addr = core_mini_axi.lookup_symbol(f, "after_jump")
+        ext_scratch_addr = core_mini_axi.lookup_symbol(f, "ext_scratch")
 
-    await core_mini_axi.write_word(0x20000000, 0)
+    await core_mini_axi.write_word(ext_scratch_addr, 0)
     await core_mini_axi.write(trap_info_addr, np.zeros(5, dtype=np.uint32))
     await core_mini_axi.write_word(prologue_saved_addr, 0)
     await core_mini_axi.write_word(addi_result_addr, 0)
@@ -1279,7 +1292,7 @@ async def core_mini_axi_retire_buffer_full_fetch_fault_test(fixture):
                                                    4)).view(np.uint32)[0])
     addi_result = int((await core_mini_axi.read(addi_result_addr,
                                                 4)).view(np.uint32)[0])
-    ext_word = int((await core_mini_axi.read(0x20000000,
+    ext_word = int((await core_mini_axi.read(ext_scratch_addr,
                                              4)).view(np.uint32)[0])
 
     logging.info(

@@ -14,6 +14,8 @@
 
 #include <cstdint>
 
+alignas(16) volatile uint32_t ext_scratch[4] __attribute__((section(".extbss")));
+
 extern "C" {
 void isr_wrapper(void);
 
@@ -31,7 +33,7 @@ __attribute__((naked, aligned(4))) void isr_wrapper(void) {
       // The instruction after the branch must not have executed.
       "bnez a5, 1f \n"
       // The store before the first branch must have reached memory.
-      "li t1, 0x20000000 \n"
+      "la t1, ext_scratch \n"
       "lw t2, 0(t1) \n"
       "li t1, 0x55 \n"
       "bne t2, t1, 1f \n"
@@ -47,7 +49,7 @@ __attribute__((naked, aligned(4))) void isr_wrapper(void) {
 int main(int argc, char **argv) {
   asm volatile("csrw mtvec, %0" ::"rK"((uint32_t)(&isr_wrapper)));
 
-  volatile uint32_t *ext = reinterpret_cast<volatile uint32_t *>(0x20000000u);
+  volatile uint32_t *ext = ext_scratch;
   ext[0]                 = 0;
   asm volatile("fence" ::: "memory");
 
@@ -56,7 +58,7 @@ int main(int argc, char **argv) {
   // (offset +2); the second jumps backward (offset -2), which the fetch stage
   // would otherwise predict as taken.
   asm volatile(
-      "li a0, 0x20000000 \n"
+      "la a0, ext_scratch \n"
       "li a1, 0x55 \n"
       "li a2, 0 \n"
       "li a5, 0 \n"

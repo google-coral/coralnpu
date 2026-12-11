@@ -14,6 +14,13 @@
  * limitations under the License.
  */
 
+.section .extbss,"aw",@nobits
+.balign 16
+
+.global ext_scratch
+ext_scratch:
+    .space 16
+
 .section .data
 .balign 16
 
@@ -61,7 +68,7 @@ main:
     la t0, isr_wrapper
     csrw mtvec, t0
 
-    li t2, 0x20000000   // External AXI memory base address
+    la t2, ext_scratch  // External AXI scratch address
     li s1, 0xdeadbeef   // Value written to external AXI memory
     la a0, prologue_saved
     li a1, 0x55aa1234   // Sentinel written by isr_wrapper's first instruction

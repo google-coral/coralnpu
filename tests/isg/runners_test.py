@@ -230,6 +230,24 @@ class TriageHelpersTest(unittest.TestCase):
                     ]
                     self.assertEqual(filtered, ["isg_rvv_001.elf"])
 
+                with mock.patch.dict(
+                        os.environ,
+                    {
+                        "TEST_TARGET":
+                        "//tests/isg:isg_rvv_vme_icache_verilator",
+                        "ISG_BATCH_STEM": "isg_rvv",
+                        "ISG_ELF_FILTER": "",
+                    },
+                        clear=False,
+                ):
+                    by_stem = [
+                        os.path.basename(p)
+                        for p in isg_coralflow_test._discover_batch_elfs()
+                    ]
+                    self.assertEqual(
+                        by_stem, ["isg_rvv_000.elf", "isg_rvv_001.elf"]
+                    )
+
 
 class RunnersMainTest(unittest.TestCase):
     """Tests run_ci_tranche.py and run_hammer.py workflows with mocked Bazel runs."""

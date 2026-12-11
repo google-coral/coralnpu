@@ -216,13 +216,39 @@ _coralnpu_v2_binary = _coralnpu_v2_rule(
     toolchains = ["@rules_cc//cc:toolchain_type"],
 )
 
+def _noitcm_transition_impl(_settings, _attr):
+    return {"@coralnpu_hw//rules:enable_itcm": False}
+
+_noitcm_transition = transition(
+    implementation = _noitcm_transition_impl,
+    inputs = [],
+    outputs = ["@coralnpu_hw//rules:enable_itcm"],
+)
+
+def _noitcm_data_impl(ctx):
+    files = depset(transitive = [d[DefaultInfo].files for d in ctx.attr.deps])
+    runfiles = ctx.runfiles(transitive_files = files)
+    for d in ctx.attr.deps:
+        runfiles = runfiles.merge(d[DefaultInfo].default_runfiles)
+    return [DefaultInfo(files = files, runfiles = runfiles)]
+
+noitcm_data = rule(
+    implementation = _noitcm_data_impl,
+    attrs = {
+        "deps": attr.label_list(allow_files = True, cfg = _noitcm_transition),
+        "_allowlist_function_transition": attr.label(
+            default = "@bazel_tools//tools/allowlists/function_transition_allowlist",
+        ),
+    },
+)
+
 def coralnpu_v2_binary(
         name,
         srcs,
         tags = [],
         semihosting = False,
         itcm_size_kbytes = 8,
-        enable_itcm = True,
+        enable_itcm = None,
         dtcm_size_kbytes = 32,
         memory_map = None,
         word_size = 32,
@@ -277,35 +303,59 @@ def coralnpu_v2_binary(
         _DEFAULT_HEAP_SIZE = ""
         _DEFAULT_HEAP_LOCATION = "DTCM"
 
-        linker_script_template = "@coralnpu_hw//toolchain:coralnpu_tcm.ld.tpl" if enable_itcm else "@coralnpu_hw//toolchain:coralnpu_noitcm.ld.tpl"
-        linker_itcm_size_kbytes = itcm_size_kbytes if enable_itcm else 0
+        if enable_itcm not in (None, True, False):
+            fail("enable_itcm must be None, True, or False, got {}".format(enable_itcm))
+
+        has_nondefault_tcm = (
+            dtcm_size_kbytes != _DEFAULT_DTCM_SIZE_KBYTES or
+            (enable_itcm != False and itcm_size_kbytes != _DEFAULT_ITCM_SIZE_KBYTES)
+        )
         if memory_map != None:
             resolved_memory_map = memory_map
-        elif (enable_itcm and itcm_size_kbytes != _DEFAULT_ITCM_SIZE_KBYTES) or dtcm_size_kbytes != _DEFAULT_DTCM_SIZE_KBYTES:
+        elif enable_itcm == None and dtcm_size_kbytes == _DEFAULT_DTCM_SIZE_KBYTES and itcm_size_kbytes != _DEFAULT_ITCM_SIZE_KBYTES:
+            resolved_memory_map = select({
+                "@coralnpu_hw//rules:enable_itcm_false": "default",
+                "//conditions:default": "highmem",
+            })
+        elif has_nondefault_tcm:
             resolved_memory_map = "highmem"
         else:
             resolved_memory_map = "default"
 
         linker_script_suffix = ""
-        if not enable_itcm:
+        if enable_itcm == False:
+            linker_script_template = "@coralnpu_hw//toolchain:coralnpu_noitcm.ld.tpl"
+            linker_itcm_size_kbytes = 0
             linker_script_suffix = "_NOITCM_DTCM%dKB_STACK%d_HEAP%s%s" % (
                 dtcm_size_kbytes,
                 stack_size_bytes,
                 heap_size,
                 heap_location,
             )
-        elif itcm_size_kbytes != _DEFAULT_ITCM_SIZE_KBYTES or \
-             dtcm_size_kbytes != _DEFAULT_DTCM_SIZE_KBYTES or \
-             stack_size_bytes != _DEFAULT_STACK_SIZE_BYTES or \
-             heap_size != _DEFAULT_HEAP_SIZE or \
-             heap_location != _DEFAULT_HEAP_LOCATION:
-            linker_script_suffix = "_ITCM%dKB_DTCM%dKB_STACK%d_HEAP%s%s" % (
-                itcm_size_kbytes,
-                dtcm_size_kbytes,
-                stack_size_bytes,
-                heap_size,
-                heap_location,
-            )
+        else:
+            if enable_itcm == None:
+                linker_script_template = select({
+                    "@coralnpu_hw//rules:enable_itcm_false": "@coralnpu_hw//toolchain:coralnpu_noitcm.ld.tpl",
+                    "//conditions:default": "@coralnpu_hw//toolchain:coralnpu_tcm.ld.tpl",
+                })
+                linker_itcm_size_kbytes = select({
+                    "@coralnpu_hw//rules:enable_itcm_false": 0,
+                    "//conditions:default": itcm_size_kbytes,
+                })
+            else:
+                linker_script_template = "@coralnpu_hw//toolchain:coralnpu_tcm.ld.tpl"
+                linker_itcm_size_kbytes = itcm_size_kbytes
+            if has_nondefault_tcm or \
+               stack_size_bytes != _DEFAULT_STACK_SIZE_BYTES or \
+               heap_size != _DEFAULT_HEAP_SIZE or \
+               heap_location != _DEFAULT_HEAP_LOCATION:
+                linker_script_suffix = "_ITCM%dKB_DTCM%dKB_STACK%d_HEAP%s%s" % (
+                    itcm_size_kbytes,
+                    dtcm_size_kbytes,
+                    stack_size_bytes,
+                    heap_size,
+                    heap_location,
+                )
         if memory_map != None:
             linker_script_suffix += "_MEMMAP" + memory_map
 

@@ -96,20 +96,23 @@ def _discover_batch_elfs() -> list[str]:
     )
 
     matched_elfs = all_elfs
-    test_target = os.environ.get("TEST_TARGET", "")
-    if ":" in test_target:
-        target_name = test_target.rsplit(":", 1)[-1]
-        for suffix in _BACKEND_SUFFIXES:
-            if target_name.endswith(suffix):
-                stem = target_name[:-len(suffix)]
-                pattern = re.compile(rf"{re.escape(stem)}(?:_\d+)?\.elf")
-                matching = [
-                    path for path in all_elfs
-                    if pattern.fullmatch(os.path.basename(path))
-                ]
-                if matching:
-                    matched_elfs = matching
-                break
+    stem = os.environ.get("ISG_BATCH_STEM", "").strip()
+    if not stem:
+        test_target = os.environ.get("TEST_TARGET", "")
+        if ":" in test_target:
+            target_name = test_target.rsplit(":", 1)[-1]
+            for suffix in _BACKEND_SUFFIXES:
+                if target_name.endswith(suffix):
+                    stem = target_name[:-len(suffix)]
+                    break
+    if stem:
+        pattern = re.compile(rf"{re.escape(stem)}(?:_\d+)?\.elf")
+        matching = [
+            path for path in all_elfs
+            if pattern.fullmatch(os.path.basename(path))
+        ]
+        if matching:
+            matched_elfs = matching
 
     elf_filter = os.environ.get("ISG_ELF_FILTER", "").strip()
     if elf_filter:

@@ -57,23 +57,39 @@ RUN_RVV_OPT_TESTS = [
     "rvv_memset_test",
 ]
 
-coralflow_test(
-    name = "cocotb_rvv_opt_test",
+template_rule(
+    coralflow_test,
+    {
+        "cocotb_rvv_opt_test": {
+            "data": [
+                ":rvv_memcpy_test.elf",
+                ":rvv_memcpy_test_highmem.elf",
+                ":rvv_memset_test.elf",
+                ":rvv_memset_test_highmem.elf",
+            ],
+            "hdl_toplevel": "RvvCoreMiniAxi",
+            "targets": [
+                "npusim",
+                "verilator",
+                "vcs",
+                "uvm",
+                "nexus_fpga",
+            ],
+            "uvm_batch": True,
+        },
+        "cocotb_rvv_opt_test_vme_icache": {
+            "data": [
+                ":rvv_memcpy_test.elf",
+                ":rvv_memset_test.elf",
+            ],
+            "hdl_toplevel": "VmeCoreMiniICacheAxi",
+            "targets": [
+                "verilator",
+                "vcs",
+            ],
+        },
+    },
     size = "medium",
     srcs = ["cocotb_rvv_opt_test.py"],
-    data = [
-        ":rvv_memcpy_test.elf",
-        ":rvv_memcpy_test_highmem.elf",
-        ":rvv_memset_test.elf",
-        ":rvv_memset_test_highmem.elf",
-    ],
-    targets = [
-        "npusim",
-        "verilator",
-        "vcs",
-        "uvm",
-        "nexus_fpga",
-    ],
     testcases = RUN_RVV_OPT_TESTS,
-    uvm_batch = True,
 )

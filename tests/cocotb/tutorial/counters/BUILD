@@ -14,6 +14,7 @@
 
 load("//rules:coralflow_test.bzl", "coralflow_test")
 load("//rules:coralnpu_v2.bzl", "coralnpu_v2_binary")
+load("//rules:utils.bzl", "template_rule")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -35,19 +36,30 @@ TEST_CASES = [
     "inst_cycle_counter_test",
 ]
 
-coralflow_test(
-    name = "cocotb_counter_test",
+template_rule(
+    coralflow_test,
+    {
+        "cocotb_counter_test": {
+            "data": [":inst_cycle_counter_example_highmem.elf"],
+            "hdl_toplevel": "RvvCoreMiniAxi",
+            "targets": [
+                "verilator",
+                "vcs",
+                "uvm",
+                "nexus_fpga",
+            ],
+        },
+        "cocotb_counter_test_vme_icache": {
+            "hdl_toplevel": "VmeCoreMiniICacheAxi",
+            "targets": [
+                "verilator",
+                "vcs",
+            ],
+        },
+    },
     size = "medium",
     srcs = ["cocotb_counter_test.py"],
-    data = [":inst_cycle_counter_example_highmem.elf"],
     elf = ":inst_cycle_counter_example.elf",
-    hdl_toplevel = "RvvCoreMiniAxi",
-    targets = [
-        "verilator",
-        "vcs",
-        "uvm",
-        "nexus_fpga",
-    ],
     testcases = TEST_CASES,
     deps = [
         "@rules_python//python/runfiles",

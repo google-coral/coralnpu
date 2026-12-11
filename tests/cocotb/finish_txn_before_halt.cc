@@ -4,7 +4,8 @@ typedef unsigned short uint16_t;
 typedef unsigned char uint8_t;
 typedef signed int int32_t;
 
-#define AXI_ADDR 0x20000000
+static volatile uint8_t axi_buf[64] __attribute__((section(".extbss"), aligned(16)));
+#define AXI_ADDR ((uint32_t)(axi_buf))
 
 int main() {
 

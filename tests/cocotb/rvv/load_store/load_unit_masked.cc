@@ -25,6 +25,7 @@ RvvSeededInput<uint8_t, 128> load_data __attribute__((section(".data")));
 // Allow load_addr to be overwritten to exercise AXI memory
 uint8_t *load_addr __attribute__((section(".data"))) = load_data.data;
 uint8_t store_data[128] __attribute__((section(".data")));
+uint8_t axi_load_data[256] __attribute__((section(".extbss"), aligned(16), used, retain));
 
 extern "C" {
 extern rvv_test_func_t impl;

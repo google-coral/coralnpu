@@ -22,6 +22,10 @@ load(
     "verilator_cocotb_test",
 )
 load(
+    "//rules:coralnpu_v2.bzl",
+    "noitcm_data",
+)
+load(
     "//tests/cocotb:build_defs.bzl",
     "VCS_TEST_ARGS",
 )
@@ -47,7 +51,15 @@ _TOPLEVEL_MODELS = {
         "//tests/cocotb:vme_core_mini_axi_model",
         "//tests/cocotb:vme_core_mini_axi_vcs_model",
     ),
+    "VmeCoreMiniICacheAxi": (
+        "//tests/cocotb:vme_core_mini_icache_axi_model",
+        "//tests/cocotb:vme_core_mini_icache_axi_vcs_model",
+    ),
 }
+
+_NOITCM_TOPLEVELS = (
+    "VmeCoreMiniICacheAxi",
+)
 
 _SIZE_ORDER = {
     "small": 0,
@@ -69,17 +81,19 @@ def _parse_testcase(tc, default_size):
         return tc[0], tc[1]
     return tc, default_size
 
-def _filter_testcases(testcases, backend, exclude_testcases):
-    if not testcases:
-        return testcases
-    excluded = exclude_testcases.get(backend, [])
-    if not excluded:
+def _filter_testcases_by_list(testcases, excluded):
+    if not testcases or not excluded:
         return testcases
     return [
         tc
         for tc in testcases
         if _parse_testcase(tc, None)[0] not in excluded
     ]
+
+def _filter_testcases(testcases, backend, exclude_testcases):
+    if not testcases:
+        return testcases
+    return _filter_testcases_by_list(testcases, exclude_testcases.get(backend, []))
 
 def _effective_size(default_size, testcases):
     if not testcases:
@@ -232,7 +246,8 @@ def _emit_fpga_target(
         excluded_testcases,
         size,
         tags,
-        kwargs):
+        kwargs,
+        extra_env = {}):
     if testcases != None and not testcases:
         return
     fpga_kwargs = dict(kwargs)
@@ -253,6 +268,8 @@ def _emit_fpga_target(
         ])
     if excluded_testcases:
         fpga_env["CORALFLOW_EXCLUDE_TESTCASE"] = ",".join(excluded_testcases)
+    for k, v in extra_env.items():
+        fpga_env[k] = v
     native.py_binary(
         name = name + "_nexus_fpga",
         srcs = srcs,
@@ -315,6 +332,7 @@ def coralflow_test(
         testcases = None,
         exclude_testcases = {},
         test_args = [],
+        env = {},
         axi_sweep = "none",
         axi_sweep_shard_count = None,
         axi_sweep_size = None,
@@ -341,8 +359,10 @@ def coralflow_test(
       uvm_batch: If True, :{name}_uvm executes all ELF binaries in `data`/`elf`
         (excluding any listed in `exclude_testcases["uvm"]`) in a single batch
         UVM regression simulator invocation via `UvmTestFixture.run_batch()`.
-      exclude_testcases: Optional dict mapping backend name (e.g. "uvm", "npusim")
-        to a list of testcase names to skip on that backend.
+      exclude_testcases: Optional dict mapping backend name (e.g. "uvm", "npusim",
+        "noitcm") to a list of testcase names to skip on that backend or mode.
+      env: Optional dict of additional environment variables forwarded to all
+        emitted test targets.
       axi_sweep: Controls AXI bus sweep target generation:
         - `"none"` (default): normal targets only.
         - `"both"`: normal targets (all `targets`) plus RTL-only sweep targets.
@@ -438,6 +458,7 @@ def coralflow_test(
 
     emit_normal = axi_sweep != "only"
     emit_sweep = axi_sweep in ("both", "only")
+    user_env_list = ["{}={}".format(k, v) for k, v in sorted(env.items())]
 
     if emit_normal and "npusim" in targets:
         _emit_py_test_target(
@@ -455,6 +476,7 @@ def coralflow_test(
             base_tags = ["npusim", "fast"],
             tags = [t for t in tags if not t.startswith("cpu:")],
             kwargs = kwargs,
+            extra_env = dict(env),
         )
 
     if emit_normal and "nexus_fpga" in targets:
@@ -469,9 +491,28 @@ def coralflow_test(
             size = size,
             tags = tags,
             kwargs = kwargs,
+            extra_env = env,
         )
 
+    is_noitcm = resolved_toplevel in _NOITCM_TOPLEVELS
+    has_rtl_target = "verilator" in targets or "vcs" in targets
+    if is_noitcm and has_rtl_target:
+        noitcm_target_name = name + "_noitcm_data"
+        noitcm_data(
+            name = noitcm_target_name,
+            deps = common_data,
+        )
+        rtl_common_data = [":" + noitcm_target_name]
+        noitcm_excl = exclude_testcases.get("noitcm", [])
+        rtl_extra_tags = ["noitcm"]
+    else:
+        rtl_common_data = common_data
+        noitcm_excl = []
+        rtl_extra_tags = []
+
     toplevel_tag = "hdl_toplevel:" + resolved_toplevel
+    ver_excl = _unique(exclude_testcases.get("verilator", []) + noitcm_excl)
+    vcs_excl = _unique(exclude_testcases.get("vcs", []) + noitcm_excl)
 
     if emit_normal and "verilator" in targets:
         _emit_rtl_target(
@@ -481,17 +522,17 @@ def coralflow_test(
             model = verilator_model,
             hdl_toplevel = resolved_toplevel,
             test_modules = test_module_names,
-            testcases = _filter_testcases(testcases, "verilator", exclude_testcases),
-            excluded_testcases = exclude_testcases.get("verilator", []),
+            testcases = _filter_testcases_by_list(testcases, ver_excl),
+            excluded_testcases = ver_excl,
             size = size,
             deps = rtl_deps,
-            data = common_data,
+            data = rtl_common_data,
             base_test_args = list(test_args),
-            test_tags = _unique(["verilator", "rtl", toplevel_tag] + tags),
+            test_tags = _unique(["verilator", "rtl", toplevel_tag] + rtl_extra_tags + tags),
             extra_env = [
                 "CORALFLOW_TARGET=verilator",
                 "CORALFLOW_HIGHMEM=" + highmem_env,
-            ],
+            ] + user_env_list,
             kwargs = kwargs,
         )
 
@@ -503,28 +544,27 @@ def coralflow_test(
             model = vcs_model,
             hdl_toplevel = resolved_toplevel,
             test_modules = test_module_names,
-            testcases = _filter_testcases(testcases, "vcs", exclude_testcases),
-            excluded_testcases = exclude_testcases.get("vcs", []),
+            testcases = _filter_testcases_by_list(testcases, vcs_excl),
+            excluded_testcases = vcs_excl,
             size = size,
             deps = rtl_deps,
-            data = _unique(common_data + [
+            data = _unique(rtl_common_data + [
                 "//tests/cocotb:coverage_exclude.cfg",
                 "//tests/cocotb:xprop.cfg",
             ]),
             base_test_args = VCS_TEST_ARGS + list(test_args),
-            test_tags = _unique(["vcs", "rtl", "vcs_cocotb_single_test", toplevel_tag] + tags),
+            test_tags = _unique(["vcs", "rtl", "vcs_cocotb_single_test", toplevel_tag] + rtl_extra_tags + tags),
             extra_env = [
                 "CORALFLOW_TARGET=vcs",
                 "CORALFLOW_HIGHMEM=" + highmem_env,
-            ],
+            ] + user_env_list,
             kwargs = kwargs,
         )
 
     if emit_normal and "uvm" in targets:
         uvm_testcases = None if uvm_batch else _filter_testcases(testcases, "uvm", exclude_testcases)
-        uvm_extra_env = {
-            "CORALFLOW_DECLARED_TOPLEVEL": resolved_toplevel,
-        }
+        uvm_extra_env = dict(env)
+        uvm_extra_env["CORALFLOW_DECLARED_TOPLEVEL"] = resolved_toplevel
         if uvm_batch:
             uvm_extra_env.update({
                 "CORALFLOW_UVM_BATCH": "1",
@@ -582,18 +622,18 @@ def coralflow_test(
                 model = verilator_model,
                 hdl_toplevel = resolved_toplevel,
                 test_modules = test_module_names,
-                testcases = _filter_testcases(sweep_tcs, "verilator", exclude_testcases),
-                excluded_testcases = exclude_testcases.get("verilator", []),
+                testcases = _filter_testcases_by_list(sweep_tcs, ver_excl),
+                excluded_testcases = ver_excl,
                 size = sweep_size,
                 deps = rtl_deps,
-                data = common_data,
+                data = rtl_common_data,
                 base_test_args = list(test_args),
-                test_tags = _unique(["verilator", "rtl", toplevel_tag, "axi_sweep"] + tags),
+                test_tags = _unique(["verilator", "rtl", toplevel_tag, "axi_sweep"] + rtl_extra_tags + tags),
                 extra_env = [
                     "CORALFLOW_TARGET=verilator",
                     "CORALFLOW_HIGHMEM=" + highmem_env,
                     "CORALFLOW_AXI_SWEEP=1",
-                ],
+                ] + user_env_list,
                 kwargs = sweep_kwargs,
                 clamp_shards = False,
             )
@@ -606,21 +646,21 @@ def coralflow_test(
                 model = vcs_model,
                 hdl_toplevel = resolved_toplevel,
                 test_modules = test_module_names,
-                testcases = _filter_testcases(sweep_tcs, "vcs", exclude_testcases),
-                excluded_testcases = exclude_testcases.get("vcs", []),
+                testcases = _filter_testcases_by_list(sweep_tcs, vcs_excl),
+                excluded_testcases = vcs_excl,
                 size = sweep_size,
                 deps = rtl_deps,
-                data = _unique(common_data + [
+                data = _unique(rtl_common_data + [
                     "//tests/cocotb:coverage_exclude.cfg",
                     "//tests/cocotb:xprop.cfg",
                 ]),
                 base_test_args = VCS_TEST_ARGS + list(test_args),
-                test_tags = _unique(["vcs", "rtl", toplevel_tag, "axi_sweep"] + tags),
+                test_tags = _unique(["vcs", "rtl", toplevel_tag, "axi_sweep"] + rtl_extra_tags + tags),
                 extra_env = [
                     "CORALFLOW_TARGET=vcs",
                     "CORALFLOW_HIGHMEM=" + highmem_env,
                     "CORALFLOW_AXI_SWEEP=1",
-                ],
+                ] + user_env_list,
                 kwargs = sweep_kwargs,
                 clamp_shards = False,
             )

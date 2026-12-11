@@ -854,6 +854,21 @@ template_rule(
             ] + VME_CORE_MINI_AXI_COMMON_GEN_FLAGS,
             "module_name": "VmeCoreMiniAxi",
         },
+        "vme_core_mini_icache_axi_cc_library": {
+            "verilog_file_path": "VmeCoreMiniICacheAxi.sv",
+            "extra_outs": [
+                "VVmeCoreMiniICacheAxi_parameters.h",
+                "VVmeCoreMiniICacheAxi_parameters.json",
+                "VmeCoreMiniICacheAxi.zip",
+            ],
+            "gen_flags": [
+                "--moduleName=VmeCoreMiniICache",
+                "--enableItcm=False",
+                "--enableICache=True",
+                "--dtcmSizeKBytes=32",
+            ] + VME_CORE_MINI_AXI_COMMON_GEN_FLAGS,
+            "module_name": "VmeCoreMiniICacheAxi",
+        },
         "vme_core_mini_verification_axi_cc_library": {
             "verilog_file_path": "VmeCoreMiniVerificationAxi.sv",
             "extra_outs": [

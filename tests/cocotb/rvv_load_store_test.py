@@ -411,8 +411,8 @@ async def load_unit_masked(fixture):
         ),
         [
             "impl", "vtype", "load_data", "load_addr", "vl", "load_filler",
-            "mask_data", "store_data", "test_unit_load8", "test_unit_load16",
-            "test_unit_load32"
+            "mask_data", "store_data", "axi_load_data", "test_unit_load8",
+            "test_unit_load16", "test_unit_load32"
         ],
     )
 
@@ -457,6 +457,9 @@ async def load_unit_masked(fixture):
 
     axi_options = [False, True] if hasattr(fixture,
                                            'core_mini_axi') else [False]
+    if hasattr(fixture, 'core_mini_axi'):
+        axi_base = fixture.symbols['axi_load_data']
+        axi_off = axi_base - fixture.core_mini_axi.memory_base_addr
     all_cases = itertools.product(axi_options, cases)
     total_loops = len(axi_options) * len(cases)
 
@@ -472,9 +475,7 @@ async def load_unit_masked(fixture):
         load_filler = np.iinfo(dtype).max
 
         if use_axi:
-            await fixture.write_word(
-                'load_addr', fixture.core_mini_axi.memory_base_addr
-            )
+            await fixture.write_word('load_addr', axi_base)
 
         await fixture.write_ptr('impl', dtype_to_function[dtype])
         await fixture.write_word('vl', vl)
@@ -482,7 +483,7 @@ async def load_unit_masked(fixture):
         await fixture.write_word('vtype', vtype)
         if use_axi:
             load_data_size = vl * np.dtype(dtype).itemsize
-            fixture.core_mini_axi.memory[0:load_data_size] = \
+            fixture.core_mini_axi.memory[axi_off:axi_off + load_data_size] = \
                 load_data.view(np.uint8)
         else:
             await fixture.write('load_data', load_data)
@@ -523,6 +524,7 @@ async def load_unit_ff(fixture):
             "load_filler",
             "mask_data",
             "store_data",
+            "axi_load_data",
             "test_unit_load8_ff",
             "test_unit_load16_ff",
             "test_unit_load32_ff",
@@ -586,6 +588,9 @@ async def load_unit_ff(fixture):
 
     axi_options = [False, True] if hasattr(fixture,
                                            'core_mini_axi') else [False]
+    if hasattr(fixture, 'core_mini_axi'):
+        axi_base = fixture.symbols['axi_load_data']
+        axi_off = axi_base - fixture.core_mini_axi.memory_base_addr
 
     # 1. Unmasked fault-only-first loads across TCM and AXI
     unmasked_tests = list(itertools.product(axi_options, cases))
@@ -598,9 +603,7 @@ async def load_unit_ff(fixture):
         load_filler = np.iinfo(dtype).max
 
         if use_axi:
-            await fixture.write_word(
-                'load_addr', fixture.core_mini_axi.memory_base_addr
-            )
+            await fixture.write_word('load_addr', axi_base)
         else:
             await fixture.write_ptr('load_addr', 'load_data')
 
@@ -610,7 +613,7 @@ async def load_unit_ff(fixture):
         await fixture.write_word('vtype', vtype)
         if use_axi:
             load_data_size = vl * np.dtype(dtype).itemsize
-            fixture.core_mini_axi.memory[0:load_data_size] = (
+            fixture.core_mini_axi.memory[axi_off:axi_off + load_data_size] = (
                 load_data.view(np.uint8)
             )
         else:
@@ -650,9 +653,7 @@ async def load_unit_ff(fixture):
             load_filler = np.iinfo(dtype).max
 
             if use_axi:
-                await fixture.write_word(
-                    'load_addr', fixture.core_mini_axi.memory_base_addr
-                )
+                await fixture.write_word('load_addr', axi_base)
             else:
                 await fixture.write_ptr('load_addr', 'load_data')
 
@@ -662,9 +663,10 @@ async def load_unit_ff(fixture):
             await fixture.write_word('vtype', vtype)
             if use_axi:
                 load_data_size = vl * np.dtype(dtype).itemsize
-                fixture.core_mini_axi.memory[0:load_data_size] = (
-                    load_data.view(np.uint8)
-                )
+                fixture.core_mini_axi.memory[axi_off:axi_off +
+                                             load_data_size] = (
+                                                 load_data.view(np.uint8)
+                                             )
             else:
                 await fixture.write('load_data', load_data)
             await fixture.write('mask_data', mask_data)
@@ -731,9 +733,9 @@ async def load_unit_ff(fixture):
         load_data_bytes = load_data.view(np.uint8)
 
         if use_axi:
-            load_addr = fixture.core_mini_axi.memory_base_addr + byte_offset
-            fixture.core_mini_axi.memory[byte_offset:byte_offset +
-                                         len(load_data_bytes)
+            load_addr = axi_base + byte_offset
+            off = axi_off + byte_offset
+            fixture.core_mini_axi.memory[off:off + len(load_data_bytes)
                                          ] = load_data_bytes
         else:
             load_addr = load_data_base_tcm + byte_offset
@@ -768,8 +770,8 @@ async def store_unit_masked(fixture):
         ),
         [
             "impl", "vtype", "load_data", "vl", "mask_data", "store_data",
-            "store_addr", "test_unit_store8", "test_unit_store16",
-            "test_unit_store32"
+            "store_addr", "axi_store_data", "test_unit_store8",
+            "test_unit_store16", "test_unit_store32"
         ],
     )
 
@@ -814,6 +816,9 @@ async def store_unit_masked(fixture):
 
     axi_options = [False, True] if hasattr(fixture,
                                            'core_mini_axi') else [False]
+    if hasattr(fixture, 'core_mini_axi'):
+        axi_base = fixture.symbols['axi_store_data']
+        axi_off = axi_base - fixture.core_mini_axi.memory_base_addr
     all_cases = itertools.product(axi_options, cases)
     total_loops = len(axi_options) * len(cases)
 
@@ -827,9 +832,7 @@ async def store_unit_masked(fixture):
         load_data = rng.integers(min_value, max_value, vl, dtype=dtype)
 
         if use_axi:
-            await fixture.write_word(
-                'store_addr', fixture.core_mini_axi.memory_base_addr
-            )
+            await fixture.write_word('store_addr', axi_base)
 
         await fixture.write_ptr('impl', dtype_to_function[dtype])
         await fixture.write_word('vl', vl)
@@ -842,7 +845,8 @@ async def store_unit_masked(fixture):
         if use_axi:
             output_size = vl * np.dtype(dtype).itemsize
             actual_output = \
-                fixture.core_mini_axi.memory[0:output_size].view(dtype)
+                fixture.core_mini_axi.memory[axi_off:axi_off +
+                                             output_size].view(dtype)
         else:
             actual_output = (
                 await

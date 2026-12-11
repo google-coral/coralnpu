@@ -15,6 +15,7 @@
 #include <cstdint>
 
 volatile uint32_t dtcm_word = 0;
+alignas(16) volatile uint32_t ext_scratch[8] __attribute__((section(".extbss")));
 
 extern "C" {
 void isr_wrapper(void);
@@ -38,7 +39,7 @@ __attribute__((naked, aligned(4))) void isr_wrapper(void) {
       "lw t2, 0(t1) \n"
       "bne t2, t0, 1f \n"
       // The two stores before the faulting one must have reached memory.
-      "li t1, 0x20000000 \n"
+      "la t1, ext_scratch \n"
       "li t0, 0x55 \n"
       "lw t2, 0(t1) \n"
       "bne t2, t0, 1f \n"
@@ -52,7 +53,7 @@ __attribute__((naked, aligned(4))) void isr_wrapper(void) {
 int main(int argc, char **argv) {
   asm volatile("csrw mtvec, %0" ::"rK"((uint32_t)(&isr_wrapper)));
 
-  volatile uint32_t *ext = reinterpret_cast<volatile uint32_t *>(0x20000000u);
+  volatile uint32_t *ext = ext_scratch;
   ext[0]                 = 0;
   ext[4]                 = 0;
   asm volatile("fence" ::: "memory");
@@ -62,8 +63,8 @@ int main(int argc, char **argv) {
   // access fault at loop_store. The slow external stores let all three
   // iterations wait in the retirement buffer at the same PC.
   asm volatile(
-      "li a0, 0x20000000 \n"
-      "li a3, 0x20000010 \n"
+      "la a0, ext_scratch \n"
+      "addi a3, a0, 16 \n"
       "li a4, 0xA0000000 \n"
       "li a1, 0x55 \n"
       "li a5, 3 \n"

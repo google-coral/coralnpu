@@ -2647,8 +2647,8 @@ def _squash_check_trap(res, mcause, pc_sym, vstart):
 
 
 _SQUASH_DTCM_OUT = np.concatenate([_SQUASH_FILL[:2], _SQUASH_SRC[2:]])
-_SQUASH_EXT_OUT = np.concatenate([_SQUASH_FILL[:2], _SQUASH_EXT[:6]])
 # (test_sel, mcause, trap pc symbol, vstart at the trap, expected results)
+# Cases 2 and 3 fill "out" dynamically from ext_out at runtime.
 _SQUASH_CASES = [
     # T1: an RVV trap squashes the load dispatched with it.
     (
@@ -2659,21 +2659,15 @@ _SQUASH_CASES = [
         }
     ),
     # T2: the squashed load faults on elements [0, vstart).
-    (
-        2, 2, "t2_vadd", 2, {
-            "snap": _SQUASH_FILL,
-            "out": _SQUASH_EXT_OUT,
-            "vstart_final": 0
-        }
-    ),
+    (2, 2, "t2_vadd", 2, {
+        "snap": _SQUASH_FILL,
+        "vstart_final": 0
+    }),
     # T3: T2 behind a long div, so the trap retires after the load faults.
-    (
-        3, 2, "t3_vadd", 2, {
-            "snap": _SQUASH_FILL,
-            "out": _SQUASH_EXT_OUT,
-            "vstart_final": 0
-        }
-    ),
+    (3, 2, "t3_vadd", 2, {
+        "snap": _SQUASH_FILL,
+        "vstart_final": 0
+    }),
     # T4: an older faulting load beats a younger RVV trap.
     (4, 5, "t4_vle", 2, {}),
     # T5: an RVV trap squashes the store dispatched with it.
@@ -2698,14 +2692,23 @@ async def core_mini_rvv_vstart_forwarding_squash_test(fixture):
     await fixture.load_elf_and_lookup_symbols(
         r.Rlocation(_SQUASH_ELF), _SQUASH_SYMS
     )
-    await fixture.core_mini_axi.write(
-        _SQUASH_EXT_ADDR, _SQUASH_EXT.view(np.uint8)
-    )
+    if fixture.entry_point >= _SQUASH_EXT_ADDR:
+        ext_words = (fixture.core_mini_axi.memory[0:16].view(np.uint16).copy())
+    else:
+        await fixture.core_mini_axi.write(
+            _SQUASH_EXT_ADDR, _SQUASH_EXT.view(np.uint8)
+        )
+        ext_words = _SQUASH_EXT
+    assert not np.array_equal(ext_words[:6], _SQUASH_FILL[:6])
+    ext_out = np.concatenate([_SQUASH_FILL[:2], ext_words[:6]])
     init = {name: await fixture.read(name) for name in _SQUASH_STATE}
     for test_sel, mcause, pc_sym, vstart, expected in _SQUASH_CASES:
+        case_expected = dict(expected)
+        if test_sel in (2, 3):
+            case_expected["out"] = ext_out
         res = await _squash_run(fixture, init, test_sel)
         _squash_check_trap(res, mcause, pc_sym, vstart)
-        for k, v in expected.items():
+        for k, v in case_expected.items():
             assert np.array_equal(
                 res[k], v
             ), (f"{res['case']}: {k}={_hex(res[k])}, expected {_hex(v)}")

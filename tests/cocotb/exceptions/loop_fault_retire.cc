@@ -14,6 +14,8 @@
 
 #include <cstdint>
 
+alignas(16) volatile uint32_t ext_scratch[16] __attribute__((section(".extbss")));
+
 extern "C" {
 void isr_wrapper(void);
 extern const uint32_t loop_body[];
@@ -32,7 +34,7 @@ __attribute__((naked, aligned(4))) void isr_wrapper(void) {
       "bne t0, t1, 1f \n"
       "li t0, 2 \n"
       "bne a1, t0, 1f \n"
-      "li t1, 0x20000000 \n"
+      "la t1, ext_scratch \n"
       "lw t2, 0(t1) \n"
       "bne t2, t0, 1f \n"
       "lw t2, 16(t1) \n"
@@ -49,7 +51,7 @@ __attribute__((naked, aligned(4))) void isr_wrapper(void) {
 int main(int argc, char **argv) {
   asm volatile("csrw mtvec, %0" ::"rK"((uint32_t)(&isr_wrapper)));
 
-  volatile uint32_t *ext = reinterpret_cast<volatile uint32_t *>(0x20000000u);
+  volatile uint32_t *ext = ext_scratch;
   ext[0]                 = 0;
   ext[4]                 = 0;
   ext[8]                 = 0;
@@ -61,7 +63,7 @@ int main(int argc, char **argv) {
   // queues four external memory stores (each at a distinct PC), and faults on a
   // misaligned jalr at loop_jalr. All four Iteration 1 stores must commit.
   asm volatile(
-      "li s0, 0x20000000 \n"
+      "la s0, ext_scratch \n"
       "li a1, 0 \n"
       "li t3, 0x7fffffff \n"
       "li t4, 3 \n"
