@@ -19,6 +19,10 @@ import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.freespec.AnyFreeSpec
 
 class DispatchSpec extends AnyFreeSpec with ChiselSim {
+  private def csrInst(csr: Int, rs1: Int, funct3: Int, rd: Int): Long =
+    ((csr.toLong & 0xfffL) << 20) | ((rs1.toLong & 0x1fL) << 15) |
+      ((funct3.toLong & 0x7L) << 12) | ((rd.toLong & 0x1fL) << 7) | 0x73L
+
   private def resetDut(dut: DispatchV2, p: Parameters): Unit = {
     dut.io.halted.poke(false.B)
     dut.io.wfi.valid.poke(false.B)
@@ -266,6 +270,23 @@ class DispatchSpec extends AnyFreeSpec with ChiselSim {
         dut.io.retirement_buffer_empty.poke(true.B)
         dut.io.inst(0).ready.expect(true.B)
       }
+
+      // With RVV disabled, vlenb stays on the serializing CSR path rather than the ALU fast path.
+      {
+        resetDut(dut, p)
+        dut.io.retirement_buffer_empty.poke(false.B)
+        dut.io.inst(0).valid.poke(true.B)
+        dut.io.inst(0).bits.inst.poke(csrInst(0xc22, 0, 2, 1).U(32.W))
+        assert(
+          !dut.io.inst(0).ready.peek().litToBoolean && !dut.io.alu(0).valid.peek().litToBoolean,
+          "vlenb must wait for ROB empty when RVV is disabled"
+        )
+        dut.io.retirement_buffer_empty.poke(true.B)
+        assert(
+          dut.io.csr.valid.peek().litToBoolean && !dut.io.alu(0).valid.peek().litToBoolean,
+          "vlenb must use CSR path when RVV is disabled"
+        )
+      }
     }
   }
 
@@ -279,13 +300,10 @@ class DispatchSpec extends AnyFreeSpec with ChiselSim {
       {
         resetDut(dut, p64)
 
-        def csrrsX1X0(csr: Int): Long =
-          ((csr.toLong & 0xfffL) << 20) | (2L << 12) | (1L << 7) | 0x73L
-
         // RV64 valid base CSRs: mstatus, mcycle, minstret, cycle, instret.
         for (csr <- Seq(0x300, 0xb00, 0xb02, 0xc00, 0xc02)) {
           dut.io.inst(0).valid.poke(true.B)
-          dut.io.inst(0).bits.inst.poke(csrrsX1X0(csr).U(32.W))
+          dut.io.inst(0).bits.inst.poke(csrInst(csr, 0, 2, 1).U(32.W))
           assert(
             dut.io.csr.valid.peek().litToBoolean && !dut.io.csrFault(0).peek().litToBoolean,
             s"CSR 0x${csr.toHexString} must be valid on RV64"
@@ -296,7 +314,7 @@ class DispatchSpec extends AnyFreeSpec with ChiselSim {
         // instreth.
         for (csr <- Seq(0x310, 0xb80, 0xb82, 0xc80, 0xc82)) {
           dut.io.inst(0).valid.poke(true.B)
-          dut.io.inst(0).bits.inst.poke(csrrsX1X0(csr).U(32.W))
+          dut.io.inst(0).bits.inst.poke(csrInst(csr, 0, 2, 1).U(32.W))
           assert(
             !dut.io.csr.valid.peek().litToBoolean && dut.io.csrFault(0).peek().litToBoolean,
             s"RV32-only CSR 0x${csr.toHexString} must raise csrFault on RV64"
@@ -401,6 +419,92 @@ class DispatchSpec extends AnyFreeSpec with ChiselSim {
         dut.io.inst(0).ready.expect(false.B)
         dut.io.float.get.ready.poke(true.B)
         dut.io.inst(0).ready.expect(true.B)
+      }
+
+      // Pure vlenb reads dispatch to ALU on any lane without draining ROB when RVV is enabled.
+      {
+        resetDut(dut, p)
+        dut.io.retirement_buffer_empty.poke(false.B)
+
+        // All four non-writing vlenb read encodings dispatch to ALU in any lane with ROB non-empty.
+        val readFunct3s = Seq(2, 3, 6, 7) // csrrs, csrrc, csrrsi, csrrci
+        for (lane <- 0 until p.instructionLanes) {
+          for (j <- 0 until p.instructionLanes) {
+            dut.io.inst(j).valid.poke(true.B)
+            dut.io.inst(j).bits.addr.poke((4 * j).U)
+            // Independent addi x(j+1), x0, 0 in other lanes to verify multi-issue.
+            dut.io.inst(j).bits.inst.poke((((j + 1) << 7) | 0x13).U(32.W))
+          }
+          val rd = lane + 10
+          for (f3 <- readFunct3s) {
+            dut.io.inst(lane).bits.inst.poke(csrInst(0xc22, 0, f3, rd).U(32.W))
+            assert(
+              dut.io.inst(lane).ready.peek().litToBoolean,
+              s"vlenb read (funct3=$f3) must dispatch in lane $lane with ROB non-empty"
+            )
+            assert(
+              dut.io.alu(lane).valid.peek().litToBoolean,
+              s"vlenb read (funct3=$f3) must dispatch to ALU in lane $lane"
+            )
+            assert(
+              dut.io.alu(lane).bits.op.peekValue().asBigInt == AluOp.LUI.litValue,
+              s"vlenb read must use AluOp.LUI in lane $lane"
+            )
+            assert(
+              dut.io.alu(lane).bits.addr.peek().litValue == rd,
+              s"vlenb read rd mismatch in lane $lane"
+            )
+            assert(
+              dut.io.rs2Set(lane).valid.peek().litToBoolean &&
+                dut.io.rs2Set(lane).value.peek().litValue == p.rvvVlenb,
+              s"vlenb read must drive rs2Set = ${p.rvvVlenb} in lane $lane"
+            )
+            assert(
+              !dut.io.csr.valid.peek().litToBoolean && !dut.io.csrFault(lane).peek().litToBoolean,
+              s"vlenb read must not fire csr.valid or csrFault in lane $lane"
+            )
+          }
+        }
+
+        // RAW hazard: consumer of vlenb rd in lane 1 must stall.
+        for (j <- 0 until p.instructionLanes) {
+          dut.io.inst(j).valid.poke(false.B)
+        }
+        dut.io.inst(0).valid.poke(true.B)
+        dut.io.inst(0).bits.inst.poke(csrInst(0xc22, 0, 2, 15).U(32.W)) // csrrs x15, vlenb, x0
+        dut.io.inst(1).valid.poke(true.B)
+        dut.io.inst(1).bits.inst.poke(0x00178813L.U(32.W)) // addi x16, x15, 1
+        assert(dut.io.inst(0).ready.peek().litToBoolean)
+        assert(
+          !dut.io.inst(1).ready.peek().litToBoolean,
+          "RAW consumer behind vlenb read must stall in same cycle"
+        )
+
+        // Illegal writes to read-only vlenb must still serialize on ROB empty and raise csrFault.
+        dut.io.inst(1).valid.poke(false.B)
+        val illegalWrites = Seq(
+          csrInst(0xc22, 0, 1, 15), // csrrw  x15, vlenb, x0
+          csrInst(0xc22, 0, 5, 15), // csrrwi x15, vlenb, 0
+          csrInst(0xc22, 1, 2, 15), // csrrs  x15, vlenb, x1
+          csrInst(0xc22, 1, 3, 15), // csrrc  x15, vlenb, x1
+          csrInst(0xc22, 1, 6, 15), // csrrsi x15, vlenb, 1
+          csrInst(0xc22, 1, 7, 15)  // csrrci x15, vlenb, 1
+        )
+        for (word <- illegalWrites) {
+          dut.io.inst(0).bits.inst.poke(word.U(32.W))
+          dut.io.retirement_buffer_empty.poke(false.B)
+          assert(
+            !dut.io.alu(0).valid.peek().litToBoolean && !dut.io.csrFault(0).peek().litToBoolean,
+            s"Illegal vlenb write 0x${word.toHexString} must wait for ROB empty"
+          )
+          dut.io.retirement_buffer_empty.poke(true.B)
+          assert(
+            !dut.io.alu(0).valid.peek().litToBoolean &&
+              !dut.io.csr.valid.peek().litToBoolean &&
+              dut.io.csrFault(0).peek().litToBoolean,
+            s"Illegal vlenb write 0x${word.toHexString} must raise csrFault(0)"
+          )
+        }
       }
     }
   }

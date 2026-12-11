@@ -51,6 +51,7 @@ class DecodedInstruction(p: Parameters) extends Bundle {
   val csrrw = Bool()
   val csrrs = Bool()
   val csrrc = Bool()
+  val vlenb = Bool()
   val lb    = Bool()
   val lh    = Bool()
   val lw    = Bool()
@@ -302,7 +303,7 @@ class DecodedInstruction(p: Parameters) extends Bundle {
 
   // Check if argument should be set by immediate value
   def rs1Set(): Bool = { auipc || isCsrImm() }
-  def rs2Set(): Bool = { rs1Set() || isAluImm() || isAlu1Bit() || lui }
+  def rs2Set(): Bool = { rs1Set() || isAluImm() || isAlu1Bit() || lui || vlenb }
 }
 
 class Dispatch(p: Parameters) extends Module {
@@ -871,7 +872,7 @@ class DispatchV2(p: Parameters) extends Dispatch(p) {
         (d.slli || d.sll)            -> MakeValid(true.B, AluOp.SLL),
         (d.srli || d.srl)            -> MakeValid(true.B, AluOp.SRL),
         (d.srai || d.sra)            -> MakeValid(true.B, AluOp.SRA),
-        d.lui                        -> MakeValid(true.B, AluOp.LUI),
+        (d.lui || d.vlenb)           -> MakeValid(true.B, AluOp.LUI),
         // ZBB
         d.andn  -> MakeValid(true.B, AluOp.ANDN),
         d.orn   -> MakeValid(true.B, AluOp.ORN),
@@ -1245,7 +1246,13 @@ class DispatchV2(p: Parameters) extends Dispatch(p) {
     io.rs1Set(i).valid := io.inst(i).fire && d.rs1Set()
     io.rs1Set(i).value := Mux(d.isCsr(), d.immcsr, io.inst(i).bits.addr) // Program Counter (PC)
     io.rs2Set(i).valid := io.inst(i).fire && d.rs2Set()
-    io.rs2Set(i).value := MuxCase(d.imm12, IndexedSeq((d.auipc || d.lui) -> d.imm20))
+    io.rs2Set(i).value := MuxCase(
+      d.imm12,
+      IndexedSeq(
+        (d.auipc || d.lui) -> d.imm20,
+        d.vlenb            -> p.rvvVlenb.U(p.xlen.W)
+      )
+    )
 
     if (p.enableFloat) {
       io.frs1Read.get(i).valid := io.inst(i).fire && d.rvvReadsFloatRs1()
@@ -1522,8 +1529,23 @@ object DecodeInstruction {
     val tbl    = table(p)
     val tblMap = tbl.toMap
 
+    // Pure reads of the read-only architectural constant vlenb
+    // (csrrs/csrrc/csrrsi/csrrci with rs1/uimm == 0) execute as 1-cycle ALU
+    // constant loads on any lane instead of draining the retirement buffer.
+    val isVlenbRead = if (p.enableRvv) {
+      (op === tblMap("csrrs") || op === tblMap("csrrc")) &&
+      (op(31, 20) === CsrAddress.VLENB.asUInt) &&
+      (op(19, 15) === 0.U)
+    } else {
+      false.B
+    }
+
     d.elements.foreach { case (name, data) =>
       data match {
+        case b: Bool if name == "vlenb" =>
+          b := isVlenbRead
+        case b: Bool if name == "csrrs" || name == "csrrc" =>
+          b := (if (pipeline == 0) (op === tblMap(name)) && !isVlenbRead else false.B)
         case b: Bool if tblMap.contains(name) =>
           b := (op === tblMap(name))
         case b: Bool if name != "undef" =>
@@ -1541,8 +1563,6 @@ object DecodeInstruction {
     // Stub out decoder state not used beyond pipeline0.
     if (pipeline > 0) {
       d.csrrw := false.B
-      d.csrrs := false.B
-      d.csrrc := false.B
 
       d.div   := false.B
       d.divu  := false.B
@@ -1575,6 +1595,7 @@ object DecodeInstruction {
     // Generate the undefined opcode.
     val decodedSignals: Seq[UInt] = tbl.map { case (name, _) => d.elements(name).asUInt } ++
       Seq(
+        d.vlenb.asUInt,
         d.rvv.map(_.valid.asUInt).getOrElse(0.U(1.W)),
         d.float.map(_.valid.asUInt).getOrElse(0.U(1.W))
       )
