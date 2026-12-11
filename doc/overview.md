@@ -180,13 +180,13 @@ flowchart TD
     XBAR <--> EXT
 ```
 
-### 1. Tightly-Coupled Memories (TCM)
+### 1. Tightly-Coupled Memories (TCM) and Instruction Cache
 
-- **Instruction TCM (ITCM)**: Banked single-cycle SRAM storing instructions.
+- **Instruction TCM (ITCM)**: Optional banked single-cycle SRAM storing instructions (enabled by default; disable with `--enableItcm=False`). When omitted (`--enableItcm=False --enableAxiInstructionFetch=True`), instructions are fetched over `EXTMEM` (`0x2000_0000`), optionally backed by a direct-mapped instruction cache (`--enableICache=True`, configurable via `--icacheSizeKBytes`, default 2 KB). See [Instruction Fetch, Optional ITCM, and I-Cache](microarch/icache.md).
 - **Data TCM (DTCM)**: Multi-banked SRAM array with local crossbar (`BankedDtcm.scala`) supporting concurrent accesses by the scalar LSU, vector memory unit, matrix engine, and external DMA/host port without bank conflicts.
-- **Configurable Sizing**:
-  - **Default**: 8 KB ITCM, 32 KB DTCM.
-  - **Highmem Configurations**: Up to 1024 KB ITCM and 1024 KB DTCM (or 512KB/512KB).
+- **Memory Map & Sizing (`--memoryMap=default|highmem`)**:
+  - **Default (`--memoryMap=default`)**: Up to 64 KB ITCM (default 8 KB when enabled) at `0x0000_0000`, up to 128 KB DTCM (default 32 KB) at `0x0001_0000`, CSRs at `0x0003_0000`.
+  - **Highmem (`--memoryMap=highmem`)**: Up to 1024 KB ITCM at `0x0000_0000`, up to 1024 KB DTCM at `0x0010_0000` (e.g. 1024 KB/1024 KB or 512 KB/512 KB), CSRs at `0x0020_0000`. Omitting ITCM preserves DTCM and CSR base addresses.
 
 ### 2. Bus Interfaces & Crossbars
 
@@ -247,6 +247,12 @@ bazel build //hdl/chisel/src/coralnpu:RvvCoreMiniAxi.sv
 bazel build //hdl/chisel/src/coralnpu:VmeCoreMiniAxi.zip
 # Monolithic single-file SystemVerilog
 bazel build //hdl/chisel/src/coralnpu:VmeCoreMiniAxi.sv
+
+# --- VmeCoreMiniICache (No ITCM + 2 KB I-Cache AXI) ---
+# Multi-file SystemVerilog package with filelist.f
+bazel build //hdl/chisel/src/coralnpu:VmeCoreMiniICacheAxi.zip
+# Monolithic single-file SystemVerilog
+bazel build //hdl/chisel/src/coralnpu:VmeCoreMiniICacheAxi.sv
 ```
 
 ---

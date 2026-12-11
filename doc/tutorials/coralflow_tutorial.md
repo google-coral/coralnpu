@@ -137,3 +137,9 @@ From the repository root, run the same test across any backend:
    mkdir -p /tmp/add_test && tar -xf /tmp/test_add_kernel_nexus_fpga_pkg.tar -C /tmp/add_test
    cd /tmp/add_test && ./run.sh --usb-serial <usb_serial> --verify
    ```
+
+## 5. Multi-Configuration RTL Testing (`template_rule` & No-ITCM)
+
+Each `coralflow_test` targets a single `hdl_toplevel`. To share one test suite across multiple RTL configurations (including `VmeCoreMiniICacheAxi` for no-ITCM + I-Cache testing), emit separate targets with `template_rule(coralflow_test, ...)` from `//rules:utils.bzl` or a Starlark `for` loop.
+
+For no-ITCM toplevels such as `VmeCoreMiniICacheAxi`, `coralflow_test` automatically tags emitted RTL targets with `noitcm` and wraps test `data` through `noitcm_data`, switching `//rules:enable_itcm` to `false` so `coralnpu_v2_binary` relinks binaries with `toolchain/coralnpu_noitcm.ld.tpl` (placing `.text` and `.rodata` at `0x2000_0000` in `EXTMEM`). When writing tests that access external memory, allocate scratch buffers in `.extbss` or `.extdata` via C/C++ symbols rather than hardcoding `0x2000_0000`, so code and data never collide under no-ITCM linking.
