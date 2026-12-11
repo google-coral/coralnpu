@@ -284,40 +284,10 @@ CORE_MINI_DMA_AXI_SIM_TESTCASES = [
 # END_TESTCASES_FOR_core_mini_dma_axi_sim_cocotb
 
 # BEGIN_TESTCASES_FOR_rvv_core_mini_axi_sim_cocotb
-RVV_CORE_MINI_AXI_SIM_TESTCASES = [
-    "core_mini_axi_basic_write_read_memory",
-    "core_mini_axi_run_wfi_in_all_slots",
-    "core_mini_axi_wfi_irq_test",
-    "core_mini_axi_multi_irq_priority_test",
-    "core_mini_axi_slow_bready",
-    "core_mini_axi_write_read_memory_stress_test",
-    "core_mini_axi_master_write_alignment",
-    "core_mini_axi_finish_txn_before_halt_test",
-    "core_mini_axi_riscv_tests",
-    "core_mini_axi_riscv_dv",
-    "core_mini_axi_csr_test",
-    "core_mini_axi_csr_illegal_write_test",
-    "core_mini_axi_exceptions_test",
+RVV_CORE_MINI_AXI_SIM_TESTCASES = CORE_MINI_AXI_SIM_TESTCASES + [
     "rvv_exceptions_test",
-    "core_mini_axi_coralnpu_isa_test",
-    "core_mini_axi_rand_instr_test",
-    "core_mini_axi_burst_types_test",
-    "core_mini_axi_float_csr_test",
-    "core_mini_axi_float_hazard_test",
-    "unreachable_prefetch_fault",
-    "core_mini_axi_retire_buffer_full_illegal_inst_test",
-    "core_mini_axi_retire_buffer_full_fetch_fault_test",
-    "core_mini_axi_cf_fault_retire_test",
-    "core_mini_axi_frm_test",
-    "core_mini_axi_fcsr_frm_hazard_test",
     "rvv_frm_hazard_test",
-    "core_mini_axi_backdoor_load_test",
-    "fencei_test",
-    "core_mini_axi_misa_test",
     "rvv_misa_test",
-    "core_mini_axi_wrap_burst_test",
-    "core_mini_axi_csr_behavior_test",
-    "core_mini_axi_mem_sweep_test",
 ]
 # END_TESTCASES_FOR_rvv_core_mini_axi_sim_cocotb
 
@@ -327,18 +297,65 @@ CORE_MINI_AXI_SIM_DEPS = [
     "@bazel_tools//tools/python/runfiles",
 ]
 
-coralflow_test(
-    name = "core_mini_axi_sim_cocotb",
-    size = "large",
+CORE_MINI_AXI_SIM_UVM_EXCLUDES = [
+    # MPACT reports a different mtval than RTL and Spike for this trap.
+    "branch_align_taken",
+    "csr_behavior",
+    "csr_illegal_write_test",
+    # MPACT does not trap on M-mode accesses to debug CSRs (0x7b0..0x7b3).
+    "debug_csr_mmode",
+    "dma_memcpy_test",
+    "dma_strided_test",
+    "dma_tile_test",
+    "dma_deint2d_test",
+    "fencei_test",
+    "mem_sweep",
+    # Uses external AXI write-delay fixture on 0x20000000.
+    "retire_buffer_full_fetch_fault",
+    "retire_buffer_full_illegal_inst",
+    "spi_exec_test",
+    "store_fault_0",
+    "stress_test",
+    "vfwadd_trap",
+    "vfwmul_trap",
+    "vfwsub_trap",
+    # MPACT co-sim does not model external IRQ injection.
+    "wfi_irq_test",
+    "multi_irq_priority_test",
+    "zfbfmin_test",
+    "zvfbf_test",
+]
+
+template_rule(
+    coralflow_test,
+    {
+        "core_mini_axi_sim_cocotb": {
+            "hdl_toplevel": "CoreMiniAxi",
+            "size": "large",
+            "targets": [
+                "verilator",
+                "vcs",
+            ],
+            "testcases": CORE_MINI_AXI_SIM_TESTCASES,
+        },
+        "rvv_core_mini_axi_sim_cocotb": {
+            "exclude_testcases": {
+                "uvm": CORE_MINI_AXI_SIM_UVM_EXCLUDES,
+            },
+            "hdl_toplevel": "RvvCoreMiniAxi",
+            "size": "enormous",
+            "targets": [
+                "verilator",
+                "vcs",
+                "uvm",
+            ],
+            "testcases": RVV_CORE_MINI_AXI_SIM_TESTCASES,
+            "uvm_batch": True,
+        },
+    },
     srcs = ["core_mini_axi_sim.py"],
     data = COCOTB_TEST_BINARY_TARGETS,
-    hdl_toplevel = "CoreMiniAxi",
     shard_count = 8,
-    targets = [
-        "verilator",
-        "vcs",
-    ],
-    testcases = CORE_MINI_AXI_SIM_TESTCASES,
     deps = CORE_MINI_AXI_SIM_DEPS,
 )
 
@@ -353,53 +370,6 @@ coralflow_test(
     ],
     testcases = CORE_MINI_DMA_AXI_SIM_TESTCASES,
     verilator_model = ":core_mini_dma_axi_model",
-    deps = CORE_MINI_AXI_SIM_DEPS,
-)
-
-coralflow_test(
-    name = "rvv_core_mini_axi_sim_cocotb",
-    size = "enormous",
-    srcs = ["core_mini_axi_sim.py"],
-    data = COCOTB_TEST_BINARY_TARGETS,
-    exclude_testcases = {
-        "uvm": [
-            # MPACT reports a different mtval than RTL and Spike for this trap.
-            "branch_align_taken",
-            "csr_behavior",
-            "csr_illegal_write_test",
-            # MPACT does not trap on M-mode accesses to debug CSRs (0x7b0..0x7b3).
-            "debug_csr_mmode",
-            "dma_memcpy_test",
-            "dma_strided_test",
-            "dma_tile_test",
-            "dma_deint2d_test",
-            "fencei_test",
-            "mem_sweep",
-            # Uses external AXI write-delay fixture on 0x20000000.
-            "retire_buffer_full_fetch_fault",
-            "retire_buffer_full_illegal_inst",
-            "spi_exec_test",
-            "store_fault_0",
-            "stress_test",
-            "vfwadd_trap",
-            "vfwmul_trap",
-            "vfwsub_trap",
-            # MPACT co-sim does not model external IRQ injection.
-            "wfi_irq_test",
-            "multi_irq_priority_test",
-            "zfbfmin_test",
-            "zvfbf_test",
-        ],
-    },
-    hdl_toplevel = "RvvCoreMiniAxi",
-    shard_count = 8,
-    targets = [
-        "verilator",
-        "vcs",
-        "uvm",
-    ],
-    testcases = RVV_CORE_MINI_AXI_SIM_TESTCASES,
-    uvm_batch = True,
     deps = CORE_MINI_AXI_SIM_DEPS,
 )
 
@@ -419,26 +389,19 @@ CORE_MINI_AXI_DEBUG_DEPS = [
     "@bazel_tools//tools/python/runfiles",
 ]
 
-coralflow_test(
-    name = "core_mini_axi_debug_cocotb",
+template_rule(
+    coralflow_test,
+    {
+        "core_mini_axi_debug_cocotb": {
+            "hdl_toplevel": "CoreMiniAxi",
+        },
+        "rvv_core_mini_axi_debug_cocotb": {
+            "hdl_toplevel": "RvvCoreMiniAxi",
+        },
+    },
     size = "large",
     srcs = ["core_mini_axi_debug.py"],
     data = COCOTB_DEBUG_TEST_BINARY_TARGETS,
-    hdl_toplevel = "CoreMiniAxi",
-    shard_count = 4,
-    targets = [
-        "verilator",
-        "vcs",
-    ],
-    deps = CORE_MINI_AXI_DEBUG_DEPS,
-)
-
-coralflow_test(
-    name = "rvv_core_mini_axi_debug_cocotb",
-    size = "large",
-    srcs = ["core_mini_axi_debug.py"],
-    data = COCOTB_DEBUG_TEST_BINARY_TARGETS,
-    hdl_toplevel = "RvvCoreMiniAxi",
     shard_count = 4,
     targets = [
         "verilator",
@@ -865,53 +828,37 @@ coralnpu_v2_binary(
     stack_size_bytes = 512,
 )
 
-coralflow_test(
-    name = "rvv_load_store_test",
+template_rule(
+    coralflow_test,
+    {
+        "rvv_load_store_test": {
+            "exclude_testcases": {
+                "uvm": [
+                    "load_store8_fault",
+                    "load_unit_ff_fault",
+                    "lsu_fault_cases",
+                ],
+            },
+            "hdl_toplevel": "RvvCoreMiniAxi",
+            "targets": [
+                "verilator",
+                "vcs",
+                "uvm",
+            ],
+            "uvm_batch": True,
+        },
+        "vme_rvv_load_store_test": {
+            "hdl_toplevel": "VmeCoreMiniAxi",
+            "targets": [
+                "verilator",
+                "vcs",
+            ],
+        },
+    },
     size = "enormous",
     srcs = ["rvv_load_store_test.py"],
     data = ["//tests/cocotb/rvv/load_store:rvv_load_store_tests"],
-    exclude_testcases = {
-        "uvm": [
-            "load_store8_fault",
-            "load_unit_ff_fault",
-            "lsu_fault_cases",
-        ],
-    },
-    hdl_toplevel = "RvvCoreMiniAxi",
     shard_count = 8,
-    targets = [
-        "verilator",
-        "vcs",
-        "uvm",
-    ],
-    uvm_batch = True,
-    deps = [
-        "//coralnpu_test_utils:rvv_type_util",
-        "@bazel_tools//tools/python/runfiles",
-        requirement("tqdm"),
-    ],
-)
-
-coralflow_test(
-    name = "vme_rvv_load_store_test",
-    size = "enormous",
-    srcs = ["rvv_load_store_test.py"],
-    data = ["//tests/cocotb/rvv/load_store:rvv_load_store_tests"],
-    exclude_testcases = {
-        "uvm": [
-            "load_store8_fault",
-            "load_unit_ff_fault",
-            "lsu_fault_cases",
-        ],
-    },
-    hdl_toplevel = "VmeCoreMiniAxi",
-    shard_count = 8,
-    targets = [
-        "verilator",
-        "vcs",
-        "uvm",
-    ],
-    uvm_batch = True,
     deps = [
         "//coralnpu_test_utils:rvv_type_util",
         "@bazel_tools//tools/python/runfiles",
@@ -1202,35 +1149,28 @@ coralflow_test(
     ],
 )
 
-coralflow_test(
-    name = "core_mini_axi_sim_cocotb_slow",
-    size = "large",
+template_rule(
+    coralflow_test,
+    {
+        "core_mini_axi_sim_cocotb_slow": {
+            "hdl_toplevel": "CoreMiniAxi",
+            "size": "large",
+            "testcases": CORE_MINI_AXI_SIM_TESTCASES,
+        },
+        "rvv_core_mini_axi_sim_cocotb_slow": {
+            "hdl_toplevel": "RvvCoreMiniAxi",
+            "size": "enormous",
+            "testcases": RVV_CORE_MINI_AXI_SIM_TESTCASES,
+        },
+    },
     srcs = ["core_mini_axi_sim.py"],
     data = COCOTB_TEST_BINARY_TARGETS,
-    hdl_toplevel = "CoreMiniAxi",
     shard_count = 8,
     targets = [
         "verilator",
         "vcs",
     ],
     test_args = ["+CLOCK_NS=2.0"],
-    testcases = CORE_MINI_AXI_SIM_TESTCASES,
-    deps = CORE_MINI_AXI_SIM_DEPS,
-)
-
-coralflow_test(
-    name = "rvv_core_mini_axi_sim_cocotb_slow",
-    size = "enormous",
-    srcs = ["core_mini_axi_sim.py"],
-    data = COCOTB_TEST_BINARY_TARGETS,
-    hdl_toplevel = "RvvCoreMiniAxi",
-    shard_count = 8,
-    targets = [
-        "verilator",
-        "vcs",
-    ],
-    test_args = ["+CLOCK_NS=2.0"],
-    testcases = RVV_CORE_MINI_AXI_SIM_TESTCASES,
     deps = CORE_MINI_AXI_SIM_DEPS,
 )
 
