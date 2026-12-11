@@ -441,6 +441,7 @@ coralflow_test(
             "rvv_vill_loop_trap_test",
             "rvv_vill_trap_squashed_load_test",
             "rvv_vstart_forwarding_squash_test",
+            "rvv_vstart_special_test",
             "rvv_vstart_vmv_scalar_test",
             "rvv_vstart_vset_test",
             "vill_test",

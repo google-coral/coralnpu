@@ -97,8 +97,9 @@ module rvv_backend_decode_unit_ari
   logic                           check_vl_not_0;
   logic                           check_vstart_sle_vl;
   logic                           check_frm;
-  logic   [`UOP_INDEX_WIDTH-1:0]  uop_vstart;         
-  logic   [`UOP_INDEX_WIDTH-1:0]  uop_index_max;         
+  logic   [`UOP_INDEX_WIDTH-1:0]  uop_vstart;
+  logic   [`VSTART_WIDTH:0]       uop_vstart_raw;
+  logic   [`UOP_INDEX_WIDTH-1:0]  uop_index_max;
 
   logic                           force_vma_agnostic; 
   logic                           force_vta_agnostic; 
@@ -3945,25 +3946,12 @@ module rvv_backend_decode_unit_ari
         endcase
       end
 
+      `ifdef ZVT_ON
       OPMVX: begin
         case(inst_funct6)
           VWRXUNARY0: begin
             case(vs2_opcode)
-            `ifdef ZVT_ON
-              VTZERO,
-            `endif
-              VMV_S_X: evstart = 'b0;
-            endcase
-          end
-        endcase
-      end
-
-      `ifdef ZVE32F_ON
-      OPFVF: begin
-        case(inst_funct6)
-          VWRFUNARY0: begin
-            case(vs2_opcode)
-              VFMV_S_F: evstart = 'b0;
+              VTZERO: evstart = 'b0;
             endcase
           end
         endcase
@@ -4043,7 +4031,7 @@ module rvv_backend_decode_unit_ari
         case(inst_funct6)
           VWRXUNARY0: begin
             if(vs2_opcode==VMV_S_X) begin
-              evl = 'b1;
+              evl = (|csr_vl) ? (`VL_WIDTH)'('d1) : 'b0;
             end
           end
         endcase
@@ -4054,7 +4042,7 @@ module rvv_backend_decode_unit_ari
         case(inst_funct6)
           VWRFUNARY0: begin
             if(vs2_opcode==VFMV_S_F) begin
-              evl = 'b1;
+              evl = (|csr_vl) ? (`VL_WIDTH)'('d1) : 'b0;
             end
           end
         endcase
@@ -4137,29 +4125,44 @@ module rvv_backend_decode_unit_ari
 
 // get the start number of uop_index
   always_comb begin
+    uop_vstart_raw = 'b0;
     if((inst_funct6==VWRXUNARY0)&(inst_funct3==OPMVV)&(vs1_opcode==VMV_X_S)) begin
+      uop_vstart = 'b0;
+    end
+    else if((inst_funct6==VWRXUNARY0)&(inst_funct3==OPMVX)&(vs2_opcode==VMV_S_X)) begin
       uop_vstart = 'b0;
     end
    `ifdef ZVE32F_ON
     else if((inst_funct6==VWRFUNARY0)&(inst_funct3==OPFVV)&(vs1_opcode==VFMV_F_S)) begin
       uop_vstart = 'b0;
     end
+    else if((inst_funct6==VWRFUNARY0)&(inst_funct3==OPFVF)&(vs2_opcode==VFMV_S_F)) begin
+      uop_vstart = 'b0;
+    end
     `endif
     else begin
       case(eew_max)
         EEW8: begin
-          uop_vstart = (`UOP_INDEX_WIDTH)'(evstart[$clog2(`VLENB) +: `UOP_INDEX_WIDTH_ALU]);
+          uop_vstart_raw = evstart >> $clog2(`VLENB);
         end
         EEW16: begin
-          uop_vstart = (`UOP_INDEX_WIDTH)'(evstart[$clog2(`VLENH) +: `UOP_INDEX_WIDTH_ALU]);
+          uop_vstart_raw = evstart >> $clog2(`VLENH);
         end
         EEW32: begin
-          uop_vstart = (`UOP_INDEX_WIDTH)'(evstart[$clog2(`VLENW) +: `UOP_INDEX_WIDTH_ALU]);
+          uop_vstart_raw = evstart >> $clog2(`VLENW);
         end
         default: begin
-          uop_vstart = 'b0;
+          uop_vstart_raw = 'b0;
         end
       endcase
+      // Clamp to uop_index_max so instructions with vstart >= evl (or vstart
+      // past a REDUCE_LMUL-shrunk uop range) still emit a single no-op uop
+      // rather than emitting zero uops and deadlocking decode_ctrl.
+      if (uop_vstart_raw > (`VSTART_WIDTH+1)'(uop_index_max)) begin
+        uop_vstart = uop_index_max;
+      end else begin
+        uop_vstart = uop_vstart_raw[`UOP_INDEX_WIDTH-1:0];
+      end
     end
   end
 

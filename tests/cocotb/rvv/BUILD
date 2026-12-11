@@ -140,6 +140,9 @@ template_rule(
         "rvv_mask_tail_test": {
             "srcs": ["rvv_mask_tail_test.S"],
         },
+        "rvv_vstart_special_test": {
+            "srcs": ["rvv_vstart_special_test.cc"],
+        },
     },
 )
 
@@ -163,6 +166,7 @@ filegroup(
         "rvv_vstart_forwarding_squash_test.elf",
         "rvv_vstart_pipeline_test.elf",
         "rvv_vstart_rob_test.elf",
+        "rvv_vstart_special_test.elf",
         "rvv_vstart_trap_flush_test.elf",
         "rvv_vstart_vmv_scalar_test.elf",
         "rvv_vstart_vset_test.elf",

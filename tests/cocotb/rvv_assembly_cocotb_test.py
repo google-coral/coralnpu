@@ -2957,5 +2957,134 @@ async def core_mini_vslide_unsigned_offset_test(fixture):
         )
 
 
+@coralflow_test
+async def core_mini_rvv_vstart_special_test(fixture):
+    """Test RVV 1.0 vstart special behaviors."""
+    r = runfiles.Create()
+    elf_path = r.Rlocation(
+        "coralnpu_hw/tests/cocotb/rvv/rvv_vstart_special_test.elf"
+    )
+    failures = []
+
+    async def run_subcase(tid: int, timeout_cycles: int = 5000):
+        await fixture.load_elf_and_lookup_symbols(
+            elf_path,
+            ["test_id", "result_words"],
+        )
+        await fixture.write_word("test_id", tid)
+        try:
+            await fixture.run_to_halt(timeout_cycles=timeout_cycles)
+        except Exception as exc:
+            return None, f"HUNG/TIMEOUT ({exc})"
+        words = (await fixture.read("result_words", 128)).view(np.uint32)
+        return words, None
+
+    # Case 1: vmv.s.x, vmv.x.s, and vfmv.s.f (RVV 1.0 §16.1–16.2).
+    w, err = await run_subcase(1)
+    if err:
+        failures.append(f"Case 1 (scalar moves): {err}")
+    else:
+        for label, base in (
+            ("1a vmv.s.x (e32,m1,vl=4,vstart=4)", 0),
+            ("1b vmv.s.x (e32,m1,vl=2,vstart=2)", 3),
+            ("1c vmv.s.x (e32,m1,vl=4,vstart=1)", 6),
+            ("1d vmv.s.x (e32,m1,vl=0,vstart=0)", 9),
+            ("1e vmv.x.s (e32,m1,vl=4,vstart=4)", 12),
+            ("1f vmv.x.s (e32,m1,vl=0,vstart=0)", 15),
+            ("1g vfmv.s.f (e32,m1,vl=4,vstart=4)", 18),
+            ("1h vfmv.s.f (e32,m1,vl=4,vstart=1)", 21),
+            ("1i vfmv.s.f (e32,m1,vl=0,vstart=0)", 24),
+        ):
+            elem, pvs, traps = int(w[base]), int(w[base + 1]), int(w[base + 2])
+            if elem != 0x22222222 or pvs != 0 or traps != 0:
+                failures.append(
+                    f"Case {label}: got val={hex(elem)} post_vstart={pvs} "
+                    f"traps={traps} (expected 0x22222222, 0, 0)"
+                )
+
+    # Case 2: Whole-register load/store with vstart >= evl (RVV 1.0 §7.9 no-op).
+    w, err = await run_subcase(2)
+    if err:
+        failures.append(f"Case 2 (vl1re32.v / vs1r.v): {err}")
+    else:
+        e2a, pvs2a, t2a = int(w[0]), int(w[1]), int(w[2])
+        if e2a != 0x22222222 or pvs2a != 0 or t2a != 0:
+            failures.append(
+                f"Case 2a (vl1re32.v vstart=4, evl=4): got v8[0]={hex(e2a)} "
+                f"post_vstart={pvs2a} traps={t2a} (expected 0x22222222, 0, 0)"
+            )
+        e2b, pvs2b, t2b = int(w[3]), int(w[4]), int(w[5])
+        if e2b != 0x55555555 or pvs2b != 0 or t2b != 0:
+            failures.append(
+                f"Case 2b (vs1r.v vstart=16, evl=16): got dst[0]={hex(e2b)} "
+                f"post_vstart={pvs2b} traps={t2b} (expected 0x55555555, 0, 0)"
+            )
+
+    # Case 3: Whole-register move with vstart >= evl (RVV 1.0 §16.6 no-op).
+    w, err = await run_subcase(3)
+    if err:
+        failures.append(f"Case 3 (vmv1r.v / vmv2r.v): {err}")
+    else:
+        e3a, pvs3a, t3a = int(w[0]), int(w[1]), int(w[2])
+        if e3a != 0x22222222 or pvs3a != 0 or t3a != 0:
+            failures.append(
+                f"Case 3a (vmv1r.v vstart=4, evl=4): got v8[0]={hex(e3a)} "
+                f"post_vstart={pvs3a} traps={t3a} (expected 0x22222222, 0, 0)"
+            )
+        e3b8, e3b9, pvs3b, t3b = int(w[3]), int(w[4]), int(w[5]), int(w[6])
+        if (e3b8 != 0x22222222 or e3b9 != 0x44444444 or pvs3b != 0
+                or t3b != 0):
+            failures.append(
+                f"Case 3b (vmv2r.v vstart=32, evl=8): got v8[0]={hex(e3b8)} "
+                f"v9[0]={hex(e3b9)} post_vstart={pvs3b} traps={t3b} "
+                f"(expected 0x22222222, 0x44444444, 0, 0)"
+            )
+
+    # Case 4: vadd.vv with vstart == VLMAX-1, vstart == VLMAX, and vstart == 32.
+    w, err = await run_subcase(4)
+    if err:
+        failures.append(f"Case 4 (vadd.vv vstart >= VLMAX): {err}")
+    else:
+        v4a = [int(w[i]) for i in range(4)]
+        pvs4a, t4a = int(w[4]), int(w[5])
+        if v4a != [1, 1, 1, 5] or pvs4a != 0 or t4a != 0:
+            failures.append(
+                f"Case 4a (vadd.vv vstart=3 < VLMAX): got v8={v4a} "
+                f"post_vstart={pvs4a} traps={t4a} (expected [1, 1, 1, 5], 0, 0)"
+            )
+        v4b = [int(w[i]) for i in range(6, 10)]
+        pvs4b, t4b = int(w[10]), int(w[11])
+        if v4b != [0x11111111] * 4 or pvs4b != 0 or t4b != 0:
+            failures.append(
+                f"Case 4b (vadd.vv vstart=4 == VLMAX): got v8={[hex(x) for x in v4b]} "
+                f"post_vstart={pvs4b} traps={t4b} (expected all 0x11111111, 0, 0)"
+            )
+        e4c8, e4c9, pvs4c, t4c = int(w[12]), int(w[13]), int(w[14]), int(w[15])
+        if (e4c8 != 0x11111111 or e4c9 != 0x22222222 or pvs4c != 0
+                or t4c != 0):
+            failures.append(
+                f"Case 4c (vadd.vv e32,m2,vl=8,vstart=32): got v8[0]={hex(e4c8)} "
+                f"v9[0]={hex(e4c9)} post_vstart={pvs4c} traps={t4c} "
+                f"(expected 0x11111111, 0x22222222, 0, 0)"
+            )
+
+    # Case 5: Legal vadd.vv with vl <= vstart < VLMAX under REDUCE_LMUL=1.
+    w, err = await run_subcase(5)
+    if err:
+        failures.append(f"Case 5 (legal e32,m2,vl=2,vstart=5 vadd.vv): {err}")
+    else:
+        e5_8, e5_9, pvs5, t5 = int(w[0]), int(w[1]), int(w[2]), int(w[3])
+        if (e5_8 != 0x55555555 or e5_9 != 0x66666666 or pvs5 != 0 or t5 != 0):
+            failures.append(
+                f"Case 5 (legal e32,m2,vl=2,vstart=5 vadd.vv): got "
+                f"v8[0]={hex(e5_8)} v9[0]={hex(e5_9)} post_vstart={pvs5} "
+                f"traps={t5} (expected 0x55555555, 0x66666666, 0, 0)"
+            )
+
+    assert not failures, "RVV vstart special failures:\n  " + "\n  ".join(
+        failures
+    )
+
+
 if __name__ == "__main__":
     coralflow_main()
