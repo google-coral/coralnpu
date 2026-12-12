@@ -477,6 +477,7 @@ autogen_scm_info(name = "CoralNPUScmInfo")
 chisel_library(
     name = "coralnpu_base",
     srcs = [
+        "CsrAddress.scala",
         "Interfaces.scala",
         "Library.scala",
         "Parameters.scala",
