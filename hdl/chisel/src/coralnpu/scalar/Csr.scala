@@ -14,7 +14,7 @@
 
 package coralnpu
 
-import common.{MakeInvalid, MakeValid, MuxUpTo1H}
+import common.{BitWidthForInt, MakeInvalid, MakeValid, MuxUpTo1H}
 import chisel3._
 import chisel3.util._
 import coralnpu.float.CsrFloatIO
@@ -22,7 +22,7 @@ import coralnpu.float.CsrFloatIO
 class CsrRvvIO(p: Parameters) extends Bundle {
   // To Csr from RvvCore
   val vstart = Input(UInt(log2Ceil(p.rvvVlen).W))
-  val vl     = Input(UInt(log2Ceil(p.rvvVlen + 1).W))
+  val vl     = Input(UInt(BitWidthForInt(p.rvvVlen)))
   val vtype  = Input(UInt(p.xlen.W))
   val vxrm   = Input(UInt(2.W))
   val vxsat  = Input(Bool())
@@ -216,7 +216,7 @@ object DebugCause extends ChiselEnum {
 }
 
 class CsrCounters(p: Parameters) extends Bundle {
-  val nRetired = UInt(log2Ceil(p.retirementLanes + 1).W)
+  val nRetired = UInt(BitWidthForInt(p.retirementLanes))
 }
 
 class CsrBruIO(p: Parameters) extends Bundle {
