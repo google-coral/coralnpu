@@ -399,17 +399,23 @@ object LsuUOp {
       // By placing the multiplier directly on (vl_raw * rawSegMult) << shift_eew BEFORE muxing
       // special cases (mask/whole-reg/tile where segMultiplier == 1), the multiplier runs in
       // parallel with DispatchV2 decoding cmd.op.
-      val normalStartCell =
-        ((vstart * rawSegMult) << shift_eew).pad(result.ctrWidth)(result.ctrWidth - 1, 0)
-      val normalEndCell =
+      // Saturate start cell counts to nCells instead of truncating to ctrWidth,
+      // so large vstart values (e.g. vstart=64 at EEW=32 -> 256) cannot wrap
+      // modulo 2^ctrWidth and issue spurious memory accesses.
+      def satStartCell(raw: UInt): UInt = {
+        val nCellsU = result.nCells.U(result.ctrWidth.W)
+        Mux(raw >= nCellsU, nCellsU, raw.pad(result.ctrWidth)(result.ctrWidth - 1, 0))
+      }
+
+      val normalStartCell = satStartCell((vstart * rawSegMult) << shift_eew)
+      val normalEndCell   =
         ((vl_raw * rawSegMult) << shift_eew).pad(result.ctrWidth)(result.ctrWidth - 1, 0)
 
       val vecStartCell = MuxCase(
         normalStartCell,
         Seq(
-          (isMask || isWholeReg) -> (vstart << shift_eew)
-            .pad(result.ctrWidth)(result.ctrWidth - 1, 0),
-          isTile -> (vstart << shift_tile).pad(result.ctrWidth)(result.ctrWidth - 1, 0)
+          (isMask || isWholeReg) -> satStartCell(vstart << shift_eew),
+          isTile                 -> satStartCell(vstart << shift_tile)
         )
       )
       val vecEndCell = MuxCase(
@@ -1472,8 +1478,9 @@ class LsuSuperSlot(p: Parameters) extends Module {
       val (cellsInitState, cellIsActive) = {
         val pairs = (0 until nCells).map { i =>
           val isUnreachable = i.U >= uop.unreachableCell
-          val isPreStart    = uop.startCell.map(i.U < _).getOrElse(false.B)
-          val isTail        = !isUnreachable && uop.endCell.map(i.U >= _).getOrElse(false.B)
+          val isPreStart    = !isUnreachable && uop.startCell.map(i.U < _).getOrElse(false.B)
+          val isTail        =
+            !isUnreachable && !isPreStart && uop.endCell.map(i.U >= _).getOrElse(false.B)
 
           val state = MuxUpTo1H(
             activeState,

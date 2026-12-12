@@ -283,10 +283,14 @@ void RunTestScalarMoves() {
   result_words[26] = trap_count;
 }
 
-// Test 2: Whole-register load/store with vstart >= evl (RVV 1.0 §7.9 no-op).
+// Test 2: Whole-register and unit-stride load/store with vstart >= evl/vl (RVV 1.0 §5.4, §7.9).
 // result_words layout:
-//   [0..2]: 2a vl1re32.v vstart=4 (evl=4):  v8[0], post_vstart, traps
-//   [3..5]: 2b vs1r.v    vstart=16 (evl=16): dst_buf[0], post_vstart, traps
+//   [0..2]:   2a vl1re32.v vstart=4 (evl=4):               v8[0], post_vstart, traps
+//   [3..5]:   2b vs1r.v    vstart=16 (evl=16):             dst_buf[0], post_vstart, traps
+//   [6..8]:   2c vl1re32.v vstart=5 (> evl=4):             v8[0], post_vstart, traps
+//   [9..11]:  2d vl1re32.v vstart=64, unmapped addr:       v8[0], post_vstart, traps
+//   [12..14]: 2e vle32.v   e32,m1,vl=2,vstart=3:           v8[0], post_vstart, traps
+//   [15..17]: 2f vle32.v   e32,m1,vl=4,vstart=64,unmapped: v8[0], post_vstart, traps
 void RunTestWholeRegLdSt() {
   uint32_t out_elem = 0;
   uint32_t post_vs  = 0;
@@ -328,6 +332,85 @@ void RunTestWholeRegLdSt() {
   result_words[3] = dst_buf[0];
   result_words[4] = post_vs;
   result_words[5] = trap_count;
+
+  // 2c: vl1re32.v with vstart=5 (> evl=4) must not assert/deadlock in Lsu.
+  ClearTrapState();
+  asm volatile(
+      "li t0, 4 \n\t"
+      "vsetvli x0, t0, e32, m1, ta, ma \n\t"
+      "li t1, 0x22222222 \n\t"
+      "vmv.v.x v8, t1 \n\t"
+      "li t1, 5 \n\t"
+      "csrw vstart, t1 \n\t"
+      "vl1re32.v v8, (%[ptr]) \n\t"
+      "csrr %[pvs], vstart \n\t"
+      "vmv.x.s %[elem], v8 \n\t"
+      : [elem] "=&r"(out_elem), [pvs] "=&r"(post_vs)
+      : [ptr] "r"(mem_buf)
+      : "t0", "t1", "v8", "vl", "vtype", "memory");
+  result_words[6] = out_elem;
+  result_words[7] = post_vs;
+  result_words[8] = trap_count;
+
+  // 2d: vl1re32.v with vstart=64 (>= evl=4) on an unmapped address must not
+  //     wrap startCell modulo 256 or issue a faulting bus read.
+  ClearTrapState();
+  asm volatile(
+      "li t0, 4 \n\t"
+      "vsetvli x0, t0, e32, m1, ta, ma \n\t"
+      "li t1, 0x22222222 \n\t"
+      "vmv.v.x v8, t1 \n\t"
+      "li t1, 64 \n\t"
+      "csrw vstart, t1 \n\t"
+      "vl1re32.v v8, (%[ptr]) \n\t"
+      "csrr %[pvs], vstart \n\t"
+      "vmv.x.s %[elem], v8 \n\t"
+      : [elem] "=&r"(out_elem), [pvs] "=&r"(post_vs)
+      : [ptr] "r"(reinterpret_cast<const uint32_t *>(0xA0000000U))
+      : "t0", "t1", "v8", "vl", "vtype", "memory");
+  result_words[9]  = out_elem;
+  result_words[10] = post_vs;
+  result_words[11] = trap_count;
+
+  // 2e: vle32.v with e32,m1,vl=2,vstart=3 (endCell=8 < startCell=12 < unreachableCell=16)
+  //     must not overlap isPreStart and isTail in MuxUpTo1H.
+  ClearTrapState();
+  asm volatile(
+      "li t0, 2 \n\t"
+      "vsetvli x0, t0, e32, m1, ta, ma \n\t"
+      "li t1, 0x22222222 \n\t"
+      "vmv.v.x v8, t1 \n\t"
+      "li t1, 3 \n\t"
+      "csrw vstart, t1 \n\t"
+      "vle32.v v8, (%[ptr]) \n\t"
+      "csrr %[pvs], vstart \n\t"
+      "vmv.x.s %[elem], v8 \n\t"
+      : [elem] "=&r"(out_elem), [pvs] "=&r"(post_vs)
+      : [ptr] "r"(mem_buf)
+      : "t0", "t1", "v8", "vl", "vtype", "memory");
+  result_words[12] = out_elem;
+  result_words[13] = post_vs;
+  result_words[14] = trap_count;
+
+  // 2f: vle32.v with e32,m1,vl=4,vstart=64 on an unmapped address must not wrap
+  //     normalStartCell modulo 256 or issue a faulting bus read.
+  ClearTrapState();
+  asm volatile(
+      "li t0, 4 \n\t"
+      "vsetvli x0, t0, e32, m1, ta, ma \n\t"
+      "li t1, 0x22222222 \n\t"
+      "vmv.v.x v8, t1 \n\t"
+      "li t1, 64 \n\t"
+      "csrw vstart, t1 \n\t"
+      "vle32.v v8, (%[ptr]) \n\t"
+      "csrr %[pvs], vstart \n\t"
+      "vmv.x.s %[elem], v8 \n\t"
+      : [elem] "=&r"(out_elem), [pvs] "=&r"(post_vs)
+      : [ptr] "r"(reinterpret_cast<const uint32_t *>(0xA0000000U))
+      : "t0", "t1", "v8", "vl", "vtype", "memory");
+  result_words[15] = out_elem;
+  result_words[16] = post_vs;
+  result_words[17] = trap_count;
 }
 
 // Test 3: Whole-register move (vmv1r.v, vmv2r.v) with vstart >= evl (RVV 1.0 §16.6 no-op).

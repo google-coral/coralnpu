@@ -3019,6 +3019,18 @@ async def core_mini_rvv_vstart_special_test(fixture):
                 f"Case 2b (vs1r.v vstart=16, evl=16): got dst[0]={hex(e2b)} "
                 f"post_vstart={pvs2b} traps={t2b} (expected 0x55555555, 0, 0)"
             )
+        for label, base in (
+            ("2c (vl1re32.v vstart=5 > evl)", 6),
+            ("2d (vl1re32.v vstart=64, unmapped addr)", 9),
+            ("2e (vle32.v vl=2, vstart=3)", 12),
+            ("2f (vle32.v vl=4, vstart=64, unmapped addr)", 15),
+        ):
+            elem, pvs, traps = int(w[base]), int(w[base + 1]), int(w[base + 2])
+            if elem != 0x22222222 or pvs != 0 or traps != 0:
+                failures.append(
+                    f"Case {label}: got v8[0]={hex(elem)} "
+                    f"post_vstart={pvs} traps={traps} (expected 0x22222222, 0, 0)"
+                )
 
     # Case 3: Whole-register move with vstart >= evl (RVV 1.0 §16.6 no-op).
     w, err = await run_subcase(3)
