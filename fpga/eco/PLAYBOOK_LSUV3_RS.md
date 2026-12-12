@@ -135,7 +135,7 @@ Inside `class LsuV3`, update three spots:
 Run the Chisel decode/LSU interlock tests as a fast sanity check:
 
 ```bash
-bazel test //hdl/chisel/src/coralnpu:coralnpu_decode_tests
+bazel test //hdl/chisel/src/coralnpu:coralnpu_decode_tests //hdl/chisel/src/coralnpu:coralnpu_dispatch_tests
 ```
 
 ## Step 3: Re-emit the Chisel Subsystem SystemVerilog

@@ -275,18 +275,25 @@ chisel_test(
     size = "medium",
     srcs = [
         "scalar/DecodeTest.scala",
-        "scalar/DispatchBranchAlignTest.scala",
-        "scalar/DispatchLsuInterlockTest.scala",
-        "scalar/DispatchRvvInterlockTest.scala",
-        "scalar/DispatchScoreboardTest.scala",
-        "scalar/DispatchTestUtils.scala",
+    ],
+    deps = [
+        ":coralnpu_base",
+        ":coralnpu_float",
+        ":coralnpu_scalar",
+    ],
+)
+
+chisel_test(
+    name = "coralnpu_dispatch_tests",
+    size = "medium",
+    srcs = [
+        "scalar/DispatchSpec.scala",
     ],
     deps = [
         ":coralnpu_base",
         ":coralnpu_float",
         ":coralnpu_rvv",
         ":coralnpu_scalar",
-        "//hdl/chisel/src/common:testing",
     ],
 )
 
