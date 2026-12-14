@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-load("@bazel_skylib//rules:common_settings.bzl", "string_list_flag")
+load("@bazel_skylib//rules:common_settings.bzl", "bool_flag", "string_list_flag")
 load("@coralnpu_host_cpus//:defs.bzl", "ACTION_JOBS", "VERILATOR_THREADS")
 load("@coralnpu_hw//third_party/python:requirements.bzl", "requirement")
 load("@internal_check//:status.bzl", internal_exists = "FOLDER_EXISTS")
@@ -663,18 +663,29 @@ template_rule(
     ]
 ]
 
-DDR_CORES = [
-    "//internal/fpga/ip/ddr4:ddr4.core",
-    "//internal/fpga/ip/ddr4_phy:ddr4_phy.core",
-] if internal_exists else [
+# Optional flag to force the lightweight DDR4 stub even when internal/ is
+# checked out (useful for fast stub-only elaboration or CI-equivalent builds).
+bool_flag(
+    name = "ddr4_stub",
+    build_setting_default = False,
+)
+
+config_setting(
+    name = "use_ddr4_stub",
+    flag_values = {":ddr4_stub": "true"},
+)
+
+DDR_CORES = select({
+    ":use_ddr4_stub": ["//fpga/ip/ddr4_stub:ddr4_stub.core"],
+    "//conditions:default": ["//internal/fpga/ip/ddr4:ddr4.core"],
+}) if internal_exists else [
     "//fpga/ip/ddr4_stub:ddr4_stub.core",
 ]
 
-DDR_SRCS = [
-    "//internal/fpga/ip/ddr4:elf_files",
-    "//internal/fpga/ip/ddr4:rtl_files",
-    "//internal/fpga/ip/ddr4_phy:rtl_files",
-] if internal_exists else [
+DDR_SRCS = select({
+    ":use_ddr4_stub": ["//fpga/ip/ddr4_stub:rtl_files"],
+    "//conditions:default": ["//internal/fpga/ip/ddr4:rtl_files"],
+}) if internal_exists else [
     "//fpga/ip/ddr4_stub:rtl_files",
 ]
 

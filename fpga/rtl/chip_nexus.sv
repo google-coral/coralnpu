@@ -101,9 +101,12 @@ module chip_nexus #(
   logic c0_init_calib_complete;
   logic c0_ddr4_ui_clk;
   logic c0_ddr4_ui_clk_sync_rst;
+  logic c0_ddr4_aresetn;
+  logic c0_ddr4_interrupt;
 
   assign ddr_ui_clk = c0_ddr4_ui_clk;
   assign ddr_ui_clk_sync_rst = c0_ddr4_ui_clk_sync_rst;
+  assign ddr_cal_complete_o = c0_init_calib_complete;
 
   //================================================================
   //== STARTUPE3 Primitive for reliable FPGA startup
@@ -171,184 +174,249 @@ module chip_nexus #(
       .T (~sda_en)
   );
 
-  assign ddr_cal_complete_o = c0_init_calib_complete;
-  logic dbg_clk;
-  logic [63:0] dbg_rd_data_cmp;
-  logic [63:0] dbg_expected_data;
-  logic [2:0] dbg_cal_seq;
-  logic [31:0] dbg_cal_seq_cnt;
-  logic [7:0] dbg_cal_seq_rd_cnt;
-  logic dbg_rd_valid;
-  logic [5:0] dbg_cmp_byte;
-  logic [63:0] dbg_rd_data;
-  logic [15:0] dbg_cplx_config;
-  logic [1:0] dbg_cplx_status;
-  logic [27:0] dbg_io_address;
-  logic dbg_pllGate;
-  logic [19:0] dbg_phy2clb_fixdly_rdy_low;
-  logic [19:0] dbg_phy2clb_fixdly_rdy_upp;
-  logic [19:0] dbg_phy2clb_phy_rdy_low;
-  logic [19:0] dbg_phy2clb_phy_rdy_upp;
-  logic [127:0] cal_r0_status;
-  logic [8:0] cal_post_status;
-  logic c0_ddr4_s_axi_ctrl_awvalid;
-  logic c0_ddr4_s_axi_ctrl_awready;
+  //================================================================
+  //== DDR4 Control (32-bit AXI4-Lite) and Memory (512-bit AXI4) Signals
+  //================================================================
+  logic                 c0_ddr4_s_axi_ctrl_awvalid;
+  logic                 c0_ddr4_s_axi_ctrl_awready;
   logic [AddrWidth-1:0] c0_ddr4_s_axi_ctrl_awaddr;
-  logic c0_ddr4_s_axi_ctrl_wvalid;
-  logic c0_ddr4_s_axi_ctrl_wready;
-  logic [31:0] c0_ddr4_s_axi_ctrl_wdata;
-  logic c0_ddr4_s_axi_ctrl_bvalid;
-  logic c0_ddr4_s_axi_ctrl_bready;
-  logic [1:0] c0_ddr4_s_axi_ctrl_bresp;
-  logic c0_ddr4_s_axi_ctrl_arvalid;
-  logic c0_ddr4_s_axi_ctrl_arready;
+  logic                 c0_ddr4_s_axi_ctrl_wvalid;
+  logic                 c0_ddr4_s_axi_ctrl_wready;
+  logic [         31:0] c0_ddr4_s_axi_ctrl_wdata;
+  logic                 c0_ddr4_s_axi_ctrl_bvalid;
+  logic                 c0_ddr4_s_axi_ctrl_bready;
+  logic [          1:0] c0_ddr4_s_axi_ctrl_bresp;
+  logic                 c0_ddr4_s_axi_ctrl_arvalid;
+  logic                 c0_ddr4_s_axi_ctrl_arready;
   logic [AddrWidth-1:0] c0_ddr4_s_axi_ctrl_araddr;
-  logic c0_ddr4_s_axi_ctrl_rvalid;
-  logic c0_ddr4_s_axi_ctrl_rready;
-  logic [31:0] c0_ddr4_s_axi_ctrl_rdata;
-  logic [1:0] c0_ddr4_s_axi_ctrl_rresp;
-  logic c0_ddr4_interrupt;
-  logic c0_ddr4_aresetn;
-  logic [0:0] c0_ddr4_s_axi_awid;
-  logic [33:0] c0_ddr4_s_axi_awaddr;
+  logic                 c0_ddr4_s_axi_ctrl_rvalid;
+  logic                 c0_ddr4_s_axi_ctrl_rready;
+  logic [         31:0] c0_ddr4_s_axi_ctrl_rdata;
+  logic [          1:0] c0_ddr4_s_axi_ctrl_rresp;
+
+  // SoC-side native 512-bit DDR4 AXI4 signals (declared before i_coralnpu_soc
+  // to avoid implicit single-bit wire declarations).
   logic [AddrWidth-1:0] soc_ddr_mem_axi_aw_bits_addr;
   logic [AddrWidth-1:0] soc_ddr_mem_axi_ar_bits_addr;
-  logic [7:0] c0_ddr4_s_axi_awlen;
-  logic [2:0] c0_ddr4_s_axi_awsize;
-  logic [1:0] c0_ddr4_s_axi_awburst;
-  logic [0:0] c0_ddr4_s_axi_awlock;
-  logic [3:0] c0_ddr4_s_axi_awcache;
-  logic [2:0] c0_ddr4_s_axi_awprot;
-  logic [3:0] c0_ddr4_s_axi_awqos;
-  logic c0_ddr4_s_axi_awvalid;
-  logic c0_ddr4_s_axi_awready;
-  logic [255:0] c0_ddr4_s_axi_wdata;
-  logic [31:0] c0_ddr4_s_axi_wstrb;
-  logic c0_ddr4_s_axi_wlast;
-  logic c0_ddr4_s_axi_wvalid;
-  logic c0_ddr4_s_axi_wready;
-  logic c0_ddr4_s_axi_bready;
-  logic [0:0] c0_ddr4_s_axi_bid;
-  logic [1:0] c0_ddr4_s_axi_bresp;
-  logic c0_ddr4_s_axi_bvalid;
-  logic [0:0] c0_ddr4_s_axi_arid;
-  logic [33:0] c0_ddr4_s_axi_araddr;
-  logic [7:0] c0_ddr4_s_axi_arlen;
-  logic [2:0] c0_ddr4_s_axi_arsize;
-  logic [1:0] c0_ddr4_s_axi_arburst;
-  logic [0:0] c0_ddr4_s_axi_arlock;
-  logic [3:0] c0_ddr4_s_axi_arcache;
-  logic [2:0] c0_ddr4_s_axi_arprot;
-  logic [3:0] c0_ddr4_s_axi_arqos;
-  logic c0_ddr4_s_axi_arvalid;
-  logic c0_ddr4_s_axi_arready;
-  logic c0_ddr4_s_axi_rready;
-  logic [0:0] c0_ddr4_s_axi_rid;
-  logic [255:0] c0_ddr4_s_axi_rdata;
-  logic [1:0] c0_ddr4_s_axi_rresp;
-  logic c0_ddr4_s_axi_rlast;
-  logic c0_ddr4_s_axi_rvalid;
-  logic [511:0] dbg_bus;
-  assign io_ddr_mem_axi_aw_ready = c0_ddr4_s_axi_awready;
-  assign io_ddr_mem_axi_ar_ready = c0_ddr4_s_axi_arready;
-  assign c0_ddr4_aresetn = ~c0_ddr4_ui_clk_sync_rst;
+  logic [          0:0] soc_ddr_mem_axi_aw_bits_id;
+  logic [          0:0] soc_ddr_mem_axi_b_bits_id;
+  logic [          0:0] soc_ddr_mem_axi_ar_bits_id;
+  logic [          0:0] soc_ddr_mem_axi_r_bits_id;
 
-  ddr_system_bd_ddr4_0_0 i_ddr4 (
-      .sys_rst(mig_sys_rst),
-      .c0_sys_clk_p(c0_sys_clk_p),
-      .c0_sys_clk_n(c0_sys_clk_n),
-      .c0_ddr4_act_n(c0_ddr4_act_n),
-      .c0_ddr4_adr(c0_ddr4_adr),
-      .c0_ddr4_ba(c0_ddr4_ba),
-      .c0_ddr4_bg(c0_ddr4_bg),
-      .c0_ddr4_cke(c0_ddr4_cke),
-      .c0_ddr4_odt(c0_ddr4_odt),
-      .c0_ddr4_cs_n(c0_ddr4_cs_n),
-      .c0_ddr4_ck_t(c0_ddr4_ck_t),
-      .c0_ddr4_ck_c(c0_ddr4_ck_c),
-      .c0_ddr4_reset_n(c0_ddr4_reset_n),
-      .c0_ddr4_parity(c0_ddr4_parity),
-      .c0_ddr4_dq(c0_ddr4_dq),
-      .c0_ddr4_dqs_c(c0_ddr4_dqs_c),
-      .c0_ddr4_dqs_t(c0_ddr4_dqs_t),
-      .c0_init_calib_complete(c0_init_calib_complete),
-      .c0_ddr4_ui_clk(c0_ddr4_ui_clk),
+  logic [         33:0] soc_axi_awaddr;
+  logic [          3:0] soc_axi_awid;
+  logic [          7:0] soc_axi_awlen;
+  logic [          2:0] soc_axi_awsize;
+  logic [          1:0] soc_axi_awburst;
+  logic [          0:0] soc_axi_awlock;
+  logic [          3:0] soc_axi_awcache;
+  logic [          2:0] soc_axi_awprot;
+  logic [          3:0] soc_axi_awqos;
+  logic                 soc_axi_awvalid;
+  logic                 soc_axi_awready;
+
+  logic [        511:0] soc_axi_wdata;
+  logic [         63:0] soc_axi_wstrb;
+  logic                 soc_axi_wlast;
+  logic                 soc_axi_wvalid;
+  logic                 soc_axi_wready;
+
+  logic [          3:0] soc_axi_bid;
+  logic [          1:0] soc_axi_bresp;
+  logic                 soc_axi_bvalid;
+  logic                 soc_axi_bready;
+
+  logic [         33:0] soc_axi_araddr;
+  logic [          3:0] soc_axi_arid;
+  logic [          7:0] soc_axi_arlen;
+  logic [          2:0] soc_axi_arsize;
+  logic [          1:0] soc_axi_arburst;
+  logic [          0:0] soc_axi_arlock;
+  logic [          3:0] soc_axi_arcache;
+  logic [          2:0] soc_axi_arprot;
+  logic [          3:0] soc_axi_arqos;
+  logic                 soc_axi_arvalid;
+  logic                 soc_axi_arready;
+
+  logic [          3:0] soc_axi_rid;
+  logic [        511:0] soc_axi_rdata;
+  logic [          1:0] soc_axi_rresp;
+  logic                 soc_axi_rlast;
+  logic                 soc_axi_rvalid;
+  logic                 soc_axi_rready;
+
+  // DDR4 subsystem S_AXI_MEM (512-bit, 34-bit addr, 4-bit ID)
+  logic [          3:0] ddr4_s_axi_awid;
+  logic [         33:0] ddr4_s_axi_awaddr;
+  logic [          7:0] ddr4_s_axi_awlen;
+  logic [          2:0] ddr4_s_axi_awsize;
+  logic [          1:0] ddr4_s_axi_awburst;
+  logic [          0:0] ddr4_s_axi_awlock;
+  logic [          3:0] ddr4_s_axi_awcache;
+  logic [          2:0] ddr4_s_axi_awprot;
+  logic [          3:0] ddr4_s_axi_awqos;
+  logic                 ddr4_s_axi_awvalid;
+  logic                 ddr4_s_axi_awready;
+  logic [        511:0] ddr4_s_axi_wdata;
+  logic [         63:0] ddr4_s_axi_wstrb;
+  logic                 ddr4_s_axi_wlast;
+  logic                 ddr4_s_axi_wvalid;
+  logic                 ddr4_s_axi_wready;
+  logic                 ddr4_s_axi_bready;
+  logic [          3:0] ddr4_s_axi_bid;
+  logic [          1:0] ddr4_s_axi_bresp;
+  logic                 ddr4_s_axi_bvalid;
+  logic [          3:0] ddr4_s_axi_arid;
+  logic [         33:0] ddr4_s_axi_araddr;
+  logic [          7:0] ddr4_s_axi_arlen;
+  logic [          2:0] ddr4_s_axi_arsize;
+  logic [          1:0] ddr4_s_axi_arburst;
+  logic [          0:0] ddr4_s_axi_arlock;
+  logic [          3:0] ddr4_s_axi_arcache;
+  logic [          2:0] ddr4_s_axi_arprot;
+  logic [          3:0] ddr4_s_axi_arqos;
+  logic                 ddr4_s_axi_arvalid;
+  logic                 ddr4_s_axi_arready;
+  logic                 ddr4_s_axi_rready;
+  logic [          3:0] ddr4_s_axi_rid;
+  logic [        511:0] ddr4_s_axi_rdata;
+  logic [          1:0] ddr4_s_axi_rresp;
+  logic                 ddr4_s_axi_rlast;
+  logic                 ddr4_s_axi_rvalid;
+
+  assign io_ddr_mem_axi_aw_ready = ddr4_s_axi_awready;
+  assign io_ddr_mem_axi_ar_ready = ddr4_s_axi_arready;
+
+  // Adapt 1-bit SoC AXI ID to 4-bit S_AXI_MEM ID cleanly.
+  assign soc_axi_awid = {3'b0, soc_ddr_mem_axi_aw_bits_id};
+  assign soc_axi_arid = {3'b0, soc_ddr_mem_axi_ar_bits_id};
+  assign soc_ddr_mem_axi_b_bits_id = soc_axi_bid[0];
+  assign soc_ddr_mem_axi_r_bits_id = soc_axi_rid[0];
+  assign soc_axi_awaddr = 34'(soc_ddr_mem_axi_aw_bits_addr);
+  assign soc_axi_araddr = 34'(soc_ddr_mem_axi_ar_bits_addr);
+
+  //================================================================
+  //== Native 512-bit / 16 GiB ECC DDR4 Subsystem (Vivado BD or Stub)
+  //================================================================
+  ddr4_subsys_wrapper u_ddr4_subsys (
+      .sys_rst                (mig_sys_rst),
+      .C0_SYS_CLK_clk_p       (c0_sys_clk_p),
+      .C0_SYS_CLK_clk_n       (c0_sys_clk_n),
+      .C0_DDR4_act_n          (c0_ddr4_act_n),
+      .C0_DDR4_adr            (c0_ddr4_adr),
+      .C0_DDR4_ba             (c0_ddr4_ba),
+      .C0_DDR4_bg             (c0_ddr4_bg),
+      .C0_DDR4_cke            (c0_ddr4_cke),
+      .C0_DDR4_odt            (c0_ddr4_odt),
+      .C0_DDR4_cs_n           (c0_ddr4_cs_n),
+      .C0_DDR4_ck_t           (c0_ddr4_ck_t),
+      .C0_DDR4_ck_c           (c0_ddr4_ck_c),
+      .C0_DDR4_reset_n        (c0_ddr4_reset_n),
+      .C0_DDR4_par            (c0_ddr4_parity),
+      .C0_DDR4_dq             (c0_ddr4_dq),
+      .C0_DDR4_dqs_c          (c0_ddr4_dqs_c),
+      .C0_DDR4_dqs_t          (c0_ddr4_dqs_t),
+      .c0_init_calib_complete (c0_init_calib_complete),
+      .c0_ddr4_ui_clk         (c0_ddr4_ui_clk),
       .c0_ddr4_ui_clk_sync_rst(c0_ddr4_ui_clk_sync_rst),
-      .dbg_clk(dbg_clk),
-      .dbg_rd_data_cmp(dbg_rd_data_cmp),
-      .dbg_expected_data(dbg_expected_data),
-      .dbg_cal_seq(dbg_cal_seq),
-      .dbg_cal_seq_cnt(dbg_cal_seq_cnt),
-      .dbg_cal_seq_rd_cnt(dbg_cal_seq_rd_cnt),
-      .dbg_rd_valid(dbg_rd_valid),
-      .dbg_cmp_byte(dbg_cmp_byte),
-      .dbg_rd_data(dbg_rd_data),
-      .dbg_cplx_config(dbg_cplx_config),
-      .dbg_cplx_status(dbg_cplx_status),
-      .dbg_io_address(dbg_io_address),
-      .dbg_pllGate(dbg_pllGate),
-      .dbg_phy2clb_fixdly_rdy_low(dbg_phy2clb_fixdly_rdy_low),
-      .dbg_phy2clb_fixdly_rdy_upp(dbg_phy2clb_fixdly_rdy_upp),
-      .dbg_phy2clb_phy_rdy_low(dbg_phy2clb_phy_rdy_low),
-      .dbg_phy2clb_phy_rdy_upp(dbg_phy2clb_phy_rdy_upp),
-      .cal_r0_status(cal_r0_status),
-      .cal_post_status(cal_post_status),
-      .c0_ddr4_s_axi_ctrl_awvalid(c0_ddr4_s_axi_ctrl_awvalid),
-      .c0_ddr4_s_axi_ctrl_awready(c0_ddr4_s_axi_ctrl_awready),
-      .c0_ddr4_s_axi_ctrl_awaddr(c0_ddr4_s_axi_ctrl_awaddr[31:0]),
-      .c0_ddr4_s_axi_ctrl_wvalid(c0_ddr4_s_axi_ctrl_wvalid),
-      .c0_ddr4_s_axi_ctrl_wready(c0_ddr4_s_axi_ctrl_wready),
-      .c0_ddr4_s_axi_ctrl_wdata(c0_ddr4_s_axi_ctrl_wdata),
-      .c0_ddr4_s_axi_ctrl_bvalid(c0_ddr4_s_axi_ctrl_bvalid),
-      .c0_ddr4_s_axi_ctrl_bready(c0_ddr4_s_axi_ctrl_bready),
-      .c0_ddr4_s_axi_ctrl_bresp(c0_ddr4_s_axi_ctrl_bresp),
-      .c0_ddr4_s_axi_ctrl_arvalid(c0_ddr4_s_axi_ctrl_arvalid),
-      .c0_ddr4_s_axi_ctrl_arready(c0_ddr4_s_axi_ctrl_arready),
-      .c0_ddr4_s_axi_ctrl_araddr(c0_ddr4_s_axi_ctrl_araddr[31:0]),
-      .c0_ddr4_s_axi_ctrl_rvalid(c0_ddr4_s_axi_ctrl_rvalid),
-      .c0_ddr4_s_axi_ctrl_rready(c0_ddr4_s_axi_ctrl_rready),
-      .c0_ddr4_s_axi_ctrl_rdata(c0_ddr4_s_axi_ctrl_rdata),
-      .c0_ddr4_s_axi_ctrl_rresp(c0_ddr4_s_axi_ctrl_rresp),
-      .c0_ddr4_interrupt(c0_ddr4_interrupt),
-      .c0_ddr4_aresetn(c0_ddr4_aresetn),
-      .c0_ddr4_s_axi_awid(c0_ddr4_s_axi_awid),
-      .c0_ddr4_s_axi_awaddr(c0_ddr4_s_axi_awaddr),
-      .c0_ddr4_s_axi_awlen(c0_ddr4_s_axi_awlen),
-      .c0_ddr4_s_axi_awsize(c0_ddr4_s_axi_awsize),
-      .c0_ddr4_s_axi_awburst(c0_ddr4_s_axi_awburst),
-      .c0_ddr4_s_axi_awlock(c0_ddr4_s_axi_awlock),
-      .c0_ddr4_s_axi_awcache(c0_ddr4_s_axi_awcache),
-      .c0_ddr4_s_axi_awprot(c0_ddr4_s_axi_awprot),
-      .c0_ddr4_s_axi_awqos(c0_ddr4_s_axi_awqos),
-      .c0_ddr4_s_axi_awvalid(c0_ddr4_s_axi_awvalid),
-      .c0_ddr4_s_axi_awready(c0_ddr4_s_axi_awready),
-      .c0_ddr4_s_axi_wdata(c0_ddr4_s_axi_wdata),
-      .c0_ddr4_s_axi_wstrb(c0_ddr4_s_axi_wstrb),
-      .c0_ddr4_s_axi_wlast(c0_ddr4_s_axi_wlast),
-      .c0_ddr4_s_axi_wvalid(c0_ddr4_s_axi_wvalid),
-      .c0_ddr4_s_axi_wready(c0_ddr4_s_axi_wready),
-      .c0_ddr4_s_axi_bready(c0_ddr4_s_axi_bready),
-      .c0_ddr4_s_axi_bid(c0_ddr4_s_axi_bid),
-      .c0_ddr4_s_axi_bresp(c0_ddr4_s_axi_bresp),
-      .c0_ddr4_s_axi_bvalid(c0_ddr4_s_axi_bvalid),
-      .c0_ddr4_s_axi_arid(c0_ddr4_s_axi_arid),
-      .c0_ddr4_s_axi_araddr(c0_ddr4_s_axi_araddr),
-      .c0_ddr4_s_axi_arlen(c0_ddr4_s_axi_arlen),
-      .c0_ddr4_s_axi_arsize(c0_ddr4_s_axi_arsize),
-      .c0_ddr4_s_axi_arburst(c0_ddr4_s_axi_arburst),
-      .c0_ddr4_s_axi_arlock(c0_ddr4_s_axi_arlock),
-      .c0_ddr4_s_axi_arcache(c0_ddr4_s_axi_arcache),
-      .c0_ddr4_s_axi_arprot(c0_ddr4_s_axi_arprot),
-      .c0_ddr4_s_axi_arqos(c0_ddr4_s_axi_arqos),
-      .c0_ddr4_s_axi_arvalid(c0_ddr4_s_axi_arvalid),
-      .c0_ddr4_s_axi_arready(c0_ddr4_s_axi_arready),
-      .c0_ddr4_s_axi_rready(c0_ddr4_s_axi_rready),
-      .c0_ddr4_s_axi_rid(c0_ddr4_s_axi_rid),
-      .c0_ddr4_s_axi_rdata(c0_ddr4_s_axi_rdata),
-      .c0_ddr4_s_axi_rresp(c0_ddr4_s_axi_rresp),
-      .c0_ddr4_s_axi_rlast(c0_ddr4_s_axi_rlast),
-      .c0_ddr4_s_axi_rvalid(c0_ddr4_s_axi_rvalid),
-      .dbg_bus(dbg_bus)
+      .c0_ddr4_aresetn        (c0_ddr4_aresetn),
+      .c0_ddr4_interrupt      (c0_ddr4_interrupt),
+
+      // Direct 32-bit AXI4-Lite ECC control CSR interface
+      .S_AXI_CTRL_awvalid(c0_ddr4_s_axi_ctrl_awvalid),
+      .S_AXI_CTRL_awready(c0_ddr4_s_axi_ctrl_awready),
+      .S_AXI_CTRL_awaddr (c0_ddr4_s_axi_ctrl_awaddr[31:0]),
+      .S_AXI_CTRL_wvalid (c0_ddr4_s_axi_ctrl_wvalid),
+      .S_AXI_CTRL_wready (c0_ddr4_s_axi_ctrl_wready),
+      .S_AXI_CTRL_wdata  (c0_ddr4_s_axi_ctrl_wdata),
+      .S_AXI_CTRL_bvalid (c0_ddr4_s_axi_ctrl_bvalid),
+      .S_AXI_CTRL_bready (c0_ddr4_s_axi_ctrl_bready),
+      .S_AXI_CTRL_bresp  (c0_ddr4_s_axi_ctrl_bresp),
+      .S_AXI_CTRL_arvalid(c0_ddr4_s_axi_ctrl_arvalid),
+      .S_AXI_CTRL_arready(c0_ddr4_s_axi_ctrl_arready),
+      .S_AXI_CTRL_araddr (c0_ddr4_s_axi_ctrl_araddr[31:0]),
+      .S_AXI_CTRL_rvalid (c0_ddr4_s_axi_ctrl_rvalid),
+      .S_AXI_CTRL_rready (c0_ddr4_s_axi_ctrl_rready),
+      .S_AXI_CTRL_rdata  (c0_ddr4_s_axi_ctrl_rdata),
+      .S_AXI_CTRL_rresp  (c0_ddr4_s_axi_ctrl_rresp),
+
+      // S_AXI_MEM: 512-bit AXI4 SoC DDR memory port
+      .S_AXI_MEM_awid   (ddr4_s_axi_awid),
+      .S_AXI_MEM_awaddr (ddr4_s_axi_awaddr),
+      .S_AXI_MEM_awlen  (ddr4_s_axi_awlen),
+      .S_AXI_MEM_awsize (ddr4_s_axi_awsize),
+      .S_AXI_MEM_awburst(ddr4_s_axi_awburst),
+      .S_AXI_MEM_awlock (ddr4_s_axi_awlock),
+      .S_AXI_MEM_awcache(ddr4_s_axi_awcache),
+      .S_AXI_MEM_awprot (ddr4_s_axi_awprot),
+      .S_AXI_MEM_awqos  (ddr4_s_axi_awqos),
+      .S_AXI_MEM_awvalid(ddr4_s_axi_awvalid),
+      .S_AXI_MEM_awready(ddr4_s_axi_awready),
+      .S_AXI_MEM_wdata  (ddr4_s_axi_wdata),
+      .S_AXI_MEM_wstrb  (ddr4_s_axi_wstrb),
+      .S_AXI_MEM_wlast  (ddr4_s_axi_wlast),
+      .S_AXI_MEM_wvalid (ddr4_s_axi_wvalid),
+      .S_AXI_MEM_wready (ddr4_s_axi_wready),
+      .S_AXI_MEM_bready (ddr4_s_axi_bready),
+      .S_AXI_MEM_bid    (ddr4_s_axi_bid),
+      .S_AXI_MEM_bresp  (ddr4_s_axi_bresp),
+      .S_AXI_MEM_bvalid (ddr4_s_axi_bvalid),
+      .S_AXI_MEM_arid   (ddr4_s_axi_arid),
+      .S_AXI_MEM_araddr (ddr4_s_axi_araddr),
+      .S_AXI_MEM_arlen  (ddr4_s_axi_arlen),
+      .S_AXI_MEM_arsize (ddr4_s_axi_arsize),
+      .S_AXI_MEM_arburst(ddr4_s_axi_arburst),
+      .S_AXI_MEM_arlock (ddr4_s_axi_arlock),
+      .S_AXI_MEM_arcache(ddr4_s_axi_arcache),
+      .S_AXI_MEM_arprot (ddr4_s_axi_arprot),
+      .S_AXI_MEM_arqos  (ddr4_s_axi_arqos),
+      .S_AXI_MEM_arvalid(ddr4_s_axi_arvalid),
+      .S_AXI_MEM_arready(ddr4_s_axi_arready),
+      .S_AXI_MEM_rready (ddr4_s_axi_rready),
+      .S_AXI_MEM_rid    (ddr4_s_axi_rid),
+      .S_AXI_MEM_rdata  (ddr4_s_axi_rdata),
+      .S_AXI_MEM_rresp  (ddr4_s_axi_rresp),
+      .S_AXI_MEM_rlast  (ddr4_s_axi_rlast),
+      .S_AXI_MEM_rvalid (ddr4_s_axi_rvalid),
+
+      // S_AXI_SCRUB: 512-bit AXI4 ECC scrubber port (tied idle until scrubber is wired)
+      .S_AXI_SCRUB_awid   (1'b0),
+      .S_AXI_SCRUB_awaddr (34'b0),
+      .S_AXI_SCRUB_awlen  (8'b0),
+      .S_AXI_SCRUB_awsize (3'd6),
+      .S_AXI_SCRUB_awburst(2'b01),
+      .S_AXI_SCRUB_awlock (1'b0),
+      .S_AXI_SCRUB_awcache(4'b0),
+      .S_AXI_SCRUB_awprot (3'b0),
+      .S_AXI_SCRUB_awqos  (4'b0),
+      .S_AXI_SCRUB_awvalid(1'b0),
+      .S_AXI_SCRUB_awready(),
+      .S_AXI_SCRUB_wdata  (512'b0),
+      .S_AXI_SCRUB_wstrb  (64'b0),
+      .S_AXI_SCRUB_wlast  (1'b0),
+      .S_AXI_SCRUB_wvalid (1'b0),
+      .S_AXI_SCRUB_wready (),
+      .S_AXI_SCRUB_bready (1'b1),
+      .S_AXI_SCRUB_bid    (),
+      .S_AXI_SCRUB_bresp  (),
+      .S_AXI_SCRUB_bvalid (),
+      .S_AXI_SCRUB_arid   (1'b0),
+      .S_AXI_SCRUB_araddr (34'b0),
+      .S_AXI_SCRUB_arlen  (8'b0),
+      .S_AXI_SCRUB_arsize (3'd6),
+      .S_AXI_SCRUB_arburst(2'b01),
+      .S_AXI_SCRUB_arlock (1'b0),
+      .S_AXI_SCRUB_arcache(4'b0),
+      .S_AXI_SCRUB_arprot (3'b0),
+      .S_AXI_SCRUB_arqos  (4'b0),
+      .S_AXI_SCRUB_arvalid(1'b0),
+      .S_AXI_SCRUB_arready(),
+      .S_AXI_SCRUB_rready (1'b1),
+      .S_AXI_SCRUB_rid    (),
+      .S_AXI_SCRUB_rdata  (),
+      .S_AXI_SCRUB_rresp  (),
+      .S_AXI_SCRUB_rlast  (),
+      .S_AXI_SCRUB_rvalid ()
   );
 
   clkgen_wrapper #(
@@ -458,31 +526,54 @@ module chip_nexus #(
       .io_ddr_ctrl_axi_aw_valid(c0_ddr4_s_axi_ctrl_awvalid),
       .io_ddr_ctrl_axi_aw_ready(c0_ddr4_s_axi_ctrl_awready),
       .io_ddr_ctrl_axi_aw_bits_addr(c0_ddr4_s_axi_ctrl_awaddr),
+      .io_ddr_ctrl_axi_aw_bits_prot(),
+      .io_ddr_ctrl_axi_aw_bits_id(),
+      .io_ddr_ctrl_axi_aw_bits_len(),
+      .io_ddr_ctrl_axi_aw_bits_size(),
+      .io_ddr_ctrl_axi_aw_bits_burst(),
+      .io_ddr_ctrl_axi_aw_bits_lock(),
+      .io_ddr_ctrl_axi_aw_bits_cache(),
+      .io_ddr_ctrl_axi_aw_bits_qos(),
+      .io_ddr_ctrl_axi_aw_bits_region(),
       .io_ddr_ctrl_axi_w_valid(c0_ddr4_s_axi_ctrl_wvalid),
       .io_ddr_ctrl_axi_w_ready(c0_ddr4_s_axi_ctrl_wready),
       .io_ddr_ctrl_axi_w_bits_data(c0_ddr4_s_axi_ctrl_wdata),
+      .io_ddr_ctrl_axi_w_bits_last(),
+      .io_ddr_ctrl_axi_w_bits_strb(),
       .io_ddr_ctrl_axi_b_valid(c0_ddr4_s_axi_ctrl_bvalid),
       .io_ddr_ctrl_axi_b_ready(c0_ddr4_s_axi_ctrl_bready),
+      .io_ddr_ctrl_axi_b_bits_id(6'b0),
       .io_ddr_ctrl_axi_b_bits_resp(c0_ddr4_s_axi_ctrl_bresp),
       .io_ddr_ctrl_axi_ar_valid(c0_ddr4_s_axi_ctrl_arvalid),
       .io_ddr_ctrl_axi_ar_ready(c0_ddr4_s_axi_ctrl_arready),
       .io_ddr_ctrl_axi_ar_bits_addr(c0_ddr4_s_axi_ctrl_araddr),
+      .io_ddr_ctrl_axi_ar_bits_prot(),
+      .io_ddr_ctrl_axi_ar_bits_id(),
+      .io_ddr_ctrl_axi_ar_bits_len(),
+      .io_ddr_ctrl_axi_ar_bits_size(),
+      .io_ddr_ctrl_axi_ar_bits_burst(),
+      .io_ddr_ctrl_axi_ar_bits_lock(),
+      .io_ddr_ctrl_axi_ar_bits_cache(),
+      .io_ddr_ctrl_axi_ar_bits_qos(),
+      .io_ddr_ctrl_axi_ar_bits_region(),
       .io_ddr_ctrl_axi_r_valid(c0_ddr4_s_axi_ctrl_rvalid),
       .io_ddr_ctrl_axi_r_ready(c0_ddr4_s_axi_ctrl_rready),
       .io_ddr_ctrl_axi_r_bits_data(c0_ddr4_s_axi_ctrl_rdata),
+      .io_ddr_ctrl_axi_r_bits_id(6'b0),
       .io_ddr_ctrl_axi_r_bits_resp(c0_ddr4_s_axi_ctrl_rresp),
-`ifdef FPGA_XILINX
+      .io_ddr_ctrl_axi_r_bits_last(1'b1),
       .io_ddr_mem_axi_aw_valid(soc_axi_awvalid),
       .io_ddr_mem_axi_aw_ready(soc_axi_awready),
       .io_ddr_mem_axi_aw_bits_addr(soc_ddr_mem_axi_aw_bits_addr),
       .io_ddr_mem_axi_aw_bits_prot(soc_axi_awprot),
-      .io_ddr_mem_axi_aw_bits_id(soc_axi_awid),
+      .io_ddr_mem_axi_aw_bits_id(soc_ddr_mem_axi_aw_bits_id),
       .io_ddr_mem_axi_aw_bits_len(soc_axi_awlen),
       .io_ddr_mem_axi_aw_bits_size(soc_axi_awsize),
       .io_ddr_mem_axi_aw_bits_burst(soc_axi_awburst),
       .io_ddr_mem_axi_aw_bits_lock(soc_axi_awlock),
       .io_ddr_mem_axi_aw_bits_cache(soc_axi_awcache),
       .io_ddr_mem_axi_aw_bits_qos(soc_axi_awqos),
+      .io_ddr_mem_axi_aw_bits_region(),
       .io_ddr_mem_axi_w_valid(soc_axi_wvalid),
       .io_ddr_mem_axi_w_ready(soc_axi_wready),
       .io_ddr_mem_axi_w_bits_data(soc_axi_wdata),
@@ -490,64 +581,26 @@ module chip_nexus #(
       .io_ddr_mem_axi_w_bits_strb(soc_axi_wstrb),
       .io_ddr_mem_axi_b_valid(soc_axi_bvalid),
       .io_ddr_mem_axi_b_ready(soc_axi_bready),
-      .io_ddr_mem_axi_b_bits_id(soc_axi_bid),
+      .io_ddr_mem_axi_b_bits_id(soc_ddr_mem_axi_b_bits_id),
       .io_ddr_mem_axi_b_bits_resp(soc_axi_bresp),
       .io_ddr_mem_axi_ar_valid(soc_axi_arvalid),
       .io_ddr_mem_axi_ar_ready(soc_axi_arready),
       .io_ddr_mem_axi_ar_bits_addr(soc_ddr_mem_axi_ar_bits_addr),
       .io_ddr_mem_axi_ar_bits_prot(soc_axi_arprot),
-      .io_ddr_mem_axi_ar_bits_id(soc_axi_arid),
+      .io_ddr_mem_axi_ar_bits_id(soc_ddr_mem_axi_ar_bits_id),
       .io_ddr_mem_axi_ar_bits_len(soc_axi_arlen),
       .io_ddr_mem_axi_ar_bits_size(soc_axi_arsize),
       .io_ddr_mem_axi_ar_bits_burst(soc_axi_arburst),
       .io_ddr_mem_axi_ar_bits_lock(soc_axi_arlock),
       .io_ddr_mem_axi_ar_bits_cache(soc_axi_arcache),
       .io_ddr_mem_axi_ar_bits_qos(soc_axi_arqos),
+      .io_ddr_mem_axi_ar_bits_region(),
       .io_ddr_mem_axi_r_valid(soc_axi_rvalid),
       .io_ddr_mem_axi_r_ready(soc_axi_rready),
       .io_ddr_mem_axi_r_bits_data(soc_axi_rdata),
-      .io_ddr_mem_axi_r_bits_id(soc_axi_rid),
+      .io_ddr_mem_axi_r_bits_id(soc_ddr_mem_axi_r_bits_id),
       .io_ddr_mem_axi_r_bits_resp(soc_axi_rresp),
       .io_ddr_mem_axi_r_bits_last(soc_axi_rlast),
-`else
-      .io_ddr_mem_axi_aw_valid(c0_ddr4_s_axi_awvalid),
-      .io_ddr_mem_axi_aw_ready(c0_ddr4_s_axi_awready),
-      .io_ddr_mem_axi_aw_bits_addr(soc_ddr_mem_axi_aw_bits_addr),
-      .io_ddr_mem_axi_aw_bits_prot(c0_ddr4_s_axi_awprot),
-      .io_ddr_mem_axi_aw_bits_id(c0_ddr4_s_axi_awid),
-      .io_ddr_mem_axi_aw_bits_len(c0_ddr4_s_axi_awlen),
-      .io_ddr_mem_axi_aw_bits_size(c0_ddr4_s_axi_awsize),
-      .io_ddr_mem_axi_aw_bits_burst(c0_ddr4_s_axi_awburst),
-      .io_ddr_mem_axi_aw_bits_lock(c0_ddr4_s_axi_awlock),
-      .io_ddr_mem_axi_aw_bits_cache(c0_ddr4_s_axi_awcache),
-      .io_ddr_mem_axi_aw_bits_qos(c0_ddr4_s_axi_awqos),
-      .io_ddr_mem_axi_w_valid(c0_ddr4_s_axi_wvalid),
-      .io_ddr_mem_axi_w_ready(c0_ddr4_s_axi_wready),
-      .io_ddr_mem_axi_w_bits_data(c0_ddr4_s_axi_wdata),
-      .io_ddr_mem_axi_w_bits_last(c0_ddr4_s_axi_wlast),
-      .io_ddr_mem_axi_w_bits_strb(c0_ddr4_s_axi_wstrb),
-      .io_ddr_mem_axi_b_valid(c0_ddr4_s_axi_bvalid),
-      .io_ddr_mem_axi_b_ready(c0_ddr4_s_axi_bready),
-      .io_ddr_mem_axi_b_bits_id(c0_ddr4_s_axi_bid),
-      .io_ddr_mem_axi_b_bits_resp(c0_ddr4_s_axi_bresp),
-      .io_ddr_mem_axi_ar_valid(c0_ddr4_s_axi_arvalid),
-      .io_ddr_mem_axi_ar_ready(c0_ddr4_s_axi_arready),
-      .io_ddr_mem_axi_ar_bits_addr(soc_ddr_mem_axi_ar_bits_addr),
-      .io_ddr_mem_axi_ar_bits_prot(c0_ddr4_s_axi_arprot),
-      .io_ddr_mem_axi_ar_bits_id(c0_ddr4_s_axi_arid),
-      .io_ddr_mem_axi_ar_bits_len(c0_ddr4_s_axi_arlen),
-      .io_ddr_mem_axi_ar_bits_size(c0_ddr4_s_axi_arsize),
-      .io_ddr_mem_axi_ar_bits_burst(c0_ddr4_s_axi_arburst),
-      .io_ddr_mem_axi_ar_bits_lock(c0_ddr4_s_axi_arlock),
-      .io_ddr_mem_axi_ar_bits_cache(c0_ddr4_s_axi_arcache),
-      .io_ddr_mem_axi_ar_bits_qos(c0_ddr4_s_axi_arqos),
-      .io_ddr_mem_axi_r_valid(c0_ddr4_s_axi_rvalid),
-      .io_ddr_mem_axi_r_ready(c0_ddr4_s_axi_rready),
-      .io_ddr_mem_axi_r_bits_data(c0_ddr4_s_axi_rdata),
-      .io_ddr_mem_axi_r_bits_id(c0_ddr4_s_axi_rid),
-      .io_ddr_mem_axi_r_bits_resp(c0_ddr4_s_axi_rresp),
-      .io_ddr_mem_axi_r_bits_last(c0_ddr4_s_axi_rlast),
-`endif
       .io_dm_req_valid(dm_req_valid),
       .io_dm_req_ready(dm_req_ready),
       .io_dm_req_bits_address(dm_req.addr),
@@ -560,58 +613,13 @@ module chip_nexus #(
   );
 
 `ifdef FPGA_XILINX
-  logic [ 33:0] soc_axi_awaddr;
-  logic [  3:0] soc_axi_awid;
-  logic [  7:0] soc_axi_awlen;
-  logic [  2:0] soc_axi_awsize;
-  logic [  1:0] soc_axi_awburst;
-  logic [  0:0] soc_axi_awlock;
-  logic [  3:0] soc_axi_awcache;
-  logic [  2:0] soc_axi_awprot;
-  logic [  3:0] soc_axi_awqos;
-  logic         soc_axi_awvalid;
-  logic         soc_axi_awready;
-
-  logic [511:0] soc_axi_wdata;
-  logic [ 63:0] soc_axi_wstrb;
-  logic         soc_axi_wlast;
-  logic         soc_axi_wvalid;
-  logic         soc_axi_wready;
-
-  logic [  3:0] soc_axi_bid;
-  logic [  1:0] soc_axi_bresp;
-  logic         soc_axi_bvalid;
-  logic         soc_axi_bready;
-
-  logic [ 33:0] soc_axi_araddr;
-  logic [  3:0] soc_axi_arid;
-  logic [  7:0] soc_axi_arlen;
-  logic [  2:0] soc_axi_arsize;
-  logic [  1:0] soc_axi_arburst;
-  logic [  0:0] soc_axi_arlock;
-  logic [  3:0] soc_axi_arcache;
-  logic [  2:0] soc_axi_arprot;
-  logic [  3:0] soc_axi_arqos;
-  logic         soc_axi_arvalid;
-  logic         soc_axi_arready;
-
-  logic [  3:0] soc_axi_rid;
-  logic [511:0] soc_axi_rdata;
-  logic [  1:0] soc_axi_rresp;
-  logic         soc_axi_rlast;
-  logic         soc_axi_rvalid;
-  logic         soc_axi_rready;
-
-  assign soc_axi_awaddr = 34'(soc_ddr_mem_axi_aw_bits_addr);
-  assign soc_axi_araddr = 34'(soc_ddr_mem_axi_ar_bits_addr);
-
   fpga_axi_reg_slice #(
       .ADDR_WIDTH(34),
       .DATA_WIDTH(512),
       .ID_WIDTH  (4)
   ) u_ddr_axi_reg_slice (
       .clk  (c0_ddr4_ui_clk),
-      .rst_n(!c0_ddr4_ui_clk_sync_rst),
+      .rst_n(c0_ddr4_aresetn),
 
       .s_axi_awvalid(soc_axi_awvalid),
       .s_axi_awready(soc_axi_awready),
@@ -655,51 +663,90 @@ module chip_nexus #(
       .s_axi_rresp (soc_axi_rresp),
       .s_axi_rlast (soc_axi_rlast),
 
-      .m_axi_awvalid(c0_ddr4_s_axi_awvalid),
-      .m_axi_awready(c0_ddr4_s_axi_awready),
-      .m_axi_awaddr (c0_ddr4_s_axi_awaddr),
-      .m_axi_awid   (c0_ddr4_s_axi_awid),
-      .m_axi_awlen  (c0_ddr4_s_axi_awlen),
-      .m_axi_awsize (c0_ddr4_s_axi_awsize),
-      .m_axi_awburst(c0_ddr4_s_axi_awburst),
-      .m_axi_awlock (c0_ddr4_s_axi_awlock),
-      .m_axi_awcache(c0_ddr4_s_axi_awcache),
-      .m_axi_awprot (c0_ddr4_s_axi_awprot),
-      .m_axi_awqos  (c0_ddr4_s_axi_awqos),
+      .m_axi_awvalid(ddr4_s_axi_awvalid),
+      .m_axi_awready(ddr4_s_axi_awready),
+      .m_axi_awaddr (ddr4_s_axi_awaddr),
+      .m_axi_awid   (ddr4_s_axi_awid),
+      .m_axi_awlen  (ddr4_s_axi_awlen),
+      .m_axi_awsize (ddr4_s_axi_awsize),
+      .m_axi_awburst(ddr4_s_axi_awburst),
+      .m_axi_awlock (ddr4_s_axi_awlock),
+      .m_axi_awcache(ddr4_s_axi_awcache),
+      .m_axi_awprot (ddr4_s_axi_awprot),
+      .m_axi_awqos  (ddr4_s_axi_awqos),
 
-      .m_axi_wvalid(c0_ddr4_s_axi_wvalid),
-      .m_axi_wready(c0_ddr4_s_axi_wready),
-      .m_axi_wdata (c0_ddr4_s_axi_wdata),
-      .m_axi_wstrb (c0_ddr4_s_axi_wstrb),
-      .m_axi_wlast (c0_ddr4_s_axi_wlast),
+      .m_axi_wvalid(ddr4_s_axi_wvalid),
+      .m_axi_wready(ddr4_s_axi_wready),
+      .m_axi_wdata (ddr4_s_axi_wdata),
+      .m_axi_wstrb (ddr4_s_axi_wstrb),
+      .m_axi_wlast (ddr4_s_axi_wlast),
 
-      .m_axi_bvalid(c0_ddr4_s_axi_bvalid),
-      .m_axi_bready(c0_ddr4_s_axi_bready),
-      .m_axi_bid   (c0_ddr4_s_axi_bid),
-      .m_axi_bresp (c0_ddr4_s_axi_bresp),
+      .m_axi_bvalid(ddr4_s_axi_bvalid),
+      .m_axi_bready(ddr4_s_axi_bready),
+      .m_axi_bid   (ddr4_s_axi_bid),
+      .m_axi_bresp (ddr4_s_axi_bresp),
 
-      .m_axi_arvalid(c0_ddr4_s_axi_arvalid),
-      .m_axi_arready(c0_ddr4_s_axi_arready),
-      .m_axi_araddr (c0_ddr4_s_axi_araddr),
-      .m_axi_arid   (c0_ddr4_s_axi_arid),
-      .m_axi_arlen  (c0_ddr4_s_axi_arlen),
-      .m_axi_arsize (c0_ddr4_s_axi_arsize),
-      .m_axi_arburst(c0_ddr4_s_axi_arburst),
-      .m_axi_arlock (c0_ddr4_s_axi_arlock),
-      .m_axi_arcache(c0_ddr4_s_axi_arcache),
-      .m_axi_arprot (c0_ddr4_s_axi_arprot),
-      .m_axi_arqos  (c0_ddr4_s_axi_arqos),
+      .m_axi_arvalid(ddr4_s_axi_arvalid),
+      .m_axi_arready(ddr4_s_axi_arready),
+      .m_axi_araddr (ddr4_s_axi_araddr),
+      .m_axi_arid   (ddr4_s_axi_arid),
+      .m_axi_arlen  (ddr4_s_axi_arlen),
+      .m_axi_arsize (ddr4_s_axi_arsize),
+      .m_axi_arburst(ddr4_s_axi_arburst),
+      .m_axi_arlock (ddr4_s_axi_arlock),
+      .m_axi_arcache(ddr4_s_axi_arcache),
+      .m_axi_arprot (ddr4_s_axi_arprot),
+      .m_axi_arqos  (ddr4_s_axi_arqos),
 
-      .m_axi_rvalid(c0_ddr4_s_axi_rvalid),
-      .m_axi_rready(c0_ddr4_s_axi_rready),
-      .m_axi_rid   (c0_ddr4_s_axi_rid),
-      .m_axi_rdata (c0_ddr4_s_axi_rdata),
-      .m_axi_rresp (c0_ddr4_s_axi_rresp),
-      .m_axi_rlast (c0_ddr4_s_axi_rlast)
+      .m_axi_rvalid(ddr4_s_axi_rvalid),
+      .m_axi_rready(ddr4_s_axi_rready),
+      .m_axi_rid   (ddr4_s_axi_rid),
+      .m_axi_rdata (ddr4_s_axi_rdata),
+      .m_axi_rresp (ddr4_s_axi_rresp),
+      .m_axi_rlast (ddr4_s_axi_rlast)
   );
 `else
-  assign c0_ddr4_s_axi_awaddr = 34'(soc_ddr_mem_axi_aw_bits_addr);
-  assign c0_ddr4_s_axi_araddr = 34'(soc_ddr_mem_axi_ar_bits_addr);
+  assign ddr4_s_axi_awvalid = soc_axi_awvalid;
+  assign soc_axi_awready    = ddr4_s_axi_awready;
+  assign ddr4_s_axi_awaddr  = soc_axi_awaddr;
+  assign ddr4_s_axi_awid    = soc_axi_awid;
+  assign ddr4_s_axi_awlen   = soc_axi_awlen;
+  assign ddr4_s_axi_awsize  = soc_axi_awsize;
+  assign ddr4_s_axi_awburst = soc_axi_awburst;
+  assign ddr4_s_axi_awlock  = soc_axi_awlock;
+  assign ddr4_s_axi_awcache = soc_axi_awcache;
+  assign ddr4_s_axi_awprot  = soc_axi_awprot;
+  assign ddr4_s_axi_awqos   = soc_axi_awqos;
+
+  assign ddr4_s_axi_wvalid  = soc_axi_wvalid;
+  assign soc_axi_wready     = ddr4_s_axi_wready;
+  assign ddr4_s_axi_wdata   = soc_axi_wdata;
+  assign ddr4_s_axi_wstrb   = soc_axi_wstrb;
+  assign ddr4_s_axi_wlast   = soc_axi_wlast;
+
+  assign soc_axi_bvalid     = ddr4_s_axi_bvalid;
+  assign ddr4_s_axi_bready  = soc_axi_bready;
+  assign soc_axi_bid        = ddr4_s_axi_bid;
+  assign soc_axi_bresp      = ddr4_s_axi_bresp;
+
+  assign ddr4_s_axi_arvalid = soc_axi_arvalid;
+  assign soc_axi_arready    = ddr4_s_axi_arready;
+  assign ddr4_s_axi_araddr  = soc_axi_araddr;
+  assign ddr4_s_axi_arid    = soc_axi_arid;
+  assign ddr4_s_axi_arlen   = soc_axi_arlen;
+  assign ddr4_s_axi_arsize  = soc_axi_arsize;
+  assign ddr4_s_axi_arburst = soc_axi_arburst;
+  assign ddr4_s_axi_arlock  = soc_axi_arlock;
+  assign ddr4_s_axi_arcache = soc_axi_arcache;
+  assign ddr4_s_axi_arprot  = soc_axi_arprot;
+  assign ddr4_s_axi_arqos   = soc_axi_arqos;
+
+  assign soc_axi_rvalid     = ddr4_s_axi_rvalid;
+  assign ddr4_s_axi_rready  = soc_axi_rready;
+  assign soc_axi_rid        = ddr4_s_axi_rid;
+  assign soc_axi_rdata      = ddr4_s_axi_rdata;
+  assign soc_axi_rresp      = ddr4_s_axi_rresp;
+  assign soc_axi_rlast      = ddr4_s_axi_rlast;
 `endif
 
 endmodule

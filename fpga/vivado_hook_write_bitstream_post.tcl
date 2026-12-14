@@ -216,7 +216,27 @@ set elf_file "../../calibration_ddr.elf"
 set output_bin_file [string map {.bit .bin} $bit_file]
 set proc_instance "i_ddr4/inst/u_ddr4_mem_intfc/u_ddr_cal_riu/mcs0/inst/microblaze_I"
 
-if {[file exists "../../src/xilinx_ddr4_0_0.1_0"]} {
+# Detect whether the managed Vivado BD (ddr4_subsys) is present. When using
+# ddr4_subsys.bd, Vivado natively associates and embeds calibration_ddr.elf
+# into the MIG MicroBlaze BRAMs during write_bitstream, so manual BRAM parsing,
+# MMI reconstruction, and updatemem stitching are unnecessary.
+set is_managed_ddr4_bd [expr {
+    [file exists "../../src/xilinx_ddr4_0_0.1_0/generate_ddr4_bd.tcl"] ||
+    [llength [get_cells -quiet -hierarchical -filter {NAME =~ *u_ddr4_subsys*/*microblaze_I*}]] > 0
+}]
+
+if {$is_managed_ddr4_bd} {
+    puts "INFO: Managed Vivado DDR4 BD (ddr4_subsys) detected; calibration_ddr.elf is natively embedded by write_bitstream."
+    if {[file exists "./chip_nexus.mmi"]} {
+        file copy -force "./chip_nexus.mmi" $mmi_file
+    } else {
+        set mmi_out [open $mmi_file "w"]
+        puts $mmi_out {<?xml version="1.0" encoding="UTF-8"?>}
+        puts $mmi_out {<MemInfo Version="1" Minor="15"/>}
+        close $mmi_out
+    }
+} elseif {[file exists "../../src/xilinx_ddr4_0_0.1_0"] && [file exists $elf_file]} {
+    # Legacy exported-RTL MIG path: extract BRAM placement and run updatemem.
     # --- Step 1: Extract BRAM details ---
     extract_bram_details $bram_details_file
 

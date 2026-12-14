@@ -76,13 +76,6 @@ if {[llength $ddr_rst_nets] > 0} {
     set_property FORCE_MAX_FANOUT 256 $ddr_rst_nets
 }
 
-# Limit fanout on legacy 256->512 MIG upsizer write bus nets (no-op once 512-bit MIG removes USE_UPSIZER)
-set ddr_nets [get_nets -quiet -hierarchical -filter {NAME =~ *USE_UPSIZER.upsizer_d2*wdata* || NAME =~ *USE_UPSIZER.upsizer_d2*wstrb*}]
-if {[llength $ddr_nets] > 0} {
-    set_property MAX_FANOUT 16 $ddr_nets
-    puts "INFO: Set MAX_FANOUT 16 on [llength $ddr_nets] legacy MIG upsizer write bus nets."
-}
-
 # NOTE: Do NOT force blanket USER_SLL_REG on fpga_axi_reg_slice skid buffers;
 # Laguna TX_REG/RX_REG sites require dedicated 1-to-1 FF-to-SLL-to-FF paths
 # without skid-mux/control feedback loops. Let the placer place skid buffers cleanly.

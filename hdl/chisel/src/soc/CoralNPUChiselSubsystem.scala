@@ -80,10 +80,11 @@ class CoralNPUChiselSubsystemIO(
   val ddrCtrlWidth = cfg.devices.find(_.name == "ddr_ctrl").get.width
   val ddrMemWidth  = cfg.devices.find(_.name == "ddr_mem").get.width
   val ddr_ctrl_axi = new AxiMasterIO(xlen, ddrCtrlWidth, p.axi2IdBits)
-  // We specify the 256-bit AXI width and 1-bit ID for DDR here.
-  // The output from the Xbar is 128-bits / 6-bits, and we instantiate
-  // width and TL->AXI bridges elsewhere to adapt the interfaces.
-  val ddr_mem_axi = new AxiMasterIO(xlen, 256, 1)
+  // Native 512-bit AXI width and 1-bit ID for DDR (matches MIG native UI width,
+  // eliminating internal MIG AXI upsizer overhead).
+  // The output from the Xbar is 128-bits, and we instantiate width and TL->AXI
+  // bridges elsewhere to adapt the interfaces.
+  val ddr_mem_axi = new AxiMasterIO(xlen, 512, 1)
 
   // ISP Ports (Manual exposure for FPGA integration)
   // Control Interface (Slave): CPU -> Xbar -> ISP
@@ -429,18 +430,18 @@ class CoralNPUChiselSubsystem(
     ddr_ctrl_axi_conv.io.tl_d <> ddr_ctrl_buf.io.device.d
     io.ddr_ctrl_axi <> ddr_ctrl_axi_conv.io.axi
 
-    // --- DDR Memory AXI Interface (128-bit TL -> 256-bit TL -> 256-bit AXI) ---
-    // Define parameters for the 256-bit bus that exists AFTER the width bridge.
-    val ddr_mem_256_tlul_p = new bus.TLULParameters(
-      dataBits = 256,
+    // --- DDR Memory AXI Interface (128-bit TL -> 512-bit TL -> 512-bit AXI) ---
+    // Define parameters for the 512-bit bus that exists AFTER the width bridge.
+    val ddr_mem_512_tlul_p = new bus.TLULParameters(
+      dataBits = 512,
       addrBits = xlen,
       idBits = 10
     )
 
-    // Define parameters for the final 256-bit AXI port.
+    // Define parameters for the final 512-bit AXI port.
     val ddr_mem_axi_p = {
       val p = new Parameters(xlen = xlen)
-      p.lsuDataBits = 256
+      p.lsuDataBits = 512
       p.axi2IdBits = 1
       p
     }
@@ -461,13 +462,13 @@ class CoralNPUChiselSubsystem(
     ddr_mem_buf.io.spare_rsp_i := 0.U
     ddr_mem_buf.io.host <> xbar.io.devices("ddr_mem")
 
-    // Instantiate the bridge: 128-bit (from xbar) to 256-bit.
-    val ddr_mem_bridge = Module(new TlulWidthBridge(ddr_mem_tlul_p, ddr_mem_256_tlul_p))
+    // Instantiate the bridge: 128-bit (from xbar) to 512-bit.
+    val ddr_mem_bridge = Module(new TlulWidthBridge(ddr_mem_tlul_p, ddr_mem_512_tlul_p))
 
-    // Instantiate the AXI converter: 256-bit TL to 256-bit AXI.
+    // Instantiate the AXI converter: 512-bit TL to 512-bit AXI.
     val ddr_mem_axi_conv = Module(
       new TLUL2Axi(
-        ddr_mem_256_tlul_p,
+        ddr_mem_512_tlul_p,
         ddr_mem_axi_p.axi2DataBits,
         ddr_mem_axi_p.axi2AddrBits,
         ddr_mem_axi_p.axi2IdBits,
@@ -483,7 +484,7 @@ class CoralNPUChiselSubsystem(
     ddr_mem_axi_conv.clock := ddr_clk
     ddr_mem_axi_conv.reset := ddr_rst
 
-    // Wire the components together: Xbar (128) -> Buffer -> Bridge -> AXI Conv (256) -> IO (256)
+    // Wire the components together: Xbar (128) -> Buffer -> Bridge -> AXI Conv (512) -> IO (512)
     ddr_mem_bridge.io.tl_h <> ddr_mem_buf.io.device
     ddr_mem_axi_conv.io.tl_a <> ddr_mem_bridge.io.tl_d.a
     ddr_mem_bridge.io.tl_d.d <> ddr_mem_axi_conv.io.tl_d
