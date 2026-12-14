@@ -103,6 +103,22 @@ _chisel_emit_verilog = rule(
     },
 )
 
+def _chisel_lint_plugins():
+    if native.repo_name() != "":
+        return []
+    return select({
+        "@coralnpu_hw//rules:chisel_lint_off": [],
+        "//conditions:default": ["@coralnpu_hw//rules/chisel_lint:plugin"],
+    })
+
+def _chisel_lint_opts():
+    if native.repo_name() != "":
+        return []
+    return select({
+        "@coralnpu_hw//rules:chisel_lint_warn": ["-P:chisel-lint:warn-only"],
+        "//conditions:default": [],
+    })
+
 def chisel_library(
         name,
         srcs = [],
@@ -113,10 +129,18 @@ def chisel_library(
         visibility = None,
         allow_warnings = False,
         check_hermeticity = None,
+        check_lint = None,
         scalacopts = []):
+    if check_lint == None:
+        check_lint = native.repo_name() == ""
     warn_opts = []
     if not allow_warnings:
-        warn_opts += ["-Xfatal-warnings"]
+        warn_opts = select({
+            "@coralnpu_hw//rules:chisel_lint_warn": [
+                "-Wconf:any:e,msg=\\[chisel-lint\\]:w",
+            ],
+            "//conditions:default": ["-Xfatal-warnings"],
+        }) if check_lint else ["-Xfatal-warnings"]
     if check_hermeticity == None:
         check_hermeticity = native.repo_name() == ""
     plugins = [
@@ -124,6 +148,8 @@ def chisel_library(
     ]
     if check_hermeticity:
         plugins.append("@coralnpu_hw//rules/chisel_hermeticity:plugin")
+    lint_plugins = _chisel_lint_plugins() if check_lint else []
+    lint_opts = _chisel_lint_opts() if check_lint else []
     scala_library(
         name = name,
         srcs = srcs,
@@ -131,11 +157,11 @@ def chisel_library(
             "@coralnpu_hw//lib:chisel_lib",
             "@coralnpu_maven//:org_chipsalliance_chisel_plugin_2_13_6",
         ] + deps,
-        plugins = plugins,
+        plugins = plugins + lint_plugins,
         resources = resources,
         resource_strip_prefix = resource_strip_prefix,
         exports = exports,
-        scalacopts = SCALA_COPTS + warn_opts + scalacopts,
+        scalacopts = SCALA_COPTS + warn_opts + scalacopts + lint_opts,
         visibility = visibility,
     )
 
@@ -146,14 +172,19 @@ def chisel_binary(
         deps = [],
         tags = [],
         check_hermeticity = None,
+        check_lint = None,
         visibility = None):
     if check_hermeticity == None:
         check_hermeticity = native.repo_name() == ""
+    if check_lint == None:
+        check_lint = native.repo_name() == ""
     plugins = [
         "@coralnpu_maven//:org_chipsalliance_chisel_plugin_2_13_6",
     ]
     if check_hermeticity:
         plugins.append("@coralnpu_hw//rules/chisel_hermeticity:plugin")
+    lint_plugins = _chisel_lint_plugins() if check_lint else []
+    lint_opts = _chisel_lint_opts() if check_lint else []
     scala_binary(
         name = name,
         srcs = srcs,
@@ -166,9 +197,9 @@ def chisel_binary(
             "@coralnpu_hw//lib:fpu_div_sqrt_mvp_resources",
             "@coralnpu_hw//lib:rvvi_resources",
         ] + deps,
-        plugins = plugins,
+        plugins = plugins + lint_plugins,
         jvm_flags = _CHISEL_RUN_JVM_FLAGS,
-        scalacopts = SCALA_COPTS,
+        scalacopts = SCALA_COPTS + lint_opts,
         tags = tags,
         visibility = visibility,
     )

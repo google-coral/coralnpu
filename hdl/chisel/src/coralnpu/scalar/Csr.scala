@@ -732,18 +732,21 @@ class Csr(p: Parameters) extends Module {
   val entering_debug_mode = !in_debug && (io.dm.debug_req || trigger_match)
 
   // mcycle implementation
-  val mcycle_inc = Mux(
-    mcountinhibit_cy || ((in_debug || entering_debug_mode) && dcsr.stopcount),
-    0.U(64.W),
-    1.U(64.W)
-  )
+  val mcycle_inc_en =
+    !(mcountinhibit_cy || ((in_debug || entering_debug_mode) && dcsr.stopcount))
   if (p.xlen == 32) {
-    val mcycle_th      = Mux(mcyclehEn, wdata, mcycle(63, 32))
-    val mcycle_tl      = Mux(mcycleEn, wdata, mcycle(31, 0))
-    val mcycle_t       = Cat(mcycle_th, mcycle_tl)
-    val mcycle_written = is_csr_write && (mcycleEn || mcyclehEn)
-    mcycle := Mux(mcycle_written, mcycle_t, mcycle + mcycle_inc)
+    val mcycle_lo_written = is_csr_write && mcycleEn
+    val mcycle_hi_written = is_csr_write && mcyclehEn
+    mcycle := MuxCase(
+      mcycle,
+      Seq(
+        mcycle_hi_written -> Cat(wdata, mcycle(31, 0)),
+        mcycle_lo_written -> Cat(mcycle(63, 32), wdata),
+        mcycle_inc_en     -> (mcycle + 1.U)
+      )
+    )
   } else {
+    val mcycle_inc     = Mux(mcycle_inc_en, 1.U(64.W), 0.U(64.W))
     val mcycle_written = is_csr_write && mcycleEn
     mcycle := Mux(mcycle_written, wdata, mcycle + mcycle_inc)
   }
@@ -752,10 +755,9 @@ class Csr(p: Parameters) extends Module {
   // Delay IR inhibit by 1 cycle to match RetirementBuffer deqReady_reg latency.
   val minstret_inhibit = RegNext(mcountinhibit_ir, false.B)
   if (p.xlen == 32) {
-    val minstret_th      = Mux(minstrethEn, wdata, minstret(63, 32))
-    val minstret_tl      = Mux(minstretEn, wdata, minstret(31, 0))
-    val minstret_t       = Cat(minstret_th, minstret_tl)
-    val minstret_written = is_csr_write && (minstretEn || minstrethEn)
+    val minstret_lo_written = is_csr_write && minstretEn
+    val minstret_hi_written = is_csr_write && minstrethEn
+    val minstret_written    = minstret_lo_written || minstret_hi_written
     // Delay write mask by 1 cycle to match the retirement buffer latency
     // and prevent dropping retired instructions during CSR writes.
     val minstret_written_delayed = RegNext(minstret_written, false.B)
@@ -764,7 +766,14 @@ class Csr(p: Parameters) extends Module {
       0.U,
       io.counters.nRetired
     )
-    minstret := Mux(minstret_written, minstret_t, minstret + minstretThisCycle_delayed)
+    minstret := MuxCase(
+      minstret,
+      Seq(
+        minstret_hi_written                 -> Cat(wdata, minstret(31, 0)),
+        minstret_lo_written                 -> Cat(minstret(63, 32), wdata),
+        (minstretThisCycle_delayed =/= 0.U) -> (minstret + minstretThisCycle_delayed)
+      )
+    )
   } else {
     val minstret_written         = is_csr_write && minstretEn
     val minstret_written_delayed = RegNext(minstret_written, false.B)

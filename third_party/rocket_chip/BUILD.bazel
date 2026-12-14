@@ -30,5 +30,6 @@ chisel_library(
     ],
     allow_warnings = True,
     check_hermeticity = False,
+    check_lint = False,
     scalacopts = ["-nowarn"],
 )

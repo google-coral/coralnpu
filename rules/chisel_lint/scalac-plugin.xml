@@ -1,0 +1,4 @@
+<plugin>
+  <name>chisel-lint</name>
+  <classname>coralnpu.lint.ChiselLintPlugin</classname>
+</plugin>

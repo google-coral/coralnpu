@@ -71,6 +71,27 @@ config_setting(
     flag_values = {":rtl_coverage": "all"},
 )
 
+string_flag(
+    name = "chisel_lint",
+    build_setting_default = "error",
+    scope = "universal",
+    values = [
+        "off",
+        "warn",
+        "error",
+    ],
+)
+
+config_setting(
+    name = "chisel_lint_off",
+    flag_values = {":chisel_lint": "off"},
+)
+
+config_setting(
+    name = "chisel_lint_warn",
+    flag_values = {":chisel_lint": "warn"},
+)
+
 py_binary(
     name = "cocotb_wrapper",
     srcs = ["cocotb_wrapper.py"],

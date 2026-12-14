@@ -25,6 +25,12 @@ CoralNPU enforces a subset of this guide automatically in CI:
   and `chisel_binary` targets run the custom scalac plugin in
   `rules/chisel_hermeticity/`. It rejects nondeterministic collections,
   randomness, ambient I/O, and default-charset calls at compile time.
+- **RTL lint (`chisel-lint`)**: All `chisel_library` and `chisel_binary`
+  targets run the custom scalac plugin in `rules/chisel_lint/` at
+  compile time (`--//rules:chisel_lint=error|warn|off`, default
+  `error`). Suppress an intentional exception with
+  `@SuppressWarnings(Array("chisel-lint:<rule>"))` or
+  `// chisel-lint: allow(<rule>)` on the same or preceding line.
 - **Byte-reproducible RTL (`chisel_determinism_test`)**: Production
   emitters verify byte-identical SystemVerilog and `.zip` outputs across
   JVM and environment perturbations.
@@ -443,7 +449,8 @@ Shape register updates so the hold path stays on the outside:
 - **`DontCare` on register updates**: CIRCT lowers a `DontCare` `Wire`
   passed into `Mux` (such as an `unreachable` bundle helper) to literal
   `0`, turning the guard into real enable logic and a `<= 0` clear
-  branch. Hold `reg` (or omit the dead condition) instead:
+  branch. Omit dead conditions or hold `reg` on reachable idle cycles
+  instead:
 
   ```scala
   // Avoid: lowers `DontCare` to `0` and synthesizes `if (dead) r <= 0;`.
@@ -451,6 +458,26 @@ Shape register updates so the hold path stays on the outside:
 
   // Prefer: emits only `if (en) r <= din;`.
   r := Mux(en, din, r)
+  ```
+
+- **Invariant guards on register updates**: Never wrap a register update
+  in an asserted invariant predicate (`Mux(precondition, next, reg)` or
+  `Mux(precondition, next, DontCare)`). CIRCT does not optimize `next`
+  from `DontCare`, and holding `reg` on `!precondition` emits
+  `if (precondition) reg <= next;`. Synthesis keeps the invariant cone
+  alive, inserts always-enabled (100% duty-cycle) clock gates that save
+  zero flip-flop power, and masks real inner holds from clock-gating
+  inference and lint. Check invariants with `assert(precondition)` and
+  drive the register directly with its real enable:
+
+  ```scala
+  assert(precondition)
+
+  // Avoid: synthesizes `precondition` into an always-open ICG enable.
+  r := Mux(precondition, nextWithRealHold, r)
+
+  // Prefer: keeps `precondition` in verification only and gates on `en`.
+  r := Mux(en, nextData, r)
   ```
 
 - **Clearing wide `Valid` registers**: `MakeInvalid` drives `bits` to
