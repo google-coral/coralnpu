@@ -53,11 +53,11 @@ class GPIO(p: TLULParameters, gpioParams: GPIOParameters) extends Module {
 
   // Response logic
   val tl_d_valid  = RegInit(false.B)
-  val tl_d_opcode = Reg(UInt(3.W))
-  val tl_d_data   = Reg(UInt(32.W))
-  val tl_d_size   = Reg(UInt(tlul_p.z.W))
-  val tl_d_source = Reg(UInt(tlul_p.a.W))
-  val tl_d_error  = Reg(Bool())
+  val tl_d_opcode = RegInit(0.U(3.W))
+  val tl_d_data   = RegInit(0.U(32.W))
+  val tl_d_size   = RegInit(0.U(tlul_p.z.W))
+  val tl_d_source = RegInit(0.U(tlul_p.a.W))
+  val tl_d_error  = RegInit(false.B)
 
   tl_a.ready := !tl_d_valid
 

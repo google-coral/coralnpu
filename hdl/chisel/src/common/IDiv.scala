@@ -48,7 +48,7 @@ class IDiv(n: Int) extends Module {
 
   val active = RegInit(false.B)
   val result = RegInit(false.B)
-  val count  = Reg(UInt(6.W))
+  val count  = RegInit(0.U(6.W))
 
   val state = RegInit(VecInit.fill(n)(0.U.asTypeOf(new IDivState())))
 

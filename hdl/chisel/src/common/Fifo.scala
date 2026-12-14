@@ -34,7 +34,7 @@ class Fifo[T <: Data](t: T, n: Int, passReady: Boolean) extends Module {
   val m = n - 1 // n = Mem(n-1) + Out
 
   val mem   = RegInit(VecInit(Seq.fill(n)(0.U(t.getWidth.W).asTypeOf(t))))
-  val rdata = Reg(t)
+  val rdata = RegInit(0.U.asTypeOf(t))
 
   val rvalid = RegInit(false.B)
   val wready = RegInit(false.B)

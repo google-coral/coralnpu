@@ -25,6 +25,7 @@ import scala.tools.nsc.plugins.{Plugin, PluginComponent}
   *   - `concat-mux-reg`: Updating a register via `reg := Cat(... Mux(..., reg(...)) ...)`.
   *   - `predef-assert-in-rtl`: Calling `scala.Predef.assert(Boolean)` in Chisel RTL.
   *   - `uninit-vec`: Instantiating an uninitialized register vector `Reg(Vec(...))`.
+  *   - `uninit-reg`: Instantiating bare `Reg(...)` or 1-arg `RegNext(x)` without reset init.
   *
   * Suppress an intentional exception with `@SuppressWarnings(Array("chisel-lint"))`,
   * `@SuppressWarnings(Array("chisel-lint:<rule>"))`, `// chisel-lint: allow`, or
@@ -703,7 +704,7 @@ private class ChiselLintComponent(
         )
       }
 
-      // 2. Uninitialized Reg(Vec(...))
+      // 2. Uninitialized Reg(...) and Reg(Vec(...))
       if (
         (owner == "chisel3.Reg" || symOwner == "chisel3.Reg") &&
         isApplyLike(name) && argLists.nonEmpty && argLists.head.nonEmpty
@@ -714,6 +715,24 @@ private class ChiselLintComponent(
             app.pos,
             "uninit-vec",
             "Avoid uninitialized register vector 'Reg(Vec(...))'; initialize with 'RegInit(VecInit.fill(...)(...))'."
+          )
+        } else {
+          report(
+            app.pos,
+            "uninit-reg",
+            "Avoid uninitialized 'Reg(...)'; initialize with 'RegInit(...)' to prevent X-propagation."
+          )
+        }
+      }
+
+      // 3. 1-arg RegNext(x) without reset init
+      if ((owner == "chisel3.RegNext" || symOwner == "chisel3.RegNext") && isApplyLike(name)) {
+        val explicitArgs = argLists.headOption.getOrElse(Nil)
+        if (explicitArgs.length == 1) {
+          report(
+            app.pos,
+            "uninit-reg",
+            "Avoid uninitialized 1-arg 'RegNext(next)'; pass an explicit reset value 'RegNext(next, init)'."
           )
         }
       }

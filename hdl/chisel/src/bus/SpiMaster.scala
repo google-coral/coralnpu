@@ -73,8 +73,8 @@ class SpiMasterCtrl(p: TLULParameters) extends Module {
   val state     = RegInit(SpiState.sIdle)
   val bit_count = RegInit(0.U(3.W))
   val clk_count = RegInit(0.U(8.W))
-  val tx_reg    = Reg(UInt(8.W))
-  val rx_reg    = Reg(UInt(8.W))
+  val tx_reg    = RegInit(0.U(8.W))
+  val rx_reg    = RegInit(0.U(8.W))
   val sclk_reg  = RegInit(false.B)
   val csb_reg   = RegInit(true.B)
 
@@ -234,11 +234,11 @@ class SpiMasterCtrl(p: TLULParameters) extends Module {
 
   // Response and Read Data storage
   val tl_d_valid  = RegInit(false.B)
-  val tl_d_opcode = Reg(UInt(3.W))
-  val tl_d_data   = Reg(UInt(32.W))
-  val tl_d_size   = Reg(UInt(tlul_p.z.W))
-  val tl_d_source = Reg(UInt(tlul_p.a.W))
-  val tl_d_error  = Reg(Bool())
+  val tl_d_opcode = RegInit(0.U(3.W))
+  val tl_d_data   = RegInit(0.U(32.W))
+  val tl_d_size   = RegInit(0.U(tlul_p.z.W))
+  val tl_d_source = RegInit(0.U(tlul_p.a.W))
+  val tl_d_error  = RegInit(false.B)
 
   // Backpressure: Stall request channel if response is pending or FIFOs cannot accept/provide data
   tl_a.ready := !tl_d_valid && Mux(
@@ -335,8 +335,10 @@ class SpiMaster(p: TLULParameters) extends RawModule {
   fifo.io.rst_h_i := !io.rst_ni.asBool
   fifo.io.tl_h <> io.tl
 
-  // Reset synchronizer for the SPI clock domain
-  val spi_reset = withClock(io.spi_clk_i) { RegNext(RegNext(!io.rst_ni.asBool)) }
+  // Reset synchronizer for the SPI clock domain (async-assert, sync-deassert)
+  val spi_reset = withClockAndReset(io.spi_clk_i, (!io.rst_ni.asBool).asAsyncReset) {
+    RegNext(RegNext(false.B, true.B), true.B)
+  }
 
   // SPI Controller instance running on independent clock/reset
   withClockAndReset(io.spi_clk_i, spi_reset) {

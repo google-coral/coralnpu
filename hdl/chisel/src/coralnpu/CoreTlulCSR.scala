@@ -247,7 +247,7 @@ class CoreTlulCSR(p: Parameters, addrBits: Int = 12, extraIdBits: Int = 0) exten
   val d_opcode_reg = RegInit(0.U(3.W))
   val d_size_reg   = RegInit(0.U(tl_a.bits.size.getWidth.W))
   val d_source_reg = RegInit(0.U(tl_a.bits.source.getWidth.W))
-  val d_data_reg   = Reg(UInt(p.axi2DataBits.W))
+  val d_data_reg   = RegInit(0.U(p.axi2DataBits.W))
   val d_error_reg  = RegInit(false.B)
 
   val hold = d_valid_reg && !tl_d.ready

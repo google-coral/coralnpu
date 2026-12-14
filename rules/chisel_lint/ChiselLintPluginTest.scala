@@ -115,7 +115,7 @@ class ChiselLintPluginTest extends AnyFreeSpec {
       assert(extractRules(errors) == List("concat-mux-reg"), s"Got: $errors")
     }
 
-    "catches uninit-vec for Reg(Vec(...))" in {
+    "separates uninit-vec for Reg(Vec(...)) from uninit-reg for bare Reg and 1-arg RegNext" in {
       val (errors, _) = compileWithPlugin(
         """
         |import chisel3._
@@ -124,16 +124,29 @@ class ChiselLintPluginTest extends AnyFreeSpec {
         |  val io = IO(new Bundle {
         |    val in = Input(UInt(8.W))
         |    val vecOut = Output(Vec(4, UInt(8.W)))
+        |    val out1 = Output(UInt(8.W))
+        |    val out2 = Output(UInt(8.W))
+        |    val outOk = Output(UInt(8.W))
         |  })
         |  val badVec = Reg(Vec(4, UInt(8.W)))
         |  val goodVec = RegInit(VecInit.fill(4)(0.U(8.W)))
+        |  val badReg = Reg(UInt(8.W))
+        |  val badNext = RegNext(io.in)
+        |  val goodNext = RegNext(io.in, 0.U(8.W))
         |
         |  badVec(0) := io.in
+        |  badReg := io.in
         |  io.vecOut := Mux(io.in(0), badVec, goodVec)
+        |  io.out1 := badReg
+        |  io.out2 := badNext
+        |  io.outOk := goodNext
         |}
         """.stripMargin
       )
-      assert(extractRules(errors) == List("uninit-vec"), s"Got: $errors")
+      assert(
+        extractRules(errors) == List("uninit-vec", "uninit-reg", "uninit-reg"),
+        s"Got: $errors"
+      )
     }
 
     "catches Predef.assert(Boolean) in RTL while allowing require and Chisel assert(Bool)" in {

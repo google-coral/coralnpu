@@ -79,5 +79,5 @@ class Sram_Nx128(
       (0 until nSramModules).map(i => i.U -> sramModules(i).io.rdata)
     )
   }
-  io.rvalid := RegNext(io.enable)
+  io.rvalid := RegNext(io.enable, false.B)
 }

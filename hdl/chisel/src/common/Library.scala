@@ -360,7 +360,7 @@ object MuxUpTo1H {
 object IrrevocableChecker {
   def apply[T <: Data](x: IrrevocableIO[T]): IrrevocableIO[T] = {
     val prevPending = RegNext(x.valid && !x.ready, false.B)
-    val prevBits    = RegNext(x.bits)
+    val prevBits    = RegNext(x.bits, 0.U.asTypeOf(x.bits))
 
     when(prevPending) {
       assert(x.valid, "IrrevocableIO violation: valid dropped")
