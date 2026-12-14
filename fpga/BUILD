@@ -17,11 +17,14 @@ load("@coralnpu_host_cpus//:defs.bzl", "ACTION_JOBS", "VERILATOR_THREADS")
 load("@coralnpu_hw//third_party/python:requirements.bzl", "requirement")
 load("@internal_check//:status.bzl", internal_exists = "FOLDER_EXISTS")
 load("@lowrisc_opentitan_gh//rules:fusesoc.bzl", "fusesoc_build")
+load("@rules_cc//cc:defs.bzl", "cc_test")
 load("@rules_python//python:defs.bzl", "py_binary", "py_library", "py_test")
 load("//fpga/eco:ooc_config.bzl", "vivado_ooc_config")
 load("//rules:coralnpu_v2.bzl", "coralnpu_v2_binary")
 load("//rules:coralnpu_v2_sim_test.bzl", "coralnpu_v2_sim_test")
 load("//rules:utils.bzl", "cc_embed_data", "template_rule")
+load("//rules:verilator.bzl", "verilator_cc_library")
+load("//rules:verilog.bzl", "verilog_library")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -1007,6 +1010,73 @@ coralnpu_v2_binary(
         ":dma",
         ":spi_flash",
         ":uart",
+    ],
+)
+
+genrule(
+    name = "extract_ot_tlul_pkgs",
+    srcs = [
+        "@lowrisc_opentitan_gh//hw/ip/prim:rtl_files",
+        "@lowrisc_opentitan_gh//hw/ip/tlul:rtl_files",
+    ],
+    outs = [
+        "ot_pkgs/prim_mubi_pkg.sv",
+        "ot_pkgs/prim_secded_pkg.sv",
+        "ot_pkgs/tlul_pkg.sv",
+    ],
+    cmd = """
+        mkdir -p $(RULEDIR)/ot_pkgs
+        for f in $(locations @lowrisc_opentitan_gh//hw/ip/prim:rtl_files); do
+            case "$$f" in
+                */prim_mubi_pkg.sv) grep -vE 'prim_assert|ASSERT_STATIC_IN_PACKAGE' "$$f" > $(location ot_pkgs/prim_mubi_pkg.sv) ;;
+                */prim_secded_pkg.sv) cp "$$f" $(location ot_pkgs/prim_secded_pkg.sv) ;;
+            esac
+        done
+        for f in $(locations @lowrisc_opentitan_gh//hw/ip/tlul:rtl_files); do
+            case "$$f" in */tlul_pkg.sv) cp "$$f" $(location ot_pkgs/tlul_pkg.sv) ;; esac
+        done
+    """,
+)
+
+verilog_library(
+    name = "ddr4_ecc_scrubber_tb_verilog",
+    testonly = True,
+    # Package definitions must precede modules that import them for Verilator.
+    srcs = [
+        # do not sort
+        "//fpga/rtl:top_pkg.sv",
+        ":extract_ot_tlul_pkgs",
+        "//fpga/ip/coralnpu_tlul:coralnpu_tlul_pkg_32.sv",
+        "//fpga/rtl:clk_table.sv",
+        "//fpga/rtl:ddr4_ecc_scrubber.sv",
+        "//fpga/rtl:ddr4_ready_gate.sv",
+        "ddr4_ecc_scrubber_tb.sv",
+    ],
+)
+
+verilator_cc_library(
+    name = "ddr4_ecc_scrubber_tb_verilator",
+    testonly = True,
+    module = ":ddr4_ecc_scrubber_tb_verilog",
+    module_top = "ddr4_ecc_scrubber_tb",
+    systemc = False,
+    trace = False,
+    vopts = [
+        "-Wall",
+        "-Wno-UNUSEDPARAM",
+        "-Wno-UNUSEDSIGNAL",
+        "-Wno-DECLFILENAME",
+        "-Wno-PINCONNECTEMPTY",
+    ],
+)
+
+cc_test(
+    name = "ddr4_ecc_scrubber_test",
+    size = "small",
+    srcs = ["ddr4_ecc_scrubber_test.cc"],
+    deps = [
+        ":ddr4_ecc_scrubber_tb_verilator",
+        "@com_google_googletest//:gtest",
     ],
 )
 

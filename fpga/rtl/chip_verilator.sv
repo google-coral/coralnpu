@@ -283,6 +283,12 @@ module chip_verilator #(
       .CAM_TRIG(),              // Tied low in chip_nexus, route to GPIO or logic to use as alternative to I2C trigger
       .ddr_clk_i(1'b0),
       .ddr_rst(1'b0),
+      .ddr_calib_done_i(1'b0),
+      .ddr_scrub_busy_i(1'b0),
+      .ddr_scrub_done_i(1'b0),
+      .ddr_scrub_err_i(1'b0),
+      .ddr_bank_o(),
+      .ddr_gate_slverr_o(),
       .io_ddr_ctrl_axi_aw_valid(),
       .io_ddr_ctrl_axi_aw_ready(1'b0),
       .io_ddr_ctrl_axi_aw_bits_addr(),

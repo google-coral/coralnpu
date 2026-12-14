@@ -75,6 +75,12 @@ module coralnpu_soc #(
     output logic io_fault,
     input ddr_clk_i,
     input ddr_rst,
+    input ddr_calib_done_i,
+    input ddr_scrub_busy_i,
+    input ddr_scrub_done_i,
+    input ddr_scrub_err_i,
+    output logic [2:0] ddr_bank_o,
+    output logic ddr_gate_slverr_o,
     output io_ddr_ctrl_axi_aw_valid,
     input io_ddr_ctrl_axi_aw_ready,
     output [AddrWidth-1:0] io_ddr_ctrl_axi_aw_bits_addr,
@@ -225,7 +231,13 @@ module coralnpu_soc #(
       .rst_ni(rst_ni),
       .tl_i(tl_clk_table_h2d),
       .tl_o(tl_clk_table_d2h),
-      .intg_error_o()
+      .intg_error_o(),
+      .ddr_calib_done_i(ddr_calib_done_i),
+      .ddr_scrub_busy_i(ddr_scrub_busy_i),
+      .ddr_scrub_done_i(ddr_scrub_done_i),
+      .ddr_scrub_err_i(ddr_scrub_err_i),
+      .ddr_bank_o(ddr_bank_o),
+      .ddr_gate_slverr_o(ddr_gate_slverr_o)
   );
 
   i2c_master_top i_i2c_master (
