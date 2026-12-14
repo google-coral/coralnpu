@@ -89,7 +89,8 @@ class DmaFillEngine(p: TLULParameters) extends Module {
   val abortConfig = config && io.abort
   val clearNow    = jobEnd || (passEnd && io.abort) || abortConfig || bpJobEnd
 
-  active := MuxUpTo1H(
+  assert(!(io.descriptor.fire && clearNow))
+  active := MuxCase(
     active,
     Seq(
       io.descriptor.fire -> loaded, // new job

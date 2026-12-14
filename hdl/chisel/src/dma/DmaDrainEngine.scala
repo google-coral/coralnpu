@@ -75,7 +75,8 @@ class DmaDrainEngine(p: TLULParameters) extends Module {
     io.abort && active.valid && !active.bits.bypass && (status.issued === 0.U) && io.bufIdle
   val clearNow = jobEnd || (passEnd && io.abort) || abortIdle || bpJobEnd
 
-  active := MuxUpTo1H(
+  assert(!(io.descriptor.fire && clearNow))
+  active := MuxCase(
     active,
     Seq(
       io.descriptor.fire -> loaded, // new job

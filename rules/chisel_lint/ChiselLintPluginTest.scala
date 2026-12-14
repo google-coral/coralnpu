@@ -54,6 +54,40 @@ class ChiselLintPluginTest extends AnyFreeSpec {
   }
 
   "ChiselLintPlugin" - {
+    "catches MuxUpTo1H with register default and allows combinational defaults" in {
+      val (errors, _) = compileWithPlugin(
+        """
+        |import chisel3._
+        |import chisel3.util._
+        |import common._
+        |
+        |class Demo extends Module {
+        |  val io = IO(new Bundle {
+        |    val s0 = Input(Bool())
+        |    val s1 = Input(Bool())
+        |    val v0 = Input(UInt(8.W))
+        |    val v1 = Input(UInt(8.W))
+        |    val outBad = Output(UInt(8.W))
+        |    val outGood = Output(UInt(8.W))
+        |    val outComb = Output(UInt(8.W))
+        |  })
+        |  val badReg = RegInit(0.U(8.W))
+        |  badReg := MuxUpTo1H(badReg, Seq(io.s0 -> io.v0, io.s1 -> io.v1))
+        |
+        |  val goodReg = RegInit(0.U(8.W))
+        |  val sels = Seq(io.s0, io.s1)
+        |  val vals = Seq(io.v0, io.v1)
+        |  goodReg := Mux(sels.reduce(_ || _), Mux1H(sels, vals), goodReg)
+        |
+        |  io.outComb := MuxUpTo1H(0.U(8.W), Seq(io.s0 -> io.v0, io.s1 -> io.v1))
+        |  io.outBad := badReg
+        |  io.outGood := goodReg
+        |}
+        """.stripMargin
+      )
+      assert(extractRules(errors) == List("mux-up-to-1h-reg"), s"Got errors: $errors")
+    }
+
     "catches direct Cat(Mux(...)) updates and allows gated Cat updates" in {
       val (errors, _) = compileWithPlugin(
         """

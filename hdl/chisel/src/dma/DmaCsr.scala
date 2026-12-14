@@ -15,7 +15,6 @@
 package dma
 
 import bus._
-import common._
 
 import chisel3._
 import chisel3.util._
@@ -286,7 +285,8 @@ class DmaCsr(p: TLULParameters) extends Module {
   val allDone = running && fillDescIssued && drainDescIssued &&
     !io.fillBusy && !io.drainBusy
 
-  state := MuxUpTo1H(
+  assert(!(idle && startOk && allDone))
+  state := MuxCase(
     state,
     Seq(
       (idle && startOk) -> CsrState.sRunning, // start accepted

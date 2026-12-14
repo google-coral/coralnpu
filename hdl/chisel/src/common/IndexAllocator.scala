@@ -131,16 +131,15 @@ class IndexAllocatorShifting(capacity: Int) extends IndexAllocator(capacity) {
   io.alloc.bits  := Mux(state.isNonEmpty, state.regs(0), io.free.bits)
   io.free.ready  := !state.valids(capacity - 1)
 
-  state := MuxUpTo1H(
-    state,
-    Seq(
-      (io.alloc.fire && !io.free.fire) -> state.alloc(),
-      (!io.alloc.fire && io.free.fire) -> state.free(io.free.bits),
-      // Alloc and free, overwriting slot 0.
-      (io.alloc.fire && io.free.fire && state.isNonEmpty) -> state.allocAndFree(io.free.bits),
-      // Alloc and free with nAvail==0 does not change internal state.
-      // Illegal free is unreachable
-      (!io.free.ready && io.free.valid) -> State.unreachable()
-    )
+  val stateUpdates = Seq(
+    (io.alloc.fire && !io.free.fire) -> state.alloc(),
+    (!io.alloc.fire && io.free.fire) -> state.free(io.free.bits),
+    // Alloc and free, overwriting slot 0.
+    (io.alloc.fire && io.free.fire && state.isNonEmpty) -> state.allocAndFree(io.free.bits),
+    // Alloc and free with nAvail==0 does not change internal state.
+    // Illegal free is unreachable
+    (!io.free.ready && io.free.valid) -> State.unreachable()
   )
+  assert(PopCount(stateUpdates.map(_._1)) <= 1.U)
+  state := Mux(stateUpdates.map(_._1).reduce(_ || _), Mux1H(stateUpdates), state)
 }

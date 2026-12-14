@@ -21,6 +21,7 @@ import scala.tools.nsc.plugins.{Plugin, PluginComponent}
 /** Scalac compiler plugin that enforces CoralNPU Chisel RTL lint rules on typed Scala ASTs.
   *
   * Rules:
+  *   - `mux-up-to-1h-reg`: Passing a register as the default to `common.MuxUpTo1H`.
   *   - `concat-mux-reg`: Updating a register via `reg := Cat(... Mux(..., reg(...)) ...)`.
   *
   * Suppress an intentional exception with `@SuppressWarnings(Array("chisel-lint"))`,
@@ -576,9 +577,37 @@ private class ChiselLintComponent(
     }
 
     private def checkConnect(pos: Position, lhs: Tree, rhs: Tree): Unit = {
-      val lhsIsReg = isKnownRegExpr(lhs, regSymbols)
-      val lhsSym   = rootSymbolOf(lhs)
-      val lhsPath  = exprPathKey(lhs)
+      val lhsIsReg  = isKnownRegExpr(lhs, regSymbols)
+      val lhsSym    = rootSymbolOf(lhs)
+      val lhsPath   = exprPathKey(lhs)
+      val unwrapped = resolveLocalAlias(rhs, localValRhs)
+
+      decomposeCall(unwrapped) match {
+        case Some((sym, qual, argLists)) =>
+          val owner = callTargetOwner(sym, qual)
+          val name  = sym.name.toString
+
+          // 1. reg := MuxUpTo1H(reg, ...)
+          if (
+            owner == "common.MuxUpTo1H" && isApplyLike(name) &&
+            argLists.nonEmpty && argLists.head.nonEmpty
+          ) {
+            val defaultVal = argLists.head.head
+            val sameTarget =
+              (lhsPath.isDefined && exprPathKey(defaultVal) == lhsPath) ||
+                (lhsSym.isDefined && rootSymbolOf(defaultVal) == lhsSym && exprPathKey(
+                  lhs
+                ) == exprPathKey(defaultVal))
+            if (sameTarget && !isKnownRegExpr(defaultVal, regSymbols)) {
+              report(
+                unwrapped.pos,
+                "mux-up-to-1h-reg",
+                s"Passing '${lhsPath.getOrElse("register")}' as default to 'common.MuxUpTo1H' buries self-feedback in an OR-reduction tree and breaks clock gating; hoist the hold outside with 'Mux(sels.reduce(_ || _), Mux1H(sels, vals), reg)'."
+              )
+            }
+          }
+        case None => ()
+      }
 
       if (whenDepth == 0 && lhsIsReg) {
         val leaves       = collectOuterMuxLeaves(rhs, localValRhs)
@@ -616,7 +645,9 @@ private class ChiselLintComponent(
     }
 
     private def checkCall(app: Tree, sym: Symbol, qual: Tree, argLists: List[List[Tree]]): Unit = {
-      val name = sym.name.toString
+      val owner    = callTargetOwner(sym, qual)
+      val symOwner = ownerFullNameOf(sym)
+      val name     = sym.name.toString
 
       // Connect: lhs := rhs (expands to `connect`, `$colon$eq`, or `do_$colon$eq`)
       if (
@@ -624,6 +655,23 @@ private class ChiselLintComponent(
         isChiselType(qual.tpe) && argLists.nonEmpty && argLists.head.nonEmpty
       ) {
         checkConnect(app.pos, qual, argLists.head.head)
+        return
+      }
+
+      // MuxUpTo1H(reg, ...)
+      if (
+        (owner == "common.MuxUpTo1H" || symOwner == "common.MuxUpTo1H") &&
+        isApplyLike(name) && argLists.nonEmpty && argLists.head.nonEmpty
+      ) {
+        val defaultVal = argLists.head.head
+        if (isKnownRegExpr(defaultVal, regSymbols)) {
+          val label = exprPathKey(defaultVal).getOrElse("register")
+          report(
+            app.pos,
+            "mux-up-to-1h-reg",
+            s"Passing register '$label' as default to 'common.MuxUpTo1H' buries self-feedback in an OR-reduction tree and breaks clock gating; hoist the hold outside with 'Mux(sels.reduce(_ || _), Mux1H(sels, vals), reg)'."
+          )
+        }
       }
     }
 
