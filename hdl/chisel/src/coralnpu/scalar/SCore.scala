@@ -79,7 +79,7 @@ class SCore(p: Parameters) extends Module {
     rob_io.writeAddrVector.get                 := dispatch.io.rvvRdMark.get
     dispatch.io.retirement_buffer_trap_pending := rob_io.trapPending || rvvFlushReg.get
     val rvvRdPipedValid = RegInit(VecInit.fill(p.rvvRetireLanes)(false.B))
-    val rvvRdPipedBits  = Reg(Vec(p.rvvRetireLanes, new Rob2Rt(p)))
+    val rvvRdPipedBits  = RegInit(VecInit.fill(p.rvvRetireLanes)(0.U.asTypeOf(new Rob2Rt(p))))
     rvvRdPipedValid := Mux(
       rob_io.trapRetired || rvvFlushReg.get,
       VecInit.fill(p.rvvRetireLanes)(false.B),
@@ -534,7 +534,7 @@ class SCore(p: Parameters) extends Module {
       // The RVV front-end expects scalar operands to arrive one cycle after
       // dispatch (registered), similar to how the integer regfile's readData
       // ports work.
-      val rvvFrsReg = Reg(Vec(p.instructionLanes, UInt(32.W)))
+      val rvvFrsReg = RegInit(VecInit.fill(p.instructionLanes)(0.U(32.W)))
       for (i <- 0 until p.instructionLanes) {
         // We use read_ports(3) for all lanes because scalar float operands
         // are currently restricted to slot 0.

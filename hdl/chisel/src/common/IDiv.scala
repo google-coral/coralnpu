@@ -50,7 +50,7 @@ class IDiv(n: Int) extends Module {
   val result = RegInit(false.B)
   val count  = Reg(UInt(6.W))
 
-  val state = Reg(Vec(n, new IDivState()))
+  val state = RegInit(VecInit.fill(n)(0.U.asTypeOf(new IDivState())))
 
   val ivalid = io.ina.valid && io.ina.ready && io.inb.valid && io.inb.ready
   val ovalid = io.out.valid && io.out.ready

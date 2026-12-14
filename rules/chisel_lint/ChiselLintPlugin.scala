@@ -24,6 +24,7 @@ import scala.tools.nsc.plugins.{Plugin, PluginComponent}
   *   - `mux-up-to-1h-reg`: Passing a register as the default to `common.MuxUpTo1H`.
   *   - `concat-mux-reg`: Updating a register via `reg := Cat(... Mux(..., reg(...)) ...)`.
   *   - `predef-assert-in-rtl`: Calling `scala.Predef.assert(Boolean)` in Chisel RTL.
+  *   - `uninit-vec`: Instantiating an uninitialized register vector `Reg(Vec(...))`.
   *
   * Suppress an intentional exception with `@SuppressWarnings(Array("chisel-lint"))`,
   * `@SuppressWarnings(Array("chisel-lint:<rule>"))`, `// chisel-lint: allow`, or
@@ -157,6 +158,11 @@ private class ChiselLintComponent(
         val fn = fullNameOf(bc)
         fn == "chisel3.Data" || fn == "chisel3.RawModule" || fn == "chisel3.Module"
       }
+  }
+
+  private def isVecType(tpe: Type): Boolean = {
+    if (tpe == null || tpe == NoType) false
+    else tpe.dealias.baseClasses.exists(bc => fullNameOf(bc) == "chisel3.Vec")
   }
 
   private def isImplicitArgTree(a: Tree): Boolean = {
@@ -695,6 +701,21 @@ private class ChiselLintComponent(
           "predef-assert-in-rtl",
           "Avoid Scala 'Boolean' assert in Chisel RTL; use 'require(...)' for elaboration preconditions or pass a Chisel 'Bool' to hardware 'assert(...)'."
         )
+      }
+
+      // 2. Uninitialized Reg(Vec(...))
+      if (
+        (owner == "chisel3.Reg" || symOwner == "chisel3.Reg") &&
+        isApplyLike(name) && argLists.nonEmpty && argLists.head.nonEmpty
+      ) {
+        val arg = argLists.head.head
+        if (isVecType(arg.tpe)) {
+          report(
+            app.pos,
+            "uninit-vec",
+            "Avoid uninitialized register vector 'Reg(Vec(...))'; initialize with 'RegInit(VecInit.fill(...)(...))'."
+          )
+        }
       }
 
       // MuxUpTo1H(reg, ...)

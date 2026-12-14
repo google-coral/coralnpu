@@ -47,8 +47,8 @@ class FifoIxO[T <: Data](t: T, i: Int, o: Int, n: Int /* depth */ ) extends Modu
 
   val mem = RegInit(VecInit(Seq.fill(n)(0.U(t.getWidth.W).asTypeOf(t))))
 
-  val inpos  = Reg(Vec(i, UInt(mb.W))) // reset below
-  val outpos = Reg(Vec(o, UInt(mb.W))) // reset below
+  val inpos  = RegInit(VecInit.tabulate(i)(_.U(mb.W)))
+  val outpos = RegInit(VecInit.tabulate(o)(_.U(mb.W)))
 
   val mcount   = RegInit(0.U(n1b.W))
   val nempty   = RegInit(false.B)
@@ -85,21 +85,13 @@ class FifoIxO[T <: Data](t: T, i: Int, o: Int, n: Int /* depth */ ) extends Modu
 
   // ---------------------------------------------------------------------------
   // Fifo Control.
-  when(reset.asBool) {
-    for (i <- 0 until i) {
-      inpos(i) := i.U
-    }
-  }.elsewhen(ivalid) {
+  when(ivalid) {
     for (i <- 0 until i) {
       inpos(i) := Increment(inpos(i), icount)
     }
   }
 
-  when(reset.asBool) {
-    for (i <- 0 until o) {
-      outpos(i) := i.U
-    }
-  }.elsewhen(ovalid) {
+  when(ovalid) {
     for (i <- 0 until o) {
       outpos(i) := Increment(outpos(i), ocount)
     }

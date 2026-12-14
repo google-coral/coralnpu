@@ -1901,7 +1901,7 @@ class LsuSuperSlot(p: Parameters) extends Module {
   )
   val stateFromUop = state.fromUop(io.uop.bits)
 
-  val bookkeeping = Reg(Vec(p.lsuSlotTxidEntries, new BookkeepingEntry))
+  val bookkeeping = RegInit(VecInit.fill(p.lsuSlotTxidEntries)(0.U.asTypeOf(new BookkeepingEntry)))
   when(txFire) {
     val entry = MakeWireBundle[BookkeepingEntry](
       new BookkeepingEntry,

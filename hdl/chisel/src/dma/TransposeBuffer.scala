@@ -53,6 +53,10 @@ class TransposeBuffer(p: TLULParameters) extends Module {
     }))
   })
 
+  // Omit reset on the transpose payload array. Control logic writes all stride
+  // rows during sFilling before sDraining reads them, so resetting these
+  // flip-flops adds sync-reset area with no functional benefit.
+  @SuppressWarnings(Array("chisel-lint:uninit-vec"))
   val banks = Reg(Vec(N, Vec(N, UInt(8.W))))
 
   val state = RegInit(BufState.sIdle)

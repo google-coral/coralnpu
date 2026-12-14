@@ -42,6 +42,10 @@ class DmaBypassBuffer[T <: Data](t: T, depth: Int) extends Module {
     val empty = Output(Bool())
   })
 
+  // Omit reset on the payload array. Control logic writes each slot before
+  // full(ptr.head) asserts io.out.valid, so resetting these flip-flops adds
+  // sync-reset area with no functional benefit.
+  @SuppressWarnings(Array("chisel-lint:uninit-vec"))
   val data = Reg(Vec(depth, t))
   val full = RegInit(0.U(depth.W))
   val ptr  = RegInit(0.U.asTypeOf(new BypassPointers(tagWidth)))
