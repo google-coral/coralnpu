@@ -21,10 +21,11 @@ puts "INFO: \[UG949 PostPlace\] Running Placement Quality Gate & Diagnostics..."
 puts "Time: [clock format [clock seconds] -format {%Y-%m-%d %H:%M:%S}]"
 puts "======================================================================"
 
-# 1. Generate standard UG949 diagnostic reports
+# 1. Generate standard UG949 diagnostic reports (plus incremental reuse when active)
 catch { report_timing_summary -max_paths 10 -file "chip_nexus_placed_timing.rpt" }
 catch { report_design_analysis -congestion -complexity -file "chip_nexus_placed_congestion.rpt" }
 catch { report_utilization -file "chip_nexus_placed_utilization.rpt" }
+catch { report_incremental_reuse -file "chip_nexus_incremental_reuse.rpt" }
 
 # 2. Timing assessment
 set timing_paths [get_timing_paths -quiet -max_paths 1 -setup]

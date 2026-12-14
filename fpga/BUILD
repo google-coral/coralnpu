@@ -12,13 +12,14 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-load("@bazel_skylib//rules:common_settings.bzl", "bool_flag", "string_list_flag")
+load("@bazel_skylib//rules:common_settings.bzl", "bool_flag", "string_flag", "string_list_flag")
 load("@coralnpu_host_cpus//:defs.bzl", "ACTION_JOBS", "VERILATOR_THREADS")
 load("@coralnpu_hw//third_party/python:requirements.bzl", "requirement")
 load("@internal_check//:status.bzl", internal_exists = "FOLDER_EXISTS")
 load("@lowrisc_opentitan_gh//rules:fusesoc.bzl", "fusesoc_build")
 load("@rules_cc//cc:defs.bzl", "cc_test")
 load("@rules_python//python:defs.bzl", "py_binary", "py_library", "py_test")
+load("//fpga:vivado_build_config.bzl", "vivado_build_config")
 load("//fpga/eco:ooc_config.bzl", "vivado_ooc_config")
 load("//rules:coralnpu_v2.bzl", "coralnpu_v2_binary")
 load("//rules:coralnpu_v2_sim_test.bzl", "coralnpu_v2_sim_test")
@@ -692,6 +693,40 @@ DDR_SRCS = select({
     "//fpga/ip/ddr4_stub:rtl_files",
 ]
 
+# Build profile flag: "fast" for ~1-3h developer builds with hardware-safe
+# WHS >= 0 closure; "signoff" (default) for canonical high-effort directives.
+string_flag(
+    name = "build_profile",
+    build_setting_default = "signoff",
+    values = [
+        "fast",
+        "signoff",
+    ],
+)
+
+# Optional absolute path to a routed .dcp checkpoint for Vivado native
+# incremental P&R (paired with --strategy=FuseSoC=local or sandbox mount).
+string_flag(
+    name = "incremental_dcp",
+    build_setting_default = "",
+)
+
+# Optional list of pblock names to unplace in STEPS.PLACE_DESIGN.TCL.PRE
+# during incremental P&R so updated floorplan ranges are enforced.
+string_list_flag(
+    name = "unplace_pblocks",
+    build_setting_default = [],
+)
+
+vivado_build_config(
+    name = "vivado_build_cfg",
+    build_profile = ":build_profile",
+    incremental_dcp = ":incremental_dcp",
+    out_core = "build_config/vivado_build_config.core",
+    out_tcl = "build_config/vivado_build_config.tcl",
+    unplace_pblocks = ":unplace_pblocks",
+)
+
 # Optional list of Verilog module names (for example, LsuV3 or SCore) to mark
 # dont_touch during synthesis and implementation so post-route checkpoints
 # preserve exact RTL module port boundaries for fast OOC swapping. Defaults to
@@ -713,11 +748,14 @@ VIVADO_HOOKS = [
     "vivado_hook_write_bitstream_post.tcl",
     "check_pin_assignments.tcl",
     "vivado_pre_opt_hooks.tcl",
+    "vivado_pre_place_hooks.tcl",
     "vivado_post_place_hooks.tcl",
     "vivado_post_route_hooks.tcl",
+    "vivado_report_telemetry.tcl",
     "pblock_u_isp.tcl",
     "pblock_u_ddr.tcl",
     "pblock_vme.tcl",
+    ":build_config/vivado_build_config.tcl",
     ":ooc_config/vivado_ooc_modules.tcl",
 ]
 
@@ -727,6 +765,7 @@ NEXUS_COMMON_SRCS = CORALNPU_SOC_SRCS_COMMON + [
 
 NEXUS_COMMON_CORES = [
     ":chip_nexus.core",
+    ":build_config/vivado_build_config.core",
     ":ooc_config/vivado_ooc_modules.core",
     "//fpga/ip/i2c_master:i2c_master.core",
     "//fpga/ip/ispyocto:ispyocto_core",
@@ -747,6 +786,7 @@ _NEXUS_BITSTREAM_OUTPUT_GROUPS = {
         "exported/memories.mmi",
     ],
     "reports": [
+        "exported/build_telemetry.json",
         "exported/chip_nexus_placed_utilization.rpt",
         "exported/chip_nexus_routed_congestion.rpt",
         "exported/chip_nexus_routed_status.rpt",

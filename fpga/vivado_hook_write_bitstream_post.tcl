@@ -305,3 +305,10 @@ if {[file exists "./chip_nexus_timing_summary_postroute_physopted.rpt"]} {
 stage_artifact "./chip_nexus_placed_utilization.rpt" "${export_dir}/chip_nexus_placed_utilization.rpt"
 stage_artifact "./chip_nexus_routed_congestion.rpt" "${export_dir}/chip_nexus_routed_congestion.rpt"
 stage_artifact "./chip_nexus_routed_status.rpt" "${export_dir}/chip_nexus_routed_status.rpt"
+if {[file exists "./build_telemetry.json"]} {
+    stage_artifact "./build_telemetry.json" "${export_dir}/build_telemetry.json"
+} else {
+    set tf_out [open "${export_dir}/build_telemetry.json" "w"]
+    puts $tf_out "{}"
+    close $tf_out
+}

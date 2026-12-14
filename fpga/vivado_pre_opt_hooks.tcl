@@ -14,6 +14,32 @@
 
 set script_dir [file dirname [file normalize [info script]]]
 
+# Re-apply session-scoped Vivado parameters inside the impl_1 process
+# (set_param values set during project setup do not persist across Vivado invocations).
+set build_profile "signoff"
+if {[file exists "${script_dir}/vivado_build_config.tcl"]} {
+    catch {source "${script_dir}/vivado_build_config.tcl"}
+    if {[info exists ::CORALNPU_BUILD_PROFILE]} {
+        set build_profile [string tolower $::CORALNPU_BUILD_PROFILE]
+    }
+}
+if {[info exists ::env(CORALNPU_BUILD_PROFILE)] && $::env(CORALNPU_BUILD_PROFILE) ne ""} {
+    set build_profile [string tolower $::env(CORALNPU_BUILD_PROFILE)]
+}
+if {[info exists ::env(VIVADO_THREADS)] && [string is integer -strict $::env(VIVADO_THREADS)]} {
+    catch {set_param general.maxThreads $::env(VIVADO_THREADS)}
+} else {
+    catch {set_param general.maxThreads 8}
+}
+if {$build_profile eq "fast"} {
+    set_param route.enableGlobalHoldIter 0
+    puts "INFO: \[PreOpt\] Active build_profile=fast (default sliceLegEffortLimit, enableGlobalHoldIter=0)."
+} else {
+    set_param place.sliceLegEffortLimit 2000
+    set_param route.enableGlobalHoldIter 1
+    puts "INFO: \[PreOpt\] Active build_profile=signoff (sliceLegEffortLimit=2000, enableGlobalHoldIter=1)."
+}
+
 # Run pin assignment and DDR IO standard check
 source "${script_dir}/check_pin_assignments.tcl"
 

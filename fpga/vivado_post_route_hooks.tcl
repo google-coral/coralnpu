@@ -59,3 +59,32 @@ if {$unrouted > 0 || $conflicts > 0} {
     puts "SUCCESS: \[UG949 PostRoute\] 100% of nets cleanly routed with 0 conflicts!"
     puts "======================================================================"
 }
+
+# 4. Hardware-safe hold closure check (critical for fast profile where
+#    POST_ROUTE_PHYS_OPT_DESIGN is disabled). If hold is negative, run a
+#    targeted -hold_fix pass and enforce WHS >= 0.0 ns before bitstream export.
+set build_profile "signoff"
+set workroot [file normalize "../.."]
+if {[file exists "${workroot}/vivado_build_config.tcl"]} {
+    catch {source "${workroot}/vivado_build_config.tcl"}
+    if {[info exists ::CORALNPU_BUILD_PROFILE]} { set build_profile $::CORALNPU_BUILD_PROFILE }
+}
+if {[info exists ::env(CORALNPU_BUILD_PROFILE)] && $::env(CORALNPU_BUILD_PROFILE) ne ""} {
+    set build_profile [string tolower $::env(CORALNPU_BUILD_PROFILE)]
+}
+
+if {$build_profile eq "fast" && [string is double -strict $whs] && $whs < 0.0} {
+    puts "WARNING: \[UG949 PostRoute\] Fast profile routed with negative Hold WHS ($whs ns); running targeted phys_opt_design -hold_fix..."
+    if {[catch {phys_opt_design -hold_fix} hold_err]} {
+        return -code error "Targeted phys_opt_design -hold_fix failed: $hold_err"
+    }
+    catch { report_route_status -file "chip_nexus_routed_status.rpt" }
+    catch { report_timing_summary -max_paths 20 -file "chip_nexus_routed_timing.rpt" }
+    set hold_paths_post [get_timing_paths -quiet -max_paths 1 -hold]
+    set whs_post [expr {[llength $hold_paths_post] > 0 ? [get_property -quiet SLACK [lindex $hold_paths_post 0]] : "N/A"}]
+    puts "INFO: \[UG949 PostRoute\] Post-hold-fix Hold WHS: $whs_post ns"
+    if {[string is double -strict $whs_post] && $whs_post < 0.0} {
+        return -code error "Hold timing violation persists after targeted -hold_fix (WHS = ${whs_post} ns < 0.0 ns); refusing to emit unsafe bitstream."
+    }
+    catch { write_checkpoint -force "chip_nexus_routed.dcp" }
+}

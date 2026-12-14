@@ -37,14 +37,17 @@ filesets:
 
   files_tcl:
     depend:
+      - com.google.coralnpu:fpga:vivado_build_config:0.1
       - com.google.coralnpu:fpga:vivado_ooc_modules:0.1
     files:
       - vivado_setup_hooks.tcl: { file_type: tclSource }
       - vivado_hook_write_bitstream_post.tcl: { file_type: user, copyto: vivado_hook_write_bitstream_post.tcl }
       - check_pin_assignments.tcl: { file_type: user, copyto: check_pin_assignments.tcl }
       - vivado_pre_opt_hooks.tcl: { file_type: user, copyto: vivado_pre_opt_hooks.tcl }
+      - vivado_pre_place_hooks.tcl: { file_type: user, copyto: vivado_pre_place_hooks.tcl }
       - vivado_post_place_hooks.tcl: { file_type: user, copyto: vivado_post_place_hooks.tcl }
       - vivado_post_route_hooks.tcl: { file_type: user, copyto: vivado_post_route_hooks.tcl }
+      - vivado_report_telemetry.tcl: { file_type: user, copyto: vivado_report_telemetry.tcl }
       - pblock_u_isp.tcl: { file_type: user, copyto: pblock_u_isp.tcl }
       - pblock_u_ddr.tcl: { file_type: user, copyto: pblock_u_ddr.tcl }
       - pblock_vme.tcl: { file_type: user, copyto: pblock_vme.tcl }

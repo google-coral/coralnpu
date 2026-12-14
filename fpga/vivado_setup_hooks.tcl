@@ -104,24 +104,84 @@ if {[info exists ::CORALNPU_OOC_MODULES] && [llength $::CORALNPU_OOC_MODULES] > 
     }
 }
 
-# Register optimization, placement quality gate, and post-route assessment hooks
+# Load generated build profile and incremental P&R settings (fast vs signoff)
+set ::CORALNPU_BUILD_PROFILE "signoff"
+set ::CORALNPU_INCREMENTAL_DCP ""
+set ::CORALNPU_UNPLACE_PBLOCKS [list]
+if {[file exists "${workroot}/vivado_build_config.tcl"]} {
+    source "${workroot}/vivado_build_config.tcl"
+}
+if {[info exists ::env(CORALNPU_BUILD_PROFILE)] && $::env(CORALNPU_BUILD_PROFILE) ne ""} {
+    set ::CORALNPU_BUILD_PROFILE [string tolower $::env(CORALNPU_BUILD_PROFILE)]
+}
+if {[info exists ::env(CORALNPU_INCREMENTAL_DCP)] && $::env(CORALNPU_INCREMENTAL_DCP) ne ""} {
+    set ::CORALNPU_INCREMENTAL_DCP $::env(CORALNPU_INCREMENTAL_DCP)
+}
+if {[info exists ::env(CORALNPU_UNPLACE_PBLOCKS)] && $::env(CORALNPU_UNPLACE_PBLOCKS) ne ""} {
+    set ::CORALNPU_UNPLACE_PBLOCKS [split [string map {"," " "} $::env(CORALNPU_UNPLACE_PBLOCKS)]]
+}
+
+if {[info exists ::env(VIVADO_THREADS)] && [string is integer -strict $::env(VIVADO_THREADS)]} {
+    catch {set_param general.maxThreads $::env(VIVADO_THREADS)}
+} else {
+    catch {set_param general.maxThreads 8}
+}
+
+# Configure native incremental P&R when --//fpga:incremental_dcp is supplied
+set incr_active 0
+if {$::CORALNPU_INCREMENTAL_DCP ne ""} {
+    set incr_dcp [file normalize $::CORALNPU_INCREMENTAL_DCP]
+    if {![file exists $incr_dcp]} {
+        return -code error "Requested --//fpga:incremental_dcp checkpoint does not exist: ${incr_dcp}"
+    }
+    set incr_active 1
+    set_property AUTO_INCREMENTAL_CHECKPOINT 0 [get_runs impl_1]
+    set_property INCREMENTAL_CHECKPOINT $incr_dcp [get_runs impl_1]
+    set_property INCREMENTAL_CHECKPOINT.DIRECTIVE [expr {$::CORALNPU_BUILD_PROFILE eq "fast" ? "RuntimeOptimized" : "TimingClosure"}] [get_runs impl_1]
+    set_property STEPS.PLACE_DESIGN.TCL.PRE "${workroot}/vivado_pre_place_hooks.tcl" [get_runs impl_1]
+    puts "INFO: \[BuildProfile\] Enabled incremental P&R against ${incr_dcp} (unplace_pblocks=[list $::CORALNPU_UNPLACE_PBLOCKS])"
+} else {
+    set_property INCREMENTAL_CHECKPOINT {} [get_runs impl_1]
+    set_property STEPS.PLACE_DESIGN.TCL.PRE {} [get_runs impl_1]
+}
+
+# Register optimization, placement quality gate, post-route assessment, and telemetry hooks
 set_property STEPS.OPT_DESIGN.TCL.PRE "${workroot}/vivado_pre_opt_hooks.tcl" [get_runs impl_1]
 set_property STEPS.PLACE_DESIGN.TCL.POST "${workroot}/vivado_post_place_hooks.tcl" [get_runs impl_1]
 set_property STEPS.ROUTE_DESIGN.TCL.POST "${workroot}/vivado_post_route_hooks.tcl" [get_runs impl_1]
+set_property STEPS.WRITE_BITSTREAM.TCL.PRE "${workroot}/vivado_report_telemetry.tcl" [get_runs impl_1]
 
-# Implementation directives for placement, phys_opt, and route (UG949)
-set_property -name {STEPS.OPT_DESIGN.ARGS.MORE OPTIONS} -value {-muxf_remap} -objects [get_runs impl_1]
-set_property STEPS.PLACE_DESIGN.ARGS.DIRECTIVE SSI_SpreadSLLs [get_runs impl_1]
-set_property STEPS.PHYS_OPT_DESIGN.ARGS.DIRECTIVE ExploreWithAggressiveHoldFix [get_runs impl_1]
-set_property STEPS.ROUTE_DESIGN.ARGS.DIRECTIVE MoreGlobalIterations [get_runs impl_1]
-
-# Enable post-route physical optimization to clean up any remaining hold slack
-set_property STEPS.POST_ROUTE_PHYS_OPT_DESIGN.IS_ENABLED true [get_runs impl_1]
-set_property STEPS.POST_ROUTE_PHYS_OPT_DESIGN.ARGS.DIRECTIVE Explore [get_runs impl_1]
-
-set_param place.sliceLegEffortLimit 2000
-set_param route.enableGlobalHoldIter 1
+# Implementation directives selected by --//fpga:build_profile (fast | signoff)
+# Note: Vivado rejects combining '-muxf_remap' (MORE OPTIONS) with a non-Default
+# opt_design '-directive' ([Vivado_Tcl 4-167]). Keep '-muxf_remap' on signoff
+# (Default opt_design directive) and clear MORE OPTIONS on fast (RuntimeOptimized).
+if {$::CORALNPU_BUILD_PROFILE eq "fast"} {
+    puts "INFO: \[BuildProfile\] Applying FAST developer build profile (incr=${incr_active})."
+    set_property STEPS.SYNTH_DESIGN.ARGS.DIRECTIVE RuntimeOptimized [get_runs synth_1]
+    set_property -name {STEPS.OPT_DESIGN.ARGS.MORE OPTIONS} -value {} -objects [get_runs impl_1]
+    set_property STEPS.OPT_DESIGN.ARGS.DIRECTIVE RuntimeOptimized [get_runs impl_1]
+    set_property STEPS.PLACE_DESIGN.ARGS.DIRECTIVE [expr {$incr_active ? "RuntimeOptimized" : "AltSpreadLogic_medium"}] [get_runs impl_1]
+    set_property STEPS.PHYS_OPT_DESIGN.IS_ENABLED true [get_runs impl_1]
+    set_property STEPS.PHYS_OPT_DESIGN.ARGS.DIRECTIVE Default [get_runs impl_1]
+    set_property STEPS.ROUTE_DESIGN.ARGS.DIRECTIVE RuntimeOptimized [get_runs impl_1]
+    set_property STEPS.POST_ROUTE_PHYS_OPT_DESIGN.IS_ENABLED false [get_runs impl_1]
+    set_param route.enableGlobalHoldIter 0
+} elseif {$::CORALNPU_BUILD_PROFILE eq "signoff"} {
+    puts "INFO: \[BuildProfile\] Applying SIGNOFF high-effort build profile (incr=${incr_active})."
+    set_property STEPS.SYNTH_DESIGN.ARGS.DIRECTIVE Default [get_runs synth_1]
+    set_property -name {STEPS.OPT_DESIGN.ARGS.MORE OPTIONS} -value {-muxf_remap} -objects [get_runs impl_1]
+    set_property STEPS.PLACE_DESIGN.ARGS.DIRECTIVE [expr {$incr_active ? "Explore" : "SSI_SpreadSLLs"}] [get_runs impl_1]
+    set_property STEPS.PHYS_OPT_DESIGN.IS_ENABLED true [get_runs impl_1]
+    set_property STEPS.PHYS_OPT_DESIGN.ARGS.DIRECTIVE ExploreWithAggressiveHoldFix [get_runs impl_1]
+    set_property STEPS.ROUTE_DESIGN.ARGS.DIRECTIVE MoreGlobalIterations [get_runs impl_1]
+    set_property STEPS.POST_ROUTE_PHYS_OPT_DESIGN.IS_ENABLED true [get_runs impl_1]
+    set_property STEPS.POST_ROUTE_PHYS_OPT_DESIGN.ARGS.DIRECTIVE Explore [get_runs impl_1]
+    set_param place.sliceLegEffortLimit 2000
+    set_param route.enableGlobalHoldIter 1
+} else {
+    return -code error "Unsupported build profile '${::CORALNPU_BUILD_PROFILE}'; expected 'fast' or 'signoff'."
+}
 
 # Register the post-bitstream hook to stitch DDR4 calibration firmware when
-# present, convert the bitstream to BIN format, and stage Bazel output groups.
+# needed (legacy flow), convert the bitstream to BIN format, and stage Bazel outputs.
 set_property STEPS.WRITE_BITSTREAM.TCL.POST "${workroot}/vivado_hook_write_bitstream_post.tcl" [get_runs impl_1]
