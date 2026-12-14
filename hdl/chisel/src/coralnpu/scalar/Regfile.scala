@@ -238,7 +238,7 @@ class Regfile(p: Parameters) extends Module {
   // Assertions.
   // ***************************************************************************
   for (i <- 0 until p.instructionLanes) {
-    assert(busAddr(i).getWidth == p.lsuAddrBits)
+    require(busAddr(i).getWidth == p.lsuAddrBits)
   }
 
   for (i <- 0 until p.instructionLanes + extraWritePorts) {

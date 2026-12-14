@@ -23,6 +23,7 @@ import scala.tools.nsc.plugins.{Plugin, PluginComponent}
   * Rules:
   *   - `mux-up-to-1h-reg`: Passing a register as the default to `common.MuxUpTo1H`.
   *   - `concat-mux-reg`: Updating a register via `reg := Cat(... Mux(..., reg(...)) ...)`.
+  *   - `predef-assert-in-rtl`: Calling `scala.Predef.assert(Boolean)` in Chisel RTL.
   *
   * Suppress an intentional exception with `@SuppressWarnings(Array("chisel-lint"))`,
   * `@SuppressWarnings(Array("chisel-lint:<rule>"))`, `// chisel-lint: allow`, or
@@ -103,19 +104,40 @@ private class ChiselLintComponent(
 
   def newPhase(prev: Phase): Phase = new StdPhase(prev) {
     def apply(unit: CompilationUnit): Unit = {
-      val regSymbols  = mutable.Set[Symbol]()
-      val localValRhs = mutable.Map[Symbol, Tree]()
+      val fileUsesChisel = unitContainsChisel(unit.body)
+      val regSymbols     = mutable.Set[Symbol]()
+      val localValRhs    = mutable.Map[Symbol, Tree]()
 
       // Pass 1: collect local register symbols and val aliases.
       collectUnitFacts(unit.body, regSymbols, localValRhs)
 
       // Pass 2: traverse and emit diagnostics.
       val traverser = new LintTraverser(
+        fileUsesChisel,
         regSymbols.toSet,
         localValRhs.toMap
       )
       traverser.traverse(unit.body)
     }
+  }
+
+  private def unitContainsChisel(tree: Tree): Boolean = {
+    var found = false
+    val t     = new Traverser {
+      override def traverse(node: Tree): Unit = {
+        if (found) return
+        node match {
+          case Import(expr, _) if expr.tpe != null && expr.tpe.toString.contains("chisel3") =>
+            found = true
+          case d: ClassDef if d.symbol != null && isChiselType(d.symbol.tpe) =>
+            found = true
+          case _ =>
+            super.traverse(node)
+        }
+      }
+    }
+    t.traverse(tree)
+    found
   }
 
   private def fullNameOf(sym: Symbol): String = {
@@ -484,6 +506,7 @@ private class ChiselLintComponent(
   }
 
   private class LintTraverser(
+    fileUsesChisel: Boolean,
     regSymbols: Set[Symbol],
     localValRhs: Map[Symbol, Tree]
   ) extends Traverser {
@@ -656,6 +679,22 @@ private class ChiselLintComponent(
       ) {
         checkConnect(app.pos, qual, argLists.head.head)
         return
+      }
+
+      // 1. Predef.assert(Boolean) or chisel3.assert(Boolean) in Chisel RTL
+      val isPredefAssert =
+        (owner == "scala.Predef" || symOwner == "scala.Predef") && name == "assert"
+      val isChiselBoolAssert =
+        (owner == "chisel3.assert" || symOwner == "chisel3.assert") && isApplyLike(name) &&
+          argLists.headOption
+            .flatMap(_.headOption)
+            .exists(a => a.tpe != null && a.tpe.widen =:= definitions.BooleanTpe)
+      if (fileUsesChisel && (isPredefAssert || isChiselBoolAssert)) {
+        report(
+          app.pos,
+          "predef-assert-in-rtl",
+          "Avoid Scala 'Boolean' assert in Chisel RTL; use 'require(...)' for elaboration preconditions or pass a Chisel 'Bool' to hardware 'assert(...)'."
+        )
       }
 
       // MuxUpTo1H(reg, ...)

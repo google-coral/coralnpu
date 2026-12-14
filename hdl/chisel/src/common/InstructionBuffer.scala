@@ -34,7 +34,7 @@ object DecoupledVectorIO {
 // Note any instruction will be available to dequeu one full cycle follong enqueuing.
 // This must be accounted for when using the instruction buffer as there is no backpressure.
 class InstructionBuffer[T <: Data](val gen: T, val n: Int, val window: Int) extends Module {
-  assert(window % n == 0)
+  require(window % n == 0)
 
   val io = IO(new Bundle {
     val feedIn = Flipped(DecoupledVectorIO(gen, n))

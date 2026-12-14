@@ -65,8 +65,8 @@ class Bf16 extends Bundle {
 
 object Bf16 {
   def apply(sign: Bool, exponent: UInt, mantissa: UInt): Bf16 = {
-    assert(exponent.getWidth == 8)
-    assert(mantissa.getWidth == 7)
+    require(exponent.getWidth == 8)
+    require(mantissa.getWidth == 7)
     val fp = Wire(new Bf16)
     fp.mantissa := mantissa
     fp.exponent := exponent
@@ -75,7 +75,7 @@ object Bf16 {
   }
 
   def fromWord(word: UInt): Bf16 = {
-    assert(word.getWidth == 16)
+    require(word.getWidth == 16)
     val fp = Wire(new Bf16)
     fp.mantissa := word(6, 0)
     fp.exponent := word(14, 7)
@@ -86,8 +86,8 @@ object Bf16 {
 
 object Fp32 {
   def apply(sign: Bool, exponent: UInt, mantissa: UInt): Fp32 = {
-    assert(exponent.getWidth == 8)
-    assert(mantissa.getWidth == 23)
+    require(exponent.getWidth == 8)
+    require(mantissa.getWidth == 23)
     val fp = Wire(new Fp32)
     fp.mantissa := mantissa
     fp.exponent := exponent
@@ -96,7 +96,7 @@ object Fp32 {
   }
 
   def fromWord(word: UInt): Fp32 = {
-    assert(word.getWidth == 32)
+    require(word.getWidth == 32)
     val fp = Wire(new Fp32)
     fp.mantissa := word(22, 0)
     fp.exponent := word(30, 23)
@@ -114,7 +114,7 @@ object Fp32 {
     */
   def fromInteger(int: UInt, sign: Bool): Fp32 = {
     val intLength = int.getWidth
-    assert(intLength == 32, "fromInteger currently only supports 32-bit ints")
+    require(intLength == 32, "fromInteger currently only supports 32-bit ints")
     val floatSign = sign & int(intLength - 1)
     val absInt    = Mux(floatSign, (~int) + 1.U, int)
 

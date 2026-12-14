@@ -21,7 +21,7 @@ import chisel3.util._
 // result[i] = data[indices[i]]
 object Gather {
   def apply[T <: Data](indices: Vec[UInt], data: Vec[T]): Vec[T] = {
-    assert((1 << indices(0).getWidth) == data.length)
+    require((1 << indices(0).getWidth) == data.length)
     VecInit(indices.map(idx => data(idx)))
   }
 }
@@ -63,12 +63,12 @@ object Scatter {
     indices: Vec[UInt],
     data: Vec[T]
   ): (Vec[T], Vec[Bool], Vec[Bool]) = {
-    assert(valid.length == data.length)
-    assert(indices.length == data.length)
+    require(valid.length == data.length)
+    require(indices.length == data.length)
     val dtype      = chiselTypeOf(data(0))
     val indexWidth = indices(0).getWidth
     // Prevent scattering to a unreasonably wide vector. Limit to ~65k elements.
-    assert(indexWidth <= 16)
+    require(indexWidth <= 16)
     val resultLength = 1 << indexWidth
 
     // Generate resultMask and indicesSelected using a "selectionMatrix".

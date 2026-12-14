@@ -39,14 +39,14 @@ object MuxOR {
 
 object Min {
   def apply(a: UInt, b: UInt): UInt = {
-    assert(a.getWidth == b.getWidth)
+    require(a.getWidth == b.getWidth)
     Mux(a < b, a, b)
   }
 }
 
 object Max {
   def apply(a: UInt, b: UInt): UInt = {
-    assert(a.getWidth == b.getWidth)
+    require(a.getWidth == b.getWidth)
     Mux(a > b, a, b)
   }
 }
@@ -62,7 +62,7 @@ object SignExt {
   def apply(v: UInt, n: Int): UInt = {
     val s = v.getWidth
     val r = Cat(Repeat(v(s - 1), n - s), v)
-    assert(r.getWidth == n)
+    require(r.getWidth == n)
     r.asUInt
   }
 }
@@ -140,7 +140,7 @@ object OrReduce {
 
 object VecAt {
   def apply(data: Vec[Bool], index: UInt): Bool = {
-    assert(data.length == (1 << index.getWidth))
+    require(data.length == (1 << index.getWidth))
     val count    = data.length
     val dataUInt = Wire(Vec(count, UInt(1.W)))
     for (i <- 0 until count) {
@@ -150,14 +150,14 @@ object VecAt {
   }
 
   def apply(data: Vec[UInt], index: UInt): UInt = {
-    assert(data.length == (1 << index.getWidth))
+    require(data.length == (1 << index.getWidth))
     OrReduce(IndexMask(data, index))
   }
 }
 
 object BoolAt {
   def apply(udata: UInt, index: UInt): Bool = {
-    assert(udata.getWidth == (1 << index.getWidth))
+    require(udata.getWidth == (1 << index.getWidth))
     val width = udata.getWidth
     val data  = Wire(Vec(width, UInt(1.W)))
     for (i <- 0 until width) {
@@ -218,7 +218,7 @@ object WiredOR {
 // Page mask for two address ranges, factoring unaligned address overflow.
 object PageMaskShift {
   def apply(address: UInt, length: UInt): UInt = {
-    assert(address.getWidth == 32)
+    require(address.getWidth == 32)
 
     // Find the power2 page size that contains the range offset+length.
     // The address width is one less than length, as we want to use the
@@ -264,11 +264,11 @@ object PageMaskShift {
     // not perform in page test beyond the segmentBits size.
     val addrmask = Cat(address(31, 10), ~0.U(10.W), 1.U(1.W))
     val cto      = PriorityEncoder(~addrmask)
-    assert(cto.getWidth == 6)
+    require(cto.getWidth == 6)
 
     // Mask shift value.
     val shift = Mux(psel =/= 0.U, pshift, cto)
-    assert(shift.getWidth == 6)
+    require(shift.getWidth == 6)
 
     shift
   }
@@ -317,10 +317,10 @@ object Clz {
 
 object WCtz {
   def apply(bits: UInt, offset: Int = 0): UInt = {
-    assert((bits.getWidth % 32) == 0)
+    require((bits.getWidth % 32) == 0)
     val z = Ctz(bits(31, 0))
     val v = z | offset.U
-    assert(z.getWidth == 6)
+    require(z.getWidth == 6)
     if (bits.getWidth > 32) {
       Mux(!z(5), v, WCtz(bits(bits.getWidth - 1, 32), offset + 32))
     } else {

@@ -57,7 +57,7 @@ class Dvu(p: Parameters) extends Module {
   def Divide(prvDivide: UInt, prvRemain: UInt, denom: UInt): (UInt, UInt) = {
     val shfRemain = Cat(prvRemain(p.xlen - 2, 0), prvDivide(p.xlen - 1))
     val subtract  = shfRemain -& denom
-    assert(subtract.getWidth == (p.xlen + 1))
+    require(subtract.getWidth == (p.xlen + 1))
     val divDivide = Wire(UInt(p.xlen.W))
     val divRemain = Wire(UInt(p.xlen.W))
 

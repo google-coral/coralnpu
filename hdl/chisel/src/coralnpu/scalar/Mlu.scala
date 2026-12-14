@@ -89,7 +89,7 @@ class Mlu(p: Parameters) extends Module {
   val rs1s      = Cat(rs1signed && rs1(p.xlen - 1), rs1).asSInt
   val rs2s      = Cat(rs2signed && rs2(p.xlen - 1), rs2).asSInt
   val prod      = rs1s * rs2s
-  assert(prod.getWidth == (2 * p.xlen + 2))
+  require(prod.getWidth == (2 * p.xlen + 2))
 
   val stage2 = Wire(Decoupled(new MluStage2(p)))
   stage2.valid      := valid2in

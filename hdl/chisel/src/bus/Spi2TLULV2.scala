@@ -681,7 +681,7 @@ class Spi2TLULV2_TlulDomain(p: TLULParameters, val wordWidth: Int = 8) extends M
   * SPI and TLUL domains and connects them via AsyncQueues.
   */
 class Spi2TLULV2(p: TLULParameters, val dataWidth: Int = 1) extends Module {
-  assert(p.w == 16)
+  require(p.w == 16)
   val wordWidth  = if (dataWidth == 16) 16 else 8
   val wrCdcDepth = if (dataWidth == 16) 32 else 16
   val tlul_p     = p

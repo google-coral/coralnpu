@@ -70,7 +70,7 @@ class FloatInstruction(p: Parameters) extends Bundle {
   val uses_rs2   = Bool()
 
   def valid_frm(csr_rm: UInt): Bool = {
-    assert(csr_rm.getWidth == 3)
+    require(csr_rm.getWidth == 3)
     (rm <= 4.U) ||                         // Instruction FRM is valid
     ((rm === "b111".U) && (csr_rm <= 4.U)) // CSR is valid
   }

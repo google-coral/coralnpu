@@ -158,7 +158,7 @@ class DebugModule(p: Parameters) extends Module {
   }
 
   def LegalizeDmcontrol(in: UInt): UInt = {
-    assert(in.getWidth == 32)
+    require(in.getWidth == 32)
     val new_dmcontrol = Wire(UInt(32.W))
     val ndmreset      = req.bits.data(1)
     val dmactive      = req.bits.data(0)

@@ -89,9 +89,9 @@ class RetirementBuffer(p: Parameters, mini: Boolean = false) extends Module {
   val storeComplete = Pipe(io.storeComplete)
 
   val bufferSize = p.retirementBufferSize
-  assert(bufferSize >= p.instructionLanes)
-  assert(bufferSize >= p.retirementLanes)
-  assert(p.retirementLanes >= io.writeDataScalar.length)
+  require(bufferSize >= p.instructionLanes)
+  require(bufferSize >= p.retirementLanes)
+  require(p.retirementLanes >= io.writeDataScalar.length)
   // Construct a circular buffer of `bufferSize`, that can enqueue and dequeue `bufferSize` elements
   // per cycle. This will be used to store information about dispatched instructions.
   val instBuffer = Module(

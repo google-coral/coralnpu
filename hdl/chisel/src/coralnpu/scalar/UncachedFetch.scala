@@ -339,7 +339,7 @@ class Fetcher(p: Parameters) extends Module {
   })
 
   val lsb = log2Ceil(p.fetchDataBits / 8)
-  assert((p.fetchDataBits == 128 && lsb == 4) || (p.fetchDataBits == 256 && lsb == 5))
+  require((p.fetchDataBits == 128 && lsb == 4) || (p.fetchDataBits == 256 && lsb == 5))
 
   val maxConcurrentTx = p.fetchMaxConcurrentTx
   val txidAllocator   = Module(new IndexAllocatorShifting(maxConcurrentTx))
@@ -429,7 +429,7 @@ class FetchControl(p: Parameters) extends Module {
   val lsb = log2Ceil(p.fetchDataBits / 8)
 
   def PredictJump(addr: UInt, inst: UInt): ValidIO[UInt] = {
-    assert(p.instructionBits == 32)
+    require(p.instructionBits == 32)
     val jal    = inst === BitPat("b????????????????????_?????_1101111")
     val immjal = Cat(Fill(12, inst(31)), inst(19, 12), inst(20), inst(30, 21), 0.U(1.W))
     val bxx    = inst === BitPat("b???????_?????_?????_???_?????_1100011") &&
@@ -457,7 +457,7 @@ class FetchControl(p: Parameters) extends Module {
   def Predecode(fetchResponse: FetchResponse): PredecodeOutput = {
     val addr = fetchResponse.addr
     val lsb  = log2Ceil(p.fetchDataBits / 8)
-    assert((p.fetchDataBits == 128 && lsb == 4) || (p.fetchDataBits == 256 && lsb == 5))
+    require((p.fetchDataBits == 128 && lsb == 4) || (p.fetchDataBits == 256 && lsb == 5))
     val baseAddr  = addr(p.fetchAddrBits - 1, lsb)
     val startElem = addr(lsb - 1, lsb - log2Ceil(p.fetchInstrSlots))
 

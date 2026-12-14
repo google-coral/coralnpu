@@ -110,9 +110,9 @@ object Clz {
 // Zip bytes/half-words in a pair of words.
 object Zip32 {
   def apply(sz: UInt, a0: UInt, b0: UInt): UInt = {
-    assert(sz.getWidth == 3)
-    assert(a0.getWidth == 32)
-    assert(b0.getWidth == 32)
+    require(sz.getWidth == 3)
+    require(a0.getWidth == 32)
+    require(b0.getWidth == 32)
 
     // Zip half-words
     val zipHalf = sz(0) | sz(1)
@@ -130,7 +130,7 @@ object Zip32 {
 
 object UIntToVec {
   def apply(in: UInt, elemWidth: Int): Vec[UInt] = {
-    assert((in.getWidth % elemWidth) == 0)
+    require((in.getWidth % elemWidth) == 0)
     VecInit((0 until in.getWidth by elemWidth).map(x => in(x + elemWidth - 1, x)))
   }
 }
@@ -264,7 +264,7 @@ object VectorWindow {
         val stages = group.map(_._2)
         shiftStage4(curr, bits, stages, windowSize)
       } else {
-        assert(group.length == 1)
+        require(group.length == 1)
         val (bit, stage) = group(0)
         shiftStage2(curr, bit, stage, windowSize)
       }

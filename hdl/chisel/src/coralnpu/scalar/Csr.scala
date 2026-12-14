@@ -155,7 +155,7 @@ class Dcsr(p: Parameters) extends Bundle {
       step,
       prv
     )
-    assert(ret.getWidth == 32)
+    require(ret.getWidth == 32)
     if (p.xlen == 32) {
       ret
     } else {
@@ -291,7 +291,7 @@ class Csr(p: Parameters) extends Module {
   })
 
   def LegalizeTdata1(wdata: UInt): Tdata1 = {
-    assert(wdata.getWidth == p.xlen)
+    require(wdata.getWidth == p.xlen)
     val newWdata = Wire(new Tdata1(p))
     newWdata.data := Cat(
       6.U(4.W),          // type

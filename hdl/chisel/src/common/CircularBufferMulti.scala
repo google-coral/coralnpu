@@ -19,8 +19,8 @@ import chisel3.util._
 
 class CircularBufferMulti[T <: Data](t: T, n: Int, capacity: Int) extends Module {
   // For the time being, restrict to powers of 2
-  assert(isPow2(n))
-  assert(isPow2(capacity))
+  require(isPow2(n))
+  require(isPow2(capacity))
   val io = IO(new Bundle {
     val enqValid = Input(UInt(log2Ceil(n + 1).W))
     val enqData  = Input(Vec(n, t))

@@ -243,9 +243,9 @@ class Parameters(var m: Seq[MemoryRegion] = Seq(), val hartId: Int = 0, var xlen
   var fetchDataBits             = 256                // do not change
   var fetchMaxConcurrentTx: Int = 2
   def fetchInstrSlots: Int      = {
-    assert(fetchDataBits   % 32 == 0)
-    assert(instructionBits % 32 == 0)
-    assert(fetchDataBits   % instructionBits == 0)
+    require(fetchDataBits   % 32 == 0)
+    require(instructionBits % 32 == 0)
+    require(fetchDataBits   % instructionBits == 0)
     fetchDataBits / instructionBits
   }
 

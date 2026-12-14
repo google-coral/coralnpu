@@ -115,6 +115,26 @@ class ChiselLintPluginTest extends AnyFreeSpec {
       assert(extractRules(errors) == List("concat-mux-reg"), s"Got: $errors")
     }
 
+    "catches Predef.assert(Boolean) in RTL while allowing require and Chisel assert(Bool)" in {
+      val (errors, _) = compileWithPlugin(
+        """
+        |import chisel3._
+        |
+        |class Demo(w: Int) extends Module {
+        |  require(w > 0)
+        |  assert(w == 8)
+        |  val io = IO(new Bundle {
+        |    val a = Input(Bool())
+        |    val b = Output(Bool())
+        |  })
+        |  assert(io.a)
+        |  io.b := io.a
+        |}
+        """.stripMargin
+      )
+      assert(extractRules(errors) == List("predef-assert-in-rtl"), s"Got: $errors")
+    }
+
     "supports warn-only mode and targeted inline/annotation suppressions" in {
       val code =
         """

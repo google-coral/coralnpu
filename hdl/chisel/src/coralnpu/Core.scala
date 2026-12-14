@@ -132,7 +132,7 @@ object EmitCore extends App {
       chiselArgs = chiselArgs :+ arg
     }
   }
-  assert(!(useAxi && useTlul))
+  require(!(useAxi && useTlul))
   require(!p.enableVme || p.enableRvv, "--enableVme requires --enableRvv=True")
   require(
     p.enableItcm || p.enableAxiInstructionFetch,

@@ -104,16 +104,16 @@ object Fma {
     // Hopefully shift here matches propagation delay of potential C inversion.
     val shift          = (Clamp(-state1.shift, 0.S, 63.S).asUInt)(5, 0)
     val ab_significand = (state1.significand >> shift).zext
-    assert(ab_significand.getWidth == 49)
+    require(ab_significand.getWidth == 49)
     // Zext and invert if necessary
     val c_significand = Mux(state1.sub, -(state1.c_significand.zext), state1.c_significand.zext)
-    assert(c_significand.getWidth == 49)
+    require(c_significand.getWidth == 49)
 
     val significand_sum = ab_significand +& c_significand
-    assert(significand_sum.getWidth == 50)
+    require(significand_sum.getWidth == 50)
     val sign            = significand_sum(49)
     val new_significand = (significand_sum.abs.asUInt)(48, 0)
-    assert(new_significand.getWidth == 49)
+    require(new_significand.getWidth == 49)
     state2.sign        := state1.ab_sign ^ sign
     state2.significand := new_significand
 

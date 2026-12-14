@@ -109,7 +109,7 @@ class SecdedEncoder(val DATA_W: Int) extends Module {
     io.data_o := Cat(ecc, io.data_i)
   } else {
     // Ensure we don't try to synthesize for an unsupported width.
-    assert(false, "Unsupported DATA_W for SecdedEncoder")
+    require(false, "Unsupported DATA_W for SecdedEncoder")
     io.data_o := 0.U // Default assignment to avoid compilation errors
   }
 
