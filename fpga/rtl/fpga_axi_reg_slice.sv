@@ -13,11 +13,12 @@
 // limitations under the License.
 
 // ==============================================================================
-// UltraScale+ Inter-Die SLL AXI Register Slice (Skid Buffer)
+// UltraScale+ AXI4 Pipeline Register Slice (Full-Throughput Skid Buffer)
 //
-// Provides 100% register isolation for inter-SLR crossings.
-// Maps to dedicated Xilinx Laguna flip-flops (REG_LAGUNA), eliminating long SLL
-// routing delays across SLR boundaries with zero bubbles (sustained 1 beat/clk).
+// Provides 100% registered valid/ready/data timing isolation across SLR or
+// island boundaries with zero bubbles (sustained 1 beat/clk). Only control
+// valid bits are reset; wide payload data registers are reset-free to avoid
+// bloating high-fanout reset trees (e.g., c0_ddr4_ui_clk_sync_rst).
 // ==============================================================================
 
 `timescale 1ns / 1ps
@@ -43,36 +44,45 @@ module fpga_skid_buffer #(
   assign m_valid = buf_valid;
   assign m_data  = buf_data;
 
+  // Control valid registers (reset cleanly to empty).
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
       buf_valid  <= 1'b0;
       skid_valid <= 1'b0;
-      buf_data   <= '0;
-      skid_data  <= '0;
     end else begin
       if (m_ready) begin
         if (skid_valid) begin
           buf_valid  <= 1'b1;
-          buf_data   <= skid_data;
           skid_valid <= 1'b0;
         end else if (s_valid) begin
           buf_valid  <= 1'b1;
-          buf_data   <= s_data;
           skid_valid <= 1'b0;
         end else begin
           buf_valid <= 1'b0;
         end
-      end else begin
-        // Downstream stalled; capture in skid register if primary is occupied
-        if (s_valid && s_ready) begin
-          if (buf_valid) begin
-            skid_valid <= 1'b1;
-            skid_data  <= s_data;
-          end else begin
-            buf_valid <= 1'b1;
-            buf_data  <= s_data;
-          end
+      end else if (s_valid && s_ready) begin
+        if (buf_valid) begin
+          skid_valid <= 1'b1;
+        end else begin
+          buf_valid <= 1'b1;
         end
+      end
+    end
+  end
+
+  // Data payload registers (reset-free; always written before *_valid asserts).
+  always_ff @(posedge clk) begin
+    if (m_ready) begin
+      if (skid_valid) begin
+        buf_data <= skid_data;
+      end else if (s_valid) begin
+        buf_data <= s_data;
+      end
+    end else if (s_valid && s_ready) begin
+      if (buf_valid) begin
+        skid_data <= s_data;
+      end else begin
+        buf_data <= s_data;
       end
     end
   end

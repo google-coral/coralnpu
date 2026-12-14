@@ -130,5 +130,3 @@ targets:
     tools:
       vivado:
         part: "xcvu13p-fhga2104-2-e"
-        STEPS.SYNTH_DESIGN.TCL.PRE:
-          - vivado_pre_synth.tcl

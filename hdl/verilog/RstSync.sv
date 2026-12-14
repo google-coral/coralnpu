@@ -44,6 +44,13 @@ module RstSync (
 
   assign rstn_o = rst_delay_reg[RST_DELAY-1];
 
+`ifdef FPGA_XILINX
+  // On UltraScale+ FPGA, bypass the intermediate BUFGCE clock gate here so
+  // CoreAxi does not cascade three BUFGCE buffers in series (clkgen ->
+  // RstSync -> CoreAxi.cg), which introduces cross-SLR hold skew. Reset
+  // deassertion remains synchronized via rst_delay_reg.
+  assign clk_o = clk_i;
+`else
   logic clk_en_int;
   assign clk_en_int = clk_en & rst_delay_reg[CLK_DELAY+RST_DELAY-1];
 
@@ -53,6 +60,7 @@ module RstSync (
       .te(te),
       .clk_o(clk_o)
   );
+`endif
 
 `ifndef SYNTHESIS
   initial begin

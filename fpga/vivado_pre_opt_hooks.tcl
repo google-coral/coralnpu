@@ -29,56 +29,60 @@ source "${script_dir}/pblock_vme.tcl"
 # Fine-Grained Multi-SLR Partitioning (Floorplan Rationalization)
 # SLR1: System Crossbar + System SRAM (128 URAM288 blocks = 40% SLR1 URAMs)
 set sram_slr1 [get_cells -quiet -hierarchical -filter {IS_PRIMITIVE == 0 && (NAME =~ *sram/sram*)}]
-if {[llength $sram_slr1] > 0} {
-    set_property USER_SLR_ASSIGNMENT SLR1 $sram_slr1
-    puts "INFO: Assigned USER_SLR_ASSIGNMENT SLR1 to [llength $sram_slr1] System SRAM cells."
+if {[llength $sram_slr1] == 0} {
+    return -code error "ERROR: USER_SLR_ASSIGNMENT SLR1 matched 0 System SRAM cells (*sram/sram*)!"
 }
+set_property USER_SLR_ASSIGNMENT SLR1 $sram_slr1
+puts "INFO: Assigned USER_SLR_ASSIGNMENT SLR1 to [llength $sram_slr1] System SRAM cells."
 
 # SLR3: CPU Core + ITCM (32 URAMs) + DTCM (32 URAMs) + ISP Subsystem (16 URAMs)
 set tcm_slr3 [get_cells -quiet -hierarchical -filter {IS_PRIMITIVE == 0 && (NAME =~ *bankedItcm* || NAME =~ *bankedDtcm*)}]
-if {[llength $tcm_slr3] > 0} {
-    set_property USER_SLR_ASSIGNMENT SLR3 $tcm_slr3
-    puts "INFO: Assigned USER_SLR_ASSIGNMENT SLR3 to [llength $tcm_slr3] TCM cells."
+if {[llength $tcm_slr3] == 0} {
+    return -code error "ERROR: USER_SLR_ASSIGNMENT SLR3 matched 0 TCM cells (*bankedItcm* / *bankedDtcm*)!"
 }
+set_property USER_SLR_ASSIGNMENT SLR3 $tcm_slr3
+puts "INFO: Assigned USER_SLR_ASSIGNMENT SLR3 to [llength $tcm_slr3] TCM cells."
 
-# Proposal A: Map Highmem SRAMs and TCMs to dedicated UltraRAM (URAM288) blocks
-catch {
-    set sram_cells [get_cells -quiet -hierarchical -filter {PRIMITIVE_SUBGROUP == ram && (NAME =~ *SRAM* || NAME =~ *sram* || NAME =~ *tcm*)}]
-    if {[llength $sram_cells] > 0} {
-        set_property RAM_STYLE ultra $sram_cells
-        puts "INFO: Enforced RAM_STYLE ultra on [llength $sram_cells] SRAM cells."
-    }
+# NOTE: RAM_STYLE and USE_DSP are synthesis-only attributes and have no effect
+# in STEPS.OPT_DESIGN.TCL.PRE; they are applied directly in RTL (Sram.v,
+# zvt_mt_fpga.sv, zvt_pe_*_int_lane.sv, multi_fifo.sv) before synth_design.
+
+# Remap dense MUX trees in VME and LSU to LUTs while explicitly exempting
+# u_zvt_rs so global `opt_design -muxf_remap` preserves its native MUXF7/MUXF8 sharing.
+set muxf_remap_cells [get_cells -quiet -hierarchical -filter {REF_NAME =~ MUXF* && (NAME =~ *backend/vme* || NAME =~ *score/lsu*) && NAME !~ *u_zvt_rs*}]
+if {[llength $muxf_remap_cells] > 0} {
+    set_property MUXF_REMAP TRUE $muxf_remap_cells
+    puts "INFO: Enabled MUXF_REMAP on [llength $muxf_remap_cells] VME/LSU MUXF cells."
 }
-
-# Proposal 4: Map VME matrix multiplication and multiply-accumulate to hardware DSP48E2
-catch {
-    set dsp_cells [get_cells -quiet -hierarchical -filter {NAME =~ *backend/vme* && (NAME =~ *peBlock* || NAME =~ *peAdder* || NAME =~ *mulbulk*)}]
-    if {[llength $dsp_cells] > 0} {
-        set_property USE_DSP yes $dsp_cells
-        puts "INFO: Set USE_DSP yes on [llength $dsp_cells] VME arithmetic cells."
-    }
+set muxf_exempt_cells [get_cells -quiet -hierarchical -filter {REF_NAME =~ MUXF* && NAME =~ *u_zvt_rs*}]
+if {[llength $muxf_exempt_cells] > 0} {
+    set_property MUXF_REMAP FALSE $muxf_exempt_cells
+    puts "INFO: Exempted [llength $muxf_exempt_cells] u_zvt_rs MUXF cells from MUXF_REMAP."
 }
-
-# Remap dense MUX trees in VME and LSU to LUTs (exempting u_zvt_rs to allow native MUXF7/MUXF8 sharing)
-catch { set_property MUXF_REMAP 1 [get_cells -hierarchical -filter {REF_NAME =~ MUXF* && (NAME =~ *backend/vme* || NAME =~ *score/lsu*)}] }
 
 # Replicate high-fanout deqPtr registers in CircularBufferMulti
-catch { set_property MAX_FANOUT 256 [get_cells -hierarchical -filter {NAME =~ *score/lsu/rs/deqPtr_reg*}] }
+set deq_ptr_cells [get_cells -quiet -hierarchical -filter {NAME =~ *score/lsu/rs/deqPtr_reg*}]
+if {[llength $deq_ptr_cells] > 0} {
+    set_property MAX_FANOUT 256 $deq_ptr_cells
+}
 
-# Replicate high-fanout DDR UI clock sync reset (16,461 loads) to close 5.12ns DDR recovery timing
-catch { set_property MAX_FANOUT 256 [get_cells -hierarchical -filter {NAME =~ *div_clk_rst_r1_reg*}] }
-catch { set_property FORCE_MAX_FANOUT 256 [get_nets -hierarchical -filter {NAME =~ *c0_ddr4_ui_clk_sync_rst*}] }
+# Replicate high-fanout DDR UI clock sync reset to close 5.12ns DDR recovery timing
+set ddr_rst_cells [get_cells -quiet -hierarchical -filter {NAME =~ *div_clk_rst_r1_reg*}]
+if {[llength $ddr_rst_cells] > 0} {
+    set_property MAX_FANOUT 256 $ddr_rst_cells
+}
+set ddr_rst_nets [get_nets -quiet -hierarchical -filter {NAME =~ *c0_ddr4_ui_clk_sync_rst*}]
+if {[llength $ddr_rst_nets] > 0} {
+    set_property FORCE_MAX_FANOUT 256 $ddr_rst_nets
+}
 
-# Limit fanout on 512-bit DDR write bus nets
+# Limit fanout on legacy 256->512 MIG upsizer write bus nets (no-op once 512-bit MIG removes USE_UPSIZER)
 set ddr_nets [get_nets -quiet -hierarchical -filter {NAME =~ *USE_UPSIZER.upsizer_d2*wdata* || NAME =~ *USE_UPSIZER.upsizer_d2*wstrb*}]
 if {[llength $ddr_nets] > 0} {
     set_property MAX_FANOUT 16 $ddr_nets
-    puts "INFO: Set MAX_FANOUT 16 on [llength $ddr_nets] 512-bit DDR write bus nets."
+    puts "INFO: Set MAX_FANOUT 16 on [llength $ddr_nets] legacy MIG upsizer write bus nets."
 }
 
-# Proposal 3: Assign AXI and inter-SLR pipeline registers to dedicated Laguna hard columns
-set sll_regs [get_cells -quiet -hierarchical -filter {PRIMITIVE_SUBGROUP == flop && (NAME =~ *u_ddr_axi_reg_slice* || NAME =~ *inter_slr*) && (NAME =~ *buf_data_reg* || NAME =~ *skid_data_reg* || NAME =~ *_reg*)}]
-if {[llength $sll_regs] > 0} {
-    catch { set_property USER_SLL_REG true $sll_regs }
-    puts "INFO: Enforced USER_SLL_REG true on [llength $sll_regs] inter-die register cells."
-}
+# NOTE: Do NOT force blanket USER_SLL_REG on fpga_axi_reg_slice skid buffers;
+# Laguna TX_REG/RX_REG sites require dedicated 1-to-1 FF-to-SLL-to-FF paths
+# without skid-mux/control feedback loops. Let the placer place skid buffers cleanly.

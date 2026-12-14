@@ -21,10 +21,15 @@
 # ==============================================================================
 
 # Check if VME exists in the netlist
-set vme_cells [get_cells -quiet -hierarchical -filter {IS_PRIMITIVE == 0 && (NAME =~ *backend/vme || NAME =~ *u_zvt_rs)}]
-if {[llength $vme_cells] == 0} {
+set any_zvt [get_cells -quiet -hierarchical -filter {NAME =~ *u_zvt* || NAME =~ *backend/vme*}]
+if {[llength $any_zvt] == 0} {
     puts "INFO: No VME subsystem detected. Skipping VME Pblock creation."
     return
+}
+
+set vme_cells [get_cells -quiet -hierarchical -filter {IS_PRIMITIVE == 0 && (NAME =~ *backend/vme || NAME =~ *u_zvt_rs)}]
+if {[llength $vme_cells] == 0} {
+    return -code error "ERROR: VME/Zvt cells exist in netlist ([llength $any_zvt]), but pblock_vme matched 0 hierarchy cells!"
 }
 
 if {[llength [get_pblocks -quiet pblock_vme]] > 0} {

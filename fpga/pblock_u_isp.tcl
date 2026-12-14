@@ -34,9 +34,10 @@ create_pblock pblock_u_isp
 
 # Assign the module hierarchy to the Pblock
 set isp_hier [get_cells -quiet -hierarchical -filter {IS_PRIMITIVE == 0 && NAME =~ *u_isp}]
-if {[llength $isp_hier] > 0} {
-    add_cells_to_pblock [get_pblocks pblock_u_isp] $isp_hier
+if {[llength $isp_hier] == 0} {
+    return -code error "ERROR: ISP cells (*u_isp*) exist in netlist, but pblock_u_isp matched 0 hierarchy cells!"
 }
+add_cells_to_pblock [get_pblocks pblock_u_isp] $isp_hier
 
 # ==============================================================================
 # Define Clock Region Range for VU13P SLR3 (Top 4 clock regions of SLR3)

@@ -29,17 +29,25 @@ if {[llength [get_pblocks -quiet pblock_ddr4]] > 0} {
     delete_pblocks [get_pblocks pblock_ddr4]
 }
 
-# Find top DDR controller cell, 250MHz AXI CDC FIFO, AXI Bridge, and ID Remapper
-set ddr_cells [get_cells -quiet -hierarchical -filter {IS_PRIMITIVE == 0 && (NAME =~ i_ddr4 || NAME =~ *ddr_ctrl* || NAME =~ *deviceInterfaces_ddr_ctrl_bridge*)}]
+# Find top DDR4 subsystem/controller, hardware ECC scrubber, 195 MHz DDR AXI
+# bridges/FIFOs (ddr_mem_* and ddr_ctrl_*), and ready gate.
+set ddr_cells [get_cells -quiet -hierarchical -filter {IS_PRIMITIVE == 0 && (NAME =~ i_ddr4 || NAME =~ u_ddr4_subsys || NAME =~ u_ddr_ecc_scrubber || NAME =~ u_ddr_ready_gate || NAME =~ *ddr_mem_buf* || NAME =~ *ddr_mem_bridge* || NAME =~ *ddr_mem_axi_conv* || NAME =~ *ddr_ctrl_buf* || NAME =~ *ddr_ctrl_axi_conv* || NAME =~ *ddr_ctrl_bridge*)}]
 
-if {[llength $ddr_cells] > 0} {
-    create_pblock pblock_ddr4
-    add_cells_to_pblock [get_pblocks pblock_ddr4] $ddr_cells
-
-    # Range covering DDR4 Hard Blocks and surrounding logic in SLR2
-    resize_pblock [get_pblocks pblock_ddr4] -add {CLOCKREGION_X0Y8:CLOCKREGION_X5Y11}
-
-    # Soft constraint allows router to utilize neighboring routing resources
-    set_property CONTAIN_ROUTING false [get_pblocks pblock_ddr4]
-    puts "INFO: Successfully configured Pblock pblock_ddr4 in SLR2 for [llength $ddr_cells] cells."
+if {[llength $ddr_cells] == 0} {
+    return -code error "ERROR: DDR4 memory interface (*u_ddr4_mem_intfc*) exists in netlist, but pblock_ddr4 matched 0 hierarchy cells!"
 }
+
+set ddr_mem_cells [get_cells -quiet -hierarchical -filter {IS_PRIMITIVE == 0 && (NAME =~ *ddr_mem_buf* || NAME =~ *ddr_mem_bridge* || NAME =~ *ddr_mem_axi_conv*)}]
+if {[llength $ddr_mem_cells] == 0} {
+    return -code error "ERROR: pblock_ddr4 failed to match any ddr_mem_* bridge/FIFO cells (check CoralNPUChiselSubsystem hierarchy names)!"
+}
+
+create_pblock pblock_ddr4
+add_cells_to_pblock [get_pblocks pblock_ddr4] $ddr_cells
+
+# Range covering DDR4 Hard Blocks and surrounding logic in SLR2
+resize_pblock [get_pblocks pblock_ddr4] -add {CLOCKREGION_X0Y8:CLOCKREGION_X5Y11}
+
+# Soft constraint allows router to utilize neighboring routing resources
+set_property CONTAIN_ROUTING false [get_pblocks pblock_ddr4]
+puts "INFO: Successfully configured Pblock pblock_ddr4 in SLR2 for [llength $ddr_cells] cells (including [llength $ddr_mem_cells] ddr_mem_* bridge cells)."

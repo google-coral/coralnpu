@@ -49,12 +49,12 @@ module clkgen_xilultrascaleplus #(
   );
 
   localparam real CLKOUT0_DIVIDE_F_RAW = 1200.0 / ClockFrequencyMhz;
-  // MMCME2_ADV requires fractional dividers to be exact multiples of 0.125
+  // MMCME4_ADV requires fractional dividers to be exact multiples of 0.125
   localparam real CLKOUT0_DIVIDE_F_CALC = $rtoi(CLKOUT0_DIVIDE_F_RAW * 8.0 + 0.5) / 8.0;
 
-  MMCME2_ADV #(
+  MMCME4_ADV #(
       .BANDWIDTH("OPTIMIZED"),
-      .COMPENSATION("ZHOLD"),
+      .COMPENSATION("AUTO"),
       .STARTUP_WAIT("FALSE"),
       .DIVCLK_DIVIDE(1),
       .CLKFBOUT_MULT_F(12.000),
@@ -62,9 +62,6 @@ module clkgen_xilultrascaleplus #(
       .CLKOUT0_DIVIDE_F(CLKOUT0_DIVIDE_F_CALC),
       .CLKOUT0_PHASE(0.000),
       .CLKOUT0_DUTY_CYCLE(0.500),
-      .CLKOUT1_DIVIDE(),
-      .CLKOUT1_PHASE(),
-      .CLKOUT1_DUTY_CYCLE(),
       .CLKOUT2_DIVIDE(12),
       .CLKOUT2_PHASE(0.000),
       .CLKOUT2_DUTY_CYCLE(0.500),
@@ -77,6 +74,8 @@ module clkgen_xilultrascaleplus #(
       .CLKOUT6_DIVIDE(120),
       .CLKIN1_PERIOD(10.000)
   ) pll (
+      .CDDCDONE(),
+      .CDDCREQ(1'b0),
       .CLKFBOUT(clk_fb_unbuf),
       .CLKFBOUTB(),
       .CLKOUT0(clk_10_unbuf),
@@ -121,24 +120,28 @@ module clkgen_xilultrascaleplus #(
 
   // output buffering
   BUFGCE clk_fb_bufgce (
-      .I(clk_fb_unbuf),
-      .O(clk_fb_buf)
+      .CE(1'b1),
+      .I (clk_fb_unbuf),
+      .O (clk_fb_buf)
   );
 
   BUFGCE clk_spim_bufgce (
-      .I(clk_spim_unbuf),
-      .O(clk_spim_buf)
+      .CE(1'b1),
+      .I (clk_spim_unbuf),
+      .O (clk_spim_buf)
   );
 
   BUFGCE clk_isp_bufgce (
-      .I(clk_isp_unbuf),
-      .O(clk_isp_buf)
+      .CE(1'b1),
+      .I (clk_isp_unbuf),
+      .O (clk_isp_buf)
   );
 
   if (AddClkBuf == 1) begin : gen_clk_bufs
     BUFGCE clk_10_bufgce (
-        .I(clk_10_unbuf),
-        .O(clk_10_buf)
+        .CE(1'b1),
+        .I (clk_10_unbuf),
+        .O (clk_10_buf)
     );
 
   end else begin : gen_no_clk_bufs

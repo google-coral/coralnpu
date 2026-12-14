@@ -22,7 +22,7 @@ create_clock -period 200.00 -name ISP_DVP_PCLK -waveform {0 100.0} [get_ports IS
 # Generated Clocks
 create_generated_clock -name clk_main [get_pin i_clkgen/i_clkgen/pll/CLKOUT0]
 create_generated_clock -name clk_spim [get_pin i_clkgen/i_clkgen/pll/CLKOUT2]
-create_generated_clock -name clk_aon  [get_pin i_clkgen/i_clkgen/pll/CLKOUT4]
+create_generated_clock -name clk_isp  [get_pin i_clkgen/i_clkgen/pll/CLKOUT4]
 
 # Reset
 set_property -dict { PACKAGE_PIN AR19 IOSTANDARD LVCMOS18 } [get_ports { rst_ni }];
@@ -121,7 +121,7 @@ set_property CLOCK_DEDICATED_ROUTE FALSE [get_nets ISP_DVP_PCLK_IBUF_inst/O]
 set_clock_groups -asynchronous \
   -group [get_clocks -quiet clk_main] \
   -group [get_clocks -quiet -filter {NAME =~ *spim*}] \
-  -group [get_clocks -quiet clk_aon] \
+  -group [get_clocks -quiet clk_isp] \
   -group [get_clocks -quiet sys_clk_pin] \
   -group [get_clocks -quiet -include_generated_clocks c0_sys_clk_p] \
   -group [get_clocks -quiet spi_clk_i] \
