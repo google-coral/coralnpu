@@ -498,7 +498,21 @@ class SCore(p: Parameters) extends Module {
   regfile.io.writeData(lsuOffset).bits.data := lsu.io.rd.bits.data
   regfile.io.writeMask(lsuOffset).valid     := lsuWriteMask
 
-  val writeMask = bru.map(_.io.taken.valid).scan(false.B)(_ || _)
+  // A dispatch fault redirects through bru(0) one cycle later. The lanes dispatched with it are
+  // older than the faulting lane (dispatch stops there), so that redirect must not mask their
+  // writes; only a real taken branch masks the lanes after it.
+  val dispatchFault = fault_manager.io.in.fault
+    .map(f =>
+      f.csr || f.jal || f.jalr || f.bxx || f.undef || f.rvv.getOrElse(false.B) ||
+        f.vmeLoadMisaligned.getOrElse(false.B) || f.vmeStoreMisaligned.getOrElse(false.B)
+    )
+    .reduce(_ || _)
+  val faultRedirect = RegNext(dispatchFault, false.B)
+  val branchMask    = bru.zipWithIndex.map { case (b, i) =>
+    if (i == 0) { b.io.taken.valid && !faultRedirect }
+    else { b.io.taken.valid }
+  }
+  val writeMask = branchMask.scan(false.B)(_ || _)
   for (i <- 0 until p.instructionLanes) {
     regfile.io.writeMask(i).valid := writeMask(i)
   }
