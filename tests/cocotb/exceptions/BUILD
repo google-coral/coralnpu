@@ -28,6 +28,11 @@ coralnpu_v2_binary(
 )
 
 coralnpu_v2_binary(
+    name = "debug_csr_mmode",
+    srcs = ["debug_csr_mmode.cc"],
+)
+
+coralnpu_v2_binary(
     name = "illegal",
     srcs = ["illegal.cc"],
 )
@@ -122,6 +127,7 @@ filegroup(
     srcs = [
         ":branch_align_not_taken.elf",
         ":branch_align_taken.elf",
+        ":debug_csr_mmode.elf",
         ":illegal.elf",
         ":instr_align_0.elf",
         ":instr_align_1.elf",

@@ -367,6 +367,8 @@ coralflow_test(
             "branch_align_taken",
             "csr_behavior",
             "csr_illegal_write_test",
+            # MPACT does not trap on M-mode accesses to debug CSRs (0x7b0..0x7b3).
+            "debug_csr_mmode",
             "dma_memcpy_test",
             "dma_strided_test",
             "dma_tile_test",

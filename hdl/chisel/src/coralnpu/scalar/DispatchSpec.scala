@@ -287,6 +287,43 @@ class DispatchSpec extends AnyFreeSpec with ChiselSim {
           "vlenb must use CSR path when RVV is disabled"
         )
       }
+
+      // Debug-mode CSRs (0x7b0..0x7b3) fault in M-mode and dispatch in debug_mode.
+      {
+        resetDut(dut, p)
+
+        val debugCsrAddrs = Seq(0x7b0, 0x7b1, 0x7b2, 0x7b3)
+        for (csrIdx <- debugCsrAddrs) {
+          // csrrs x5, csr, x0 (read) and csrrw x0, csr, x6 (write)
+          val csrrInst = csrInst(csrIdx, 0, 2, 5).U(32.W)
+          val csrwInst = csrInst(csrIdx, 6, 1, 0).U(32.W)
+
+          for (inst <- Seq(csrrInst, csrwInst)) {
+            // Outside debug_mode (M-mode): must raise csrFault(0) without dispatching or marking rd.
+            dut.io.debug_mode.poke(false.B)
+            dut.io.inst(0).valid.poke(true.B)
+            dut.io.inst(0).bits.inst.poke(inst)
+            dut.io.csrFault(0).expect(true.B)
+            dut.io.csr.valid.expect(false.B)
+            dut.io.inst(0).ready.expect(false.B)
+            dut.io.rdMark(0).valid.expect(false.B)
+
+            // Inside debug_mode: allowed to dispatch cleanly without csrFault(0).
+            dut.io.debug_mode.poke(true.B)
+            dut.io.csrFault(0).expect(false.B)
+            dut.io.csr.valid.expect(true.B)
+            dut.io.inst(0).ready.expect(true.B)
+          }
+        }
+
+        // Trigger CSRs (0x7a0..0x7a2, 0x7a4) remain accessible in M-mode.
+        dut.io.debug_mode.poke(false.B)
+        dut.io.inst(0).valid.poke(true.B)
+        dut.io.inst(0).bits.inst.poke(csrInst(0x7a1, 0, 2, 5).U(32.W)) // csrrs x5, tdata1, x0
+        dut.io.csrFault(0).expect(false.B)
+        dut.io.csr.valid.expect(true.B)
+        dut.io.inst(0).ready.expect(true.B)
+      }
     }
   }
 
