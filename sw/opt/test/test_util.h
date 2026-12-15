@@ -1,10 +1,11 @@
-// Device-side helpers for tests run by spike_runner
+// Device-side helpers for tests run by kernel_test.py
 #ifndef SW_OPT_TEST_TEST_UTIL_H_
 #define SW_OPT_TEST_TEST_UTIL_H_
 
+#include <cstddef>
 #include <cstdint>
 
-#include "sw/opt/test/test_log.h"
+constexpr size_t kTestLogBytes = 8192;
 
 extern "C" char test_log[kTestLogBytes];
 

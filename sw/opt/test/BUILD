@@ -2,29 +2,13 @@ load("@rules_cc//cc:defs.bzl", "cc_library")
 
 package(default_visibility = ["//visibility:public"])
 
-cc_library(
-    name = "test_log",
-    hdrs = ["test_log.h"],
-)
+exports_files(["kernel_test.py"])
 
 cc_library(
     name = "test_util",
     srcs = ["test_util.cc"],
     hdrs = ["test_util.h"],
     target_compatible_with = ["//platforms/cpu:coralnpu_v2"],
-    deps = [":test_log"],
-)
-
-# Host main that runs a test ELF, see spike_test.bzl
-cc_library(
-    name = "spike_runner",
-    srcs = ["spike_runner.cc"],
-    deps = [
-        ":test_log",
-        "//sw/coralnpu_sim:spike_simulator",
-        "//tests/verilator_sim:elf",
-    ],
-    alwayslink = True,
 )
 
 cc_library(

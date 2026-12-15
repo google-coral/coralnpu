@@ -1,4 +1,4 @@
-load("//sw/opt/test:spike_test.bzl", "spike_test")
+load("//sw/opt/test:kernel_test.bzl", "kernel_test")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -23,9 +23,10 @@ TESTS = {
 }
 
 [
-    spike_test(
+    kernel_test(
         name = name,
         srcs = [name + ".cc"],
+        hdl_toplevel = "VmeCoreMiniAxi",
         deps = deps,
     )
     for name, deps in TESTS.items()

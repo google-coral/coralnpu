@@ -15,7 +15,7 @@
 load("@coralnpu_hw//rules:coralflow_test.bzl", "coralflow_test")
 load("@coralnpu_hw//rules:coralnpu_v2.bzl", "coralnpu_v2_binary")
 load("@coralnpu_hw//third_party/python:requirements.bzl", "requirement")
-load("//sw/opt/test:spike_test.bzl", "spike_test")
+load("//sw/opt/test:kernel_test.bzl", "kernel_test")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -75,7 +75,7 @@ coralflow_test(
     ],
 )
 
-spike_test(
+kernel_test(
     name = "add_test",
     srcs = ["add_test.cc"],
     deps = [
