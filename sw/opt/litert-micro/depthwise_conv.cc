@@ -23,6 +23,7 @@
 #include "sw/opt/litert-micro/accumulator_util.h"
 #include "sw/opt/litert-micro/memory_util.h"
 #include "sw/opt/rvv_opt.h"
+#include "tensorflow/lite/kernels/internal/reference/integer_ops/depthwise_conv.h"
 #include "tensorflow/lite/kernels/kernel_util.h"
 #include "tensorflow/lite/micro/kernels/kernel_util.h"
 
@@ -373,25 +374,29 @@ void DepthwiseConvPerChannel(const DepthwiseParams &params, const int32_t *outpu
   TFLITE_DCHECK_EQ(out_d, in_d * depth_multiplier);
   TFLITE_DCHECK_EQ(bias_shape.FlatSize(), out_d);
 
-  // Copy filter and bias to dtcm.
-  // Copy filter and bias to dtcm.
-  auto f_data_copy = make_aligned_array<int8_t>(16, f_shape.FlatSize(), f_data);
-  // TODO(davidgao): if allocation fails, don't copy, use orig
-  TFLITE_DCHECK_NE(f_data_copy, nullptr);
+  // Shifting from quantization params
+  auto shift_left  = make_aligned_array<uint8_t>(16, out_d);
+  auto shift_right = make_aligned_array<uint8_t>(16, out_d);
+  if (!shift_left || !shift_right) {  // reference kernel needs no heap
+    tflite::reference_integer_ops::DepthwiseConvPerChannel(
+        params, output_multiplier, output_shift, in_shape, in_data, f_shape, f_data, bias_shape,
+        bias_data, out_shape, out_data);
+    return;
+  }
+  PrepareShiftParams(shift_left.get(), shift_right.get(), output_shift, out_d);
 
+  // Copy filter and bias to dtcm, use originals if heap is full
+  auto f_data_copy = make_aligned_array<int8_t>(16, f_shape.FlatSize(), f_data);
+  if (f_data_copy) {
+    f_data = f_data_copy.get();
+  }
   aligned_array<int32_t> bias_data_copy;
   if (bias_data) {
     bias_data_copy = make_aligned_array<int32_t>(16, out_d, bias_data);
-    // TODO(davidgao): if allocation fails, don't copy, use orig
-    TFLITE_DCHECK_NE(bias_data_copy, nullptr);
+    if (bias_data_copy) {
+      bias_data = bias_data_copy.get();
+    }
   }
-
-  // Shifting from quantization params.
-  auto shift_left = make_aligned_array<uint8_t>(16, out_d);
-  TFLITE_DCHECK_NE(shift_left, nullptr);
-  auto shift_right = make_aligned_array<uint8_t>(16, out_d);
-  TFLITE_DCHECK_NE(shift_right, nullptr);
-  PrepareShiftParams(shift_left.get(), shift_right.get(), output_shift, out_d);
 
   // Cut down into sections, clamped as filters can be larger than the output
   const int out_y_top = std::min(out_h, idiv_ceil(pad_h, stride_h));
@@ -403,41 +408,37 @@ void DepthwiseConvPerChannel(const DepthwiseParams &params, const int32_t *outpu
 
   // Top
   DepthwiseConvPerChannelPatch(params, output_multiplier, shift_left.get(), shift_right.get(),
-                               in_shape, in_data, f_shape, f_data_copy.get(), bias_shape,
-                               bias_data_copy.get(), out_shape, out_data, 0, out_y_top, 0, out_w,
-                               accs_buf);
+                               in_shape, in_data, f_shape, f_data, bias_shape, bias_data, out_shape,
+                               out_data, 0, out_y_top, 0, out_w, accs_buf);
   // Middle-left
   DepthwiseConvPerChannelPatch(params, output_multiplier, shift_left.get(), shift_right.get(),
-                               in_shape, in_data, f_shape, f_data_copy.get(), bias_shape,
-                               bias_data_copy.get(), out_shape, out_data, out_y_top, out_y_bottom,
-                               0, out_x_left, accs_buf);
+                               in_shape, in_data, f_shape, f_data, bias_shape, bias_data, out_shape,
+                               out_data, out_y_top, out_y_bottom, 0, out_x_left, accs_buf);
   // Center
   do {
     if ((f_h == 3) && (f_w == 3)) {
       if (stride_w == dilation_w) {
         DepthwiseConvPerChannelPatchCenter3x3Reuse6(
             params, output_multiplier, shift_left.get(), shift_right.get(), in_shape, in_data,
-            f_shape, f_data_copy.get(), bias_shape, bias_data_copy.get(), out_shape, out_data,
-            out_y_top, out_y_bottom, out_x_left, out_x_right, accs_buf);
+            f_shape, f_data, bias_shape, bias_data, out_shape, out_data, out_y_top, out_y_bottom,
+            out_x_left, out_x_right, accs_buf);
         break;
       }
       // More variations to be added here
     }
     DepthwiseConvPerChannelPatch(params, output_multiplier, shift_left.get(), shift_right.get(),
-                                 in_shape, in_data, f_shape, f_data_copy.get(), bias_shape,
-                                 bias_data_copy.get(), out_shape, out_data, out_y_top, out_y_bottom,
-                                 out_x_left, out_x_right, accs_buf);
+                                 in_shape, in_data, f_shape, f_data, bias_shape, bias_data,
+                                 out_shape, out_data, out_y_top, out_y_bottom, out_x_left,
+                                 out_x_right, accs_buf);
   } while (false);
   // Middle-right
   DepthwiseConvPerChannelPatch(params, output_multiplier, shift_left.get(), shift_right.get(),
-                               in_shape, in_data, f_shape, f_data_copy.get(), bias_shape,
-                               bias_data_copy.get(), out_shape, out_data, out_y_top, out_y_bottom,
-                               out_x_right, out_w, accs_buf);
+                               in_shape, in_data, f_shape, f_data, bias_shape, bias_data, out_shape,
+                               out_data, out_y_top, out_y_bottom, out_x_right, out_w, accs_buf);
   // Bottom
   DepthwiseConvPerChannelPatch(params, output_multiplier, shift_left.get(), shift_right.get(),
-                               in_shape, in_data, f_shape, f_data_copy.get(), bias_shape,
-                               bias_data_copy.get(), out_shape, out_data, out_y_bottom, out_h, 0,
-                               out_w, accs_buf);
+                               in_shape, in_data, f_shape, f_data, bias_shape, bias_data, out_shape,
+                               out_data, out_y_bottom, out_h, 0, out_w, accs_buf);
 }
 
 void *DepthwiseConvInit(TfLiteContext *context, const char *buffer, size_t length) {
