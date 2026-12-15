@@ -185,17 +185,25 @@ An OOC swap does **not** require `internal/fpga/ip/ddr4/` RTL:
 `--mmi` and `--elf` depends on the baseline checkpoint configuration:
 
 * **External / stub-DDR baseline (`//fpga/ip/ddr4_stub`)**: When `internal/` is
-  absent, `fpga/BUILD` builds the baseline checkpoint with `ddr4_stub` (no
-  DDR4 MicroBlaze processor). Omit `--mmi` and `--elf`; `swap_ooc_module.tcl`
-  writes `.bit` and `.bin` directly.
-* **Internal DDR4-enabled baseline (`//internal/fpga/ip/ddr4`)**: The baseline
-  checkpoint contains `i_ddr4` in its static region, but `updatemem` merges
-  `calibration_ddr.elf` into the MicroBlaze BRAMs *after* `write_bitstream`
-  instead of storing it in the `.dcp`. Pass `--mmi <baseline>/memories.mmi` and
-  `--elf internal/fpga/ip/ddr4/calibration_ddr.elf` if you need working DDR4 on
-  hardware. If you omit them on a DDR4-enabled checkpoint, the swap still
-  succeeds and produces a `.bin` usable for ITCM/DTCM testing, with a warning
-  that DDR4 calibration firmware is absent.
+  absent (or `--//fpga:ddr4_stub=true`), `fpga/BUILD` builds the baseline
+  checkpoint with `ddr4_stub` (no DDR4 MicroBlaze processor). Omit `--mmi` and
+  `--elf`; `swap_ooc_module.tcl` writes `.bit` and `.bin` directly.
+* **Managed Vivado DDR4 BD baseline (`u_ddr4_subsys` / `ddr4_subsys.bd`, default
+  with `internal/`)**: Vivado natively associates and embeds
+  `calibration_ddr.elf` into the MIG MicroBlaze BRAMs inside the checkpoint and
+  `write_bitstream`. `swap_ooc_module.tcl` auto-detects
+  `*u_ddr4_subsys*/*microblaze_I*`, so **no `--mmi` or `--elf` flags are
+  needed** (and passing them is safely skipped without error).
+* **Legacy exported-RTL MIG baseline (`i_ddr4`)**: Older checkpoints containing
+  standalone `i_ddr4` RTL still support `--mmi <baseline>/memories.mmi` and
+  `--elf <path>/calibration_ddr.elf` via `updatemem`.
+
+For larger RTL edits that change internal module ports or require full-chip
+incremental / DFX timing closure, also see:
+
+* `fpga/ooc/` — parallel SHA-256 content-addressed OOC block synthesis cache
+* `fpga/dfx/` — Xilinx DFX Static Shell + Abstract Shell flow for rapid core/VME
+  iterations with unconstrained internal port changes and full hold closure.
 
 ## Constraints and Troubleshooting
 

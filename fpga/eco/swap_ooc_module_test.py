@@ -741,6 +741,15 @@ endmodule
             self.assertIn("Vivado executable not found", stderr_buf.getvalue())
             mock_run.assert_not_called()
 
+    def test_tcl_driver_auto_detects_managed_ddr4_bd(self):
+        tcl_path = (
+            Path(swap_ooc_module.__file__).resolve().parent /
+            "swap_ooc_module.tcl"
+        )
+        tcl_text = tcl_path.read_text()
+        self.assertIn("is_managed_ddr4_bd", tcl_text)
+        self.assertIn("*u_ddr4_subsys*/*microblaze_I*", tcl_text)
+
 
 if __name__ == "__main__":
     unittest.main()

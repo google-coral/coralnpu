@@ -392,14 +392,21 @@ if {$::ECO_OUT_BIN ne ""} {
     write_bitstream -force $bit_file
     eco_log "Wrote bitstream in [expr {[clock seconds] - $t0}]s -> ${bit_file}"
 
+    set is_managed_ddr4_bd [expr {[llength [get_cells -quiet -hierarchical -filter {NAME =~ *u_ddr4_subsys*/*microblaze_I*}]] > 0}]
     if {$::ECO_MMI ne "" && $::ECO_ELF ne ""} {
-        set t0 [clock seconds]
-        set cmd [list updatemem -meminfo $::ECO_MMI -data $::ECO_ELF -bit $bit_file -proc $::ECO_DDR_PROC -out $bit_file -force]
-        if {[catch {exec {*}$cmd} res]} {
-            puts "ERROR: updatemem failed: $res"
-            exit 1
+        if {$is_managed_ddr4_bd} {
+            eco_log "Managed Vivado DDR4 BD (u_ddr4_subsys) detected; skipping redundant updatemem (calibration_ddr.elf is natively embedded by write_bitstream)."
+        } else {
+            set t0 [clock seconds]
+            set cmd [list updatemem -meminfo $::ECO_MMI -data $::ECO_ELF -bit $bit_file -proc $::ECO_DDR_PROC -out $bit_file -force]
+            if {[catch {exec {*}$cmd} res]} {
+                puts "ERROR: updatemem failed: $res"
+                exit 1
+            }
+            eco_log "Stitched DDR4 calibration ELF via updatemem in [expr {[clock seconds] - $t0}]s"
         }
-        eco_log "Stitched DDR4 calibration ELF via updatemem in [expr {[clock seconds] - $t0}]s"
+    } elseif {$is_managed_ddr4_bd} {
+        eco_log "Managed Vivado DDR4 BD (u_ddr4_subsys) detected; calibration_ddr.elf is already natively embedded (no --mmi/--elf required)."
     } elseif {[llength [get_cells -quiet [glob_escape $::ECO_DDR_PROC]]] > 0} {
         eco_log "WARNING: Checkpoint contains DDR4 MicroBlaze '${::ECO_DDR_PROC}', but --mmi/--elf were omitted; DDR4 will not calibrate on hardware."
     }
