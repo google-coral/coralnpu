@@ -23,6 +23,13 @@ import numpy as np
 
 from coralnpu_test_utils.coralflow.base_fixture import BaseCoralNPUFixture
 from coralnpu_test_utils.ftdi_spi_master import FtdiSpiMaster
+from coralnpu_test_utils.wide_spi_master import (
+    DDR_STATUS_ADDR,
+    DDR_WINDOW_CTRL_ADDR,
+    WideSpiMaster,
+    decode_ddr_status,
+    poll_ddr_ready,
+)
 from coralnpu_test_utils.sim_backends.common_utils import (
     get_elf_dtcm_origin,
     infer_read_size_bytes,
@@ -37,16 +44,18 @@ class FpgaTestFixture(BaseCoralNPUFixture):
 
     def __init__(
         self,
-        usb_serial: str,
+        usb_serial: Optional[str] = None,
         highmem: bool = True,
         ftdi_port: int = 1,
         csr_base_addr: int | None = None,
         auto_recovery: bool = True,
         verify: bool = False,
+        som_host: Optional[str] = None,
         **_kwargs,
     ):
         super().__init__()
         self.usb_serial = usb_serial
+        self.som_host = som_host
         self.highmem = highmem
         self.ftdi_port = ftdi_port
         self.auto_recovery = auto_recovery
@@ -55,21 +64,40 @@ class FpgaTestFixture(BaseCoralNPUFixture):
             csr_base_addr if csr_base_addr is not None else
             (0x200000 if highmem else 0x30000)
         )
-        self.spi_master = FtdiSpiMaster(
-            usb_serial=usb_serial,
-            ftdi_port=ftdi_port,
-            csr_base_addr=self.csr_base_addr,
-        )
+        # FTDI (FtdiSpiMaster) remains the default transport; WideSpiMaster is
+        # strictly opt-in when som_host is explicitly provided.
+        if som_host:
+            self.spi_master = WideSpiMaster(
+                som_host=som_host,
+                csr_base_addr=self.csr_base_addr,
+            )
+        else:
+            if not usb_serial:
+                raise ValueError(
+                    "usb_serial must be provided (default FTDI transport) "
+                    "unless opt-in som_host is specified."
+                )
+            self.spi_master = FtdiSpiMaster(
+                usb_serial=usb_serial,
+                ftdi_port=ftdi_port,
+                csr_base_addr=self.csr_base_addr,
+            )
 
     @classmethod
     def create(
         cls,
-        usb_serial: str,
+        usb_serial: Optional[str] = None,
         highmem: bool = True,
+        som_host: Optional[str] = None,
         **kwargs,
     ) -> FpgaTestFixture:
         """Factory method to instantiate the fixture."""
-        return cls(usb_serial=usb_serial, highmem=highmem, **kwargs)
+        return cls(
+            usb_serial=usb_serial,
+            highmem=highmem,
+            som_host=som_host,
+            **kwargs,
+        )
 
     Create = create
 
@@ -335,3 +363,22 @@ class FpgaTestFixture(BaseCoralNPUFixture):
     def get_core_frequency_hz(self) -> int:
         """Retrieves core clock frequency in Hz."""
         return self.get_core_frequency_mhz() * 1_000_000
+
+    def read_ddr_status(self) -> dict:
+        """Reads and decodes DDR_STATUS (0x4000_1010) from clk_table."""
+        return decode_ddr_status(self.read_word(DDR_STATUS_ADDR))
+
+    def wait_for_ddr_ready(
+        self, timeout_sec: float = 15.0, poll_interval: float = 0.2
+    ) -> dict:
+        """Deterministically polls DDR_STATUS until calib_complete && scrub_done."""
+        return poll_ddr_ready(
+            self.read_word, timeout=timeout_sec, poll_interval=poll_interval
+        )
+
+    def set_ddr_bank(self, bank: int, slverr_mode: bool = True) -> None:
+        """Selects active 2 GiB bank (0..7) in DDR_WINDOW_CTRL (0x4000_1014)."""
+        if not 0 <= bank <= 7:
+            raise ValueError(f"DDR bank must be 0..7, got {bank}")
+        val = (bank & 0x7) | ((1 if slverr_mode else 0) << 8)
+        self.write_word(DDR_WINDOW_CTRL_ADDR, val)

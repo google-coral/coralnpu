@@ -126,6 +126,23 @@ py_test(
 )
 
 py_library(
+    name = "wide_spi_master_lib",
+    srcs = ["wide_spi_master.py"],
+    visibility = ["//visibility:public"],
+    deps = [
+        requirement("pyelftools"),
+    ],
+)
+
+py_test(
+    name = "wide_spi_master_unit_test",
+    srcs = ["wide_spi_master_unit_test.py"],
+    deps = [
+        ":wide_spi_master_lib",
+    ],
+)
+
+py_library(
     name = "ftdi_spi_master_lib",
     srcs = ["ftdi_spi_master.py"],
     data = [
@@ -136,6 +153,7 @@ py_library(
         "@bazel_tools//tools/python/runfiles",
         requirement("pyelftools"),
         ":spi_constants",
+        ":wide_spi_master_lib",
     ],
 )
 
@@ -205,6 +223,7 @@ py_binary(
     srcs = ["run_ddr_test.py"],
     visibility = ["//visibility:public"],
     deps = [
+        ":wide_spi_master_lib",
         "//coralnpu_test_utils/sim_backends:fpga_test_fixture",
         requirement("numpy"),
         "@bazel_tools//tools/python/runfiles",

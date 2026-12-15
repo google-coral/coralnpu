@@ -23,10 +23,19 @@ from typing import Dict, List, Tuple
 import numpy as np
 
 from coralnpu_test_utils.sim_backends.fpga_test_fixture import FpgaTestFixture
+from coralnpu_test_utils.wide_spi_master import (
+    CLK_TABLE_MAGIC_ADDR,
+    CLK_TABLE_MAGIC_VAL,
+    DDR_WINDOW_CTRL_ADDR,
+)
 
 logger = logging.getLogger(__name__)
 
 DDR_BASE_ADDR = 0x80000000
+DDR_CTRL_BASE_ADDR = 0x70000000
+MIG_ECC_STATUS_OFFSET = 0x00
+MIG_ECC_ON_OFF_OFFSET = 0x08
+MIG_CE_CNT_OFFSET = 0x0C
 
 PATTERN_GENERATORS = {
     "zeros":
@@ -258,15 +267,178 @@ class DdrDiagnosticRunner:
 
         return all_passed
 
-    def verify_prerequisites(self) -> Tuple[bool, str]:
-        """Runs prerequisite hardware sanity checks on SRAM (0x20000000) and DDR (0x80000000)."""
+    def test_16gb_cold_ecc_scrub_zeros(self, banks: List[int]) -> bool:
+        """Reads untouched cold-boot DRAM across all 8 x 2 GiB banks to verify HW ECC scrub."""
+        print(
+            f"\n--- [0B] Cold-Boot Untouched 16 GiB Hardware ECC Scrubber Check (banks {banks}) ---"
+        )
+        sample_offsets = [0x00000000, 0x00100000, 0x20000000, 0x7FFFFFC0]
+        all_zero = True
+        try:
+            for bank in banks:
+                self.fixture.set_ddr_bank(bank, slverr_mode=True)
+                ctrl_rb = self.fixture.read_word(DDR_WINDOW_CTRL_ADDR)
+                if (ctrl_rb & 0x7) != bank:
+                    print(
+                        f"  [FAIL] DDR_WINDOW_CTRL bank readback mismatch: expected {bank}, got {ctrl_rb & 0x7}"
+                    )
+                    return False
+                for off in sample_offsets:
+                    val = self.fixture.read_word(DDR_BASE_ADDR + off)
+                    phys = (bank << 31) | off
+                    if val != 0:
+                        print(
+                            f"  [FAIL] Bank {bank} (PA 0x{phys:09x}): expected scrubbed 0x00000000, got 0x{val:08x}"
+                        )
+                        all_zero = False
+            if all_zero:
+                print(
+                    f"  [PASS] All {len(banks) * len(sample_offsets)} untouched cold DRAM probes "
+                    f"across {len(banks) * 2} GiB read 0x00000000 cleanly."
+                )
+            return all_zero
+        finally:
+            self.fixture.set_ddr_bank(1, slverr_mode=True)
+
+    def test_16gb_cross_bank_sweep(self, banks: List[int]) -> bool:
+        """Verifies full 16 GiB (34-bit PA) distinctness and write/read/complement across banks 0..7."""
+        print(
+            f"\n--- [5/6] Running Full 16 GiB Cross-Bank Aliasing & Complement Sweep (banks {banks}) ---"
+        )
+        offsets = [0x00000000, 0x00040000, 0x40000000, 0x7FFFFFC0]
+        all_passed = True
+        try:
+            # Phase 1: Write unique bank+offset signatures across every bank.
+            for bank in banks:
+                self.fixture.set_ddr_bank(bank, slverr_mode=True)
+                for idx, off in enumerate(offsets):
+                    sig = ((0xB0 + bank) << 24) | ((idx + 1) <<
+                                                   16) | ((off >> 16) & 0xFFFF)
+                    self.fixture.write_word(DDR_BASE_ADDR + off, sig)
+
+            # Phase 2: Read back across all banks to detect any upper-address aliasing.
+            for bank in banks:
+                self.fixture.set_ddr_bank(bank, slverr_mode=True)
+                for idx, off in enumerate(offsets):
+                    expected = ((0xB0 + bank) << 24
+                                ) | ((idx + 1) << 16) | ((off >> 16) & 0xFFFF)
+                    got = self.fixture.read_word(DDR_BASE_ADDR + off)
+                    phys = (bank << 31) | off
+                    if got != expected:
+                        print(
+                            f"  [FAIL] Bank {bank} (PA 0x{phys:09x}): expected 0x{expected:08x}, got 0x{got:08x}"
+                        )
+                        all_passed = False
+
+            # Phase 3: Complement write/verify and restore to 0x0.
+            for bank in banks:
+                self.fixture.set_ddr_bank(bank, slverr_mode=True)
+                for idx, off in enumerate(offsets):
+                    comp = (
+                        ~(((0xB0 + bank) << 24)
+                          | ((idx + 1) << 16)
+                          | ((off >> 16) & 0xFFFF))
+                        & 0xFFFFFFFF
+                    )
+                    self.fixture.write_word(DDR_BASE_ADDR + off, comp)
+                    got = self.fixture.read_word(DDR_BASE_ADDR + off)
+                    if got != comp:
+                        phys = (bank << 31) | off
+                        print(
+                            f"  [FAIL] Complement Bank {bank} (PA 0x{phys:09x}): expected 0x{comp:08x}, got 0x{got:08x}"
+                        )
+                        all_passed = False
+                    self.fixture.write_word(DDR_BASE_ADDR + off, 0)
+
+            if all_passed:
+                print(
+                    f"  [PASS] All {len(banks)} x 2 GiB banks ({len(banks) * 2} GiB total, 34-bit PA) "
+                    "passed aliasing and complement verification with 0 errors."
+                )
+            return all_passed
+        finally:
+            self.fixture.set_ddr_bank(1, slverr_mode=True)
+
+    def test_mig_ecc_ctrl_status(self) -> bool:
+        """Checks MIG v2.2 AXI-Lite ECC status registers (0x7000_0000) for 0 CE / 0 UE."""
+        print(
+            "\n--- [6/6] Checking DDR4 MIG ECC Control Registers (0x70000000) ---"
+        )
+        ecc_status = self.fixture.read_word(
+            DDR_CTRL_BASE_ADDR + MIG_ECC_STATUS_OFFSET
+        )
+        ecc_on_off = self.fixture.read_word(
+            DDR_CTRL_BASE_ADDR + MIG_ECC_ON_OFF_OFFSET
+        )
+        ce_cnt = self.fixture.read_word(DDR_CTRL_BASE_ADDR + MIG_CE_CNT_OFFSET)
+        print(
+            f"  ECC_ON_OFF=0x{ecc_on_off:08x}, ECC_STATUS=0x{ecc_status:08x}, CE_CNT={ce_cnt & 0xFF}"
+        )
+        if (ecc_on_off & 0x1) != 1:
+            print("  [FAIL] MIG ECC_ON_OFF bit 0 is not enabled!")
+            return False
+        if (ecc_status & 0x3) != 0 or (ce_cnt & 0xFF) != 0:
+            print(
+                f"  [FAIL] MIG reported ECC errors (ECC_STATUS=0x{ecc_status:x}, CE_CNT={ce_cnt & 0xFF})!"
+            )
+            return False
+        print(
+            "  [PASS] MIG 72-bit ECC enabled with 0 correctable and 0 uncorrectable errors."
+        )
+        return True
+
+    def verify_prerequisites(
+        self,
+        check_ddr_status: bool = True,
+        check_cold_scrub: bool = True,
+        banks: List[int] | None = None,
+    ) -> Tuple[bool, str]:
+        """Runs deterministic DDR_STATUS, cold-boot ECC scrub, SRAM, and DDR probes."""
         print(
             f"\n===================================================================="
         )
-        print(f"STEP 0: Hardware Bus & Memory Prerequisite Verification")
+        print(f"STEP 0: Hardware Bus, DDR_STATUS & Cold-Boot ECC Verification")
         print(
             f"===================================================================="
         )
+
+        # 0A. Deterministic CLK_TABLE & DDR_STATUS verification (0x4000_1000..1010)
+        ddr_status_supported = False
+        if check_ddr_status:
+            print(
+                "  [Probe 0/2] Polling CLK_TABLE (0x40001000) & DDR_STATUS (0x40001010)..."
+            )
+            magic = self.fixture.read_word(CLK_TABLE_MAGIC_ADDR)
+            if magic != CLK_TABLE_MAGIC_VAL:
+                return (
+                    False,
+                    f"CLK_TABLE magic mismatch at 0x{CLK_TABLE_MAGIC_ADDR:08x}: "
+                    f"expected 0x{CLK_TABLE_MAGIC_VAL:08x}, got 0x{magic:08x}",
+                )
+            st = self.fixture.wait_for_ddr_ready(timeout_sec=15.0)
+            ddr_status_supported = st["ddr_width_bytes"] > 0
+            print(
+                f"    [OK] DDR_STATUS=0x{st['raw']:08x} "
+                f"(calib={st['calib_complete']}, scrub_done={st['scrub_done']}, "
+                f"scrub_err={st['scrub_err']}, width={st['ddr_width_bytes']}B, "
+                f"addr_bits={st['ddr_addr_bits']})"
+            )
+            if ddr_status_supported and (st["ddr_width_bytes"] != 64
+                                         or st["ddr_addr_bits"] != 34):
+                return (
+                    False,
+                    f"Unexpected DDR geometry in DDR_STATUS: width={st['ddr_width_bytes']}B "
+                    f"(expected 64B), addr_bits={st['ddr_addr_bits']} (expected 34).",
+                )
+
+        # 0B. Cold-boot untouched 16 GiB ECC scrubber check BEFORE writing anything
+        if check_cold_scrub and ddr_status_supported and banks:
+            if not self.test_16gb_cold_ecc_scrub_zeros(banks):
+                return (
+                    False,
+                    "Cold-boot untouched 16 GiB ECC scrubber zero check failed "
+                    "(pass --skip-cold-scrub-check if DRAM was already written since last bitstream load).",
+                )
 
         # 1. Probe On-Chip SRAM (0x20000000)
         print(
@@ -315,15 +487,26 @@ class DdrDiagnosticRunner:
         print("=" * 80 + "\n")
 
 
-def run_ddr_diagnostics(fixture: FpgaTestFixture):
+def run_ddr_diagnostics(
+    fixture: FpgaTestFixture,
+    *,
+    banks: List[int] | None = None,
+    check_cold_scrub: bool = True,
+    check_ecc_ctrl: bool = True,
+):
     """Main entry point for DDR test suite."""
+    target_desc = (
+        f"SOM Wide-SPI (opt-in): {fixture.som_host}"
+        if fixture.som_host else f"FTDI SPI (default): {fixture.usb_serial}"
+    )
+    active_banks = list(range(8)) if banks is None else banks
     print(
         f"\n===================================================================="
     )
     print(
-        f"CoralNPU FPGA DDR Memory (0x80000000) Diagnostic & Stress Test Suite"
+        f"CoralNPU FPGA 512-bit / 16 GiB DDR4 + ECC Diagnostic & Stress Suite"
     )
-    print(f"Target Hardware Serial: {fixture.usb_serial}")
+    print(f"Target Transport: {target_desc}")
     print(
         f"===================================================================="
     )
@@ -334,30 +517,46 @@ def run_ddr_diagnostics(fixture: FpgaTestFixture):
         continue_on_error=True,
     )
 
-    prereq_ok, prereq_msg = runner.verify_prerequisites()
+    prereq_ok, prereq_msg = runner.verify_prerequisites(
+        check_ddr_status=True,
+        check_cold_scrub=check_cold_scrub,
+        banks=active_banks,
+    )
     if not prereq_ok:
         raise RuntimeError(f"DDR Prerequisite check failed: {prereq_msg}")
 
-    print(f"\nProceeding to deep memory stress and walking bit analysis...")
+    print(
+        f"\nProceeding to deep memory stress, 16 GiB bank sweep, and ECC checks..."
+    )
     t1 = runner.test_walking_bits(offset=0)
     t2 = runner.test_address_aliasing(span_mb=16)
     t3 = runner.test_burst_sizes_and_patterns()
     t4 = runner.test_cross_page_boundaries()
+    t5 = runner.test_16gb_cross_bank_sweep(
+        active_banks
+    ) if active_banks else True
+    t6 = runner.test_mig_ecc_ctrl_status() if check_ecc_ctrl else True
 
     runner.print_summary()
 
-    if not (t1 and t2 and t3 and t4):
+    if not (t1 and t2 and t3 and t4 and t5 and t6):
         raise RuntimeError("DDR Diagnostic suite completed with errors.")
 
 
 def main():
     parser = argparse.ArgumentParser(
-        description="CoralNPU DDR Memory Diagnostic and Stress Test Suite"
+        description="CoralNPU 512-bit / 16 GiB DDR4 & ECC Diagnostic Suite"
     )
-    parser.add_argument(
+    transport = parser.add_mutually_exclusive_group(required=True)
+    transport.add_argument(
         "--usb-serial",
-        required=True,
-        help="USB serial of the FTDI device (e.g. Nexus-FTDI-14)."
+        help=
+        "USB serial of the FTDI device (default lab transport, e.g. Nexus-FTDI-14).",
+    )
+    transport.add_argument(
+        "--som",
+        help=
+        "Opt-in Zynq SOM hostname for 16-bit Wide-SPI prototype transport (e.g. nexus09).",
     )
     parser.add_argument(
         "--highmem",
@@ -370,16 +569,41 @@ def main():
         action="store_true",
         help="Perform non-destructive core soft reset before running."
     )
+    parser.add_argument(
+        "--ddr-banks",
+        default="0,1,2,3,4,5,6,7",
+        help=
+        "Comma-separated list of 2 GiB DDR banks (0..7) to test (default: 0,1,2,3,4,5,6,7).",
+    )
+    parser.add_argument(
+        "--skip-cold-scrub-check",
+        action="store_true",
+        help=
+        "Skip untouched cold-boot zero-read check (use if DRAM was already written).",
+    )
+    parser.add_argument(
+        "--skip-ecc-ctrl",
+        action="store_true",
+        help="Skip MIG 0x7000_0000 ECC control register check.",
+    )
     args = parser.parse_args()
 
+    banks = [int(b.strip()) for b in args.ddr_banks.split(",") if b.strip()]
     fixture = FpgaTestFixture.create(
-        usb_serial=args.usb_serial, highmem=args.highmem
+        usb_serial=args.usb_serial,
+        som_host=args.som,
+        highmem=args.highmem,
     )
     if args.soft_reset:
         print("Performing core soft reset...")
         fixture.soft_reset()
 
-    run_ddr_diagnostics(fixture)
+    run_ddr_diagnostics(
+        fixture,
+        banks=banks,
+        check_cold_scrub=not args.skip_cold_scrub_check,
+        check_ecc_ctrl=not args.skip_ecc_ctrl,
+    )
 
 
 if __name__ == "__main__":

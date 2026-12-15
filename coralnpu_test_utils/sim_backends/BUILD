@@ -69,6 +69,7 @@ py_library(
     deps = [
         ":common_utils",
         "//coralnpu_test_utils:ftdi_spi_master_lib",
+        "//coralnpu_test_utils:wide_spi_master_lib",
         requirement("numpy"),
     ],
 )

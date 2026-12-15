@@ -159,13 +159,12 @@ class CrossbarConfig(
         "clk_table"
       ),
       "spi2tlul"      -> Seq("coralnpu_device", "sram", "ddr_ctrl", "ddr_mem", "clk_table"),
-      "wide_spi2tlul" -> Seq("coralnpu_device", "sram", "ddr_mem", "clk_table"),
-      // Omit read-only clk_table from dma so 32-bit clk_table stays within the 4-host TL_AIW=10 ID budget.
+      "wide_spi2tlul" -> Seq("coralnpu_device", "sram", "ddr_ctrl", "ddr_mem", "clk_table"),
+      // Omit clk_table and ddr_ctrl from dma so both 32-bit CSR ports stay within the 4-host TL_AIW=10 ID budget.
       "dma" -> Seq(
         "sram",
         "coralnpu_device",
         "rom",
-        "ddr_ctrl",
         "ddr_mem",
         "spi_master",
         "gpio",

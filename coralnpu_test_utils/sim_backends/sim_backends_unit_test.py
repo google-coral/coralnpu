@@ -1234,6 +1234,32 @@ class TestFpgaTestFixture(unittest.TestCase):
         self.assertIn("lhs", syms)
         highmem_fixture.spi_master.load_elf.assert_called_once()
 
+    @patch("coralnpu_test_utils.sim_backends.fpga_test_fixture.WideSpiMaster")
+    @patch("coralnpu_test_utils.sim_backends.fpga_test_fixture.FtdiSpiMaster")
+    def test_opt_in_som_transport_and_ddr_helpers(
+        self, mock_ftdi_cls, mock_wide_cls
+    ):
+        # Opt-in som_host uses WideSpiMaster without constructing FtdiSpiMaster.
+        mock_wide = MagicMock()
+        mock_wide.read_word.return_value = (34 << 16) | (64 << 8) | 0x5
+        mock_wide_cls.return_value = mock_wide
+
+        som_fixture = FpgaTestFixture.create(som_host="nexus09", highmem=True)
+        mock_wide_cls.assert_called_once_with(
+            som_host="nexus09", csr_base_addr=0x200000
+        )
+        mock_ftdi_cls.assert_not_called()
+
+        st = som_fixture.wait_for_ddr_ready(timeout_sec=1.0, poll_interval=0.0)
+        self.assertTrue(st["ready"])
+        self.assertEqual(st["ddr_width_bytes"], 64)
+        self.assertEqual(st["ddr_addr_bits"], 34)
+
+        som_fixture.set_ddr_bank(5, slverr_mode=True)
+        mock_wide.write_word.assert_called_with(0x4000_1014, 0x105)
+        with self.assertRaises(ValueError):
+            som_fixture.set_ddr_bank(8)
+
 
 class TestUvmCoverageSession(unittest.TestCase):
     """Tests Verilator and VCS coverage session management in UvmTestFixture."""

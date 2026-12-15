@@ -27,6 +27,14 @@ except ImportError:
     runfiles = None
 from elftools.elf.elffile import ELFFile
 
+from coralnpu_test_utils.wide_spi_master import (
+    CLK_TABLE_MAGIC_ADDR,
+    CLK_TABLE_MAGIC_VAL,
+    DDR_STATUS_ADDR,
+    decode_ddr_status,
+    poll_ddr_ready,
+)
+
 logger = logging.getLogger(__name__)
 
 
@@ -194,9 +202,27 @@ class FtdiSpiMaster:
                 return False
 
             logger.info(
-                "FPGA reloaded successfully. Waiting for DDR calibration..."
+                "FPGA reloaded successfully. Polling DDR4 calibration & ECC scrub..."
             )
-            time.sleep(2.0)  # Wait for DDR calibration
+            try:
+                magic = self.read_word(CLK_TABLE_MAGIC_ADDR)
+                if magic == CLK_TABLE_MAGIC_VAL:
+                    st = self.wait_for_ddr_ready(timeout=15.0)
+                    logger.info(
+                        "DDR4 ready (calib=%s, scrub_done=%s, width=%dB, addr_bits=%d).",
+                        st["calib_complete"],
+                        st["scrub_done"],
+                        st["ddr_width_bytes"],
+                        st["ddr_addr_bits"],
+                    )
+                else:
+                    time.sleep(2.0)
+            except Exception as ddr_exc:  # pylint: disable=broad-except
+                logger.warning(
+                    "DDR_STATUS polling unavailable or failed (%s); falling back to 2s wait.",
+                    ddr_exc,
+                )
+                time.sleep(2.0)
             return True
         except Exception as e:
             logger.error(f"FPGA recovery failed: {e}")
@@ -351,3 +377,11 @@ class FtdiSpiMaster:
             timeout=to,
         )
         return bytearray(out)
+
+    def read_ddr_status(self):
+        return decode_ddr_status(self.read_word(DDR_STATUS_ADDR))
+
+    def wait_for_ddr_ready(self, timeout=15.0, poll_interval=0.2):
+        return poll_ddr_ready(
+            self.read_word, timeout=timeout, poll_interval=poll_interval
+        )

@@ -187,8 +187,8 @@ class CoralNPUChiselSubsystem(
     val wide_spi2tlul = instantiateSpiHost("wide_spi2tlul")
 
     // --- 2. Define combined reset (active-low for modules expecting rst_ni) ---
-    // Leave wide_spi2tlul.io.sys_rst_o disconnected so only spi2tlul issues soft resets.
-    val soft_reset     = spi2tlul.io.sys_rst_o
+    // Allow either FTDI spi2tlul or opt-in SOM wide_spi2tlul to issue soft resets.
+    val soft_reset     = spi2tlul.io.sys_rst_o || wide_spi2tlul.io.sys_rst_o
     val raw_combined_n = io.rst_ni.asBool && !soft_reset
     val combined_rst_n = withClockAndReset(io.clk_i, (!raw_combined_n).asAsyncReset) {
       val r1 = RegInit(false.B)

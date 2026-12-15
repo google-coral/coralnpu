@@ -19,14 +19,30 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 cd "${REPO_ROOT}" || exit 1
 
-if [[ -n "${NEXUS_ID:-}" ]]; then
-    USB_SERIAL="Nexus-FTDI-${NEXUS_ID}"
-elif [[ -n "${1:-}" ]]; then
-    USB_SERIAL="$1"
+SOM_HOST=""
+USB_SERIAL=""
+
+if [[ "${1:-}" == "--som" ]]; then
+    if [[ -z "${2:-}" ]]; then
+        echo "Error: --som requires a Nexus SOM hostname (e.g. --som nexus09)." >&2
+        exit 1
+    fi
+    SOM_HOST="$2"
+    TRANSPORT_ARGS=(--som "${SOM_HOST}")
+    TRANSPORT_DESC="SOM Wide-SPI (opt-in): ${SOM_HOST}"
 else
-    echo "Error: Set NEXUS_ID in the environment or pass the device name as the first argument." >&2
-    echo "Usage: NEXUS_ID=<id> $0 | $0 <device_name>" >&2
-    exit 1
+    # Default: USB FTDI transport
+    if [[ -n "${NEXUS_ID:-}" ]]; then
+        USB_SERIAL="Nexus-FTDI-${NEXUS_ID}"
+    elif [[ -n "${1:-}" ]]; then
+        USB_SERIAL="$1"
+    else
+        echo "Error: Set NEXUS_ID in the environment or pass the FTDI device name as the first argument." >&2
+        echo "Usage: NEXUS_ID=<id> $0 | $0 <Nexus-FTDI-XX> | $0 --som <nexusXX>" >&2
+        exit 1
+    fi
+    TRANSPORT_ARGS=(--usb-serial "${USB_SERIAL}")
+    TRANSPORT_DESC="FTDI SPI (default): ${USB_SERIAL}"
 fi
 
 # Tests expected to fail on Nexus FPGA hardware (XFAIL).
@@ -60,7 +76,7 @@ for t in "${targets[@]}"; do
     echo "========================================"
     echo "Running: ${t}"
     echo "========================================"
-    if bazel run "${t}" -- --usb-serial "${USB_SERIAL}" --highmem --verify; then
+    if bazel run "${t}" -- "${TRANSPORT_ARGS[@]}" --highmem --verify; then
         if is_expected_failure "${t}"; then
             xpassed+=("${t}")
         else
@@ -76,7 +92,7 @@ for t in "${targets[@]}"; do
 done
 
 echo "========================================"
-echo "Serial device: ${USB_SERIAL}"
+echo "Transport: ${TRANSPORT_DESC}"
 echo "Summary: ${#passed[@]} passed, ${#xfailed[@]} expected fail (XFAIL), ${#failed[@]} unexpected fail, ${#xpassed[@]} unexpected pass (XPASS) (out of ${#targets[@]})"
 if (( ${#xfailed[@]} > 0 )); then
     printf '  XFAIL (expected): %s\n' "${xfailed[@]}"
