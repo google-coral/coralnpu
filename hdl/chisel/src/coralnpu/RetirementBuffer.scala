@@ -110,8 +110,10 @@ class RetirementBuffer(p: Parameters, mini: Boolean = false) extends Module {
   )
 
   val decodeFaultValid = (io.fault.valid && io.fault.bits.decode)
-  // Valid decode fault, no fire: non-decode faults (load/store/fetch) are handled separately
-  val noFire0Fault = (decodeFaultValid && !io
+  val fetchFaultValid  = io.fault.valid && !io.fault.bits.decode && (io.fault.bits.mcause === 1.U)
+  // Valid decode or instruction-access fault, no fire: load/store/RVV/BRU faults occur on
+  // already-dispatched entries and are matched separately via faultRetire.
+  val noFire0Fault = ((decodeFaultValid || fetchFaultValid) && !io
     .inst(0)
     .fire && (io.fault.bits.mcause =/= 7.U) && (io.fault.bits.mcause =/= 5.U) &&
     !io.fault.bits.is_rvv.getOrElse(false.B))
@@ -225,7 +227,7 @@ class RetirementBuffer(p: Parameters, mini: Boolean = false) extends Module {
   ): Instruction = {
     // A faulting instruction still needs properties like isControlFlow and idx
     // to correctly handle side effects (like JAL return addresses) and debug reporting.
-    val instr = dispatch(
+    val baseInstr = dispatch(
       finst,
       scalarAddr,
       floatAddr,
@@ -237,16 +239,25 @@ class RetirementBuffer(p: Parameters, mini: Boolean = false) extends Module {
       linkOk = true.B,
       isFault = true.B
     )
+    val instr = Wire(new Instruction)
+    instr      := Mux(fetchFaultValid, 0.U.asTypeOf(new Instruction), baseInstr)
     instr.addr := io.fault.bits.mepc
     // mtval only contains instruction bits for illegal instruction faults (mcause == 2).
     // For other faults (like misaligned address), it contains addresses.
     if (mini) {
       instr.inst := 0.U
     } else {
-      instr.inst := Mux(io.fault.bits.mcause === 2.U, io.fault.bits.mtval, finst.inst)
+      instr.inst := Mux(
+        fetchFaultValid,
+        0.U,
+        Mux(io.fault.bits.mcause === 2.U, io.fault.bits.mtval, finst.inst)
+      )
     }
+    instr.idx  := Mux(fetchFaultValid, noWriteRegIdx, baseInstr.idx)
+    instr.trap := true.B
     // Re-calculate linkOk for the fault PC against the last retired instruction's target.
-    instr.linkOk := (instr.addr === regLastTarget) || (regLastIsBranch && instr.addr === regLastAddr + 4.U)
+    instr.linkOk := regAfterFlush || (instr.addr === regLastTarget) ||
+      (regLastIsBranch && instr.addr === regLastAddr + 4.U)
     instr
   }
 
@@ -518,7 +529,7 @@ class RetirementBuffer(p: Parameters, mini: Boolean = false) extends Module {
       if (p.enableRvv) faultRetire.valid && faultRetire.bits.is_rvv.getOrElse(false.B) else false.B
     val rvvTagMatch =
       if (p.enableRvv) (faultRetire.bits.rob_tag.getOrElse(0.U) === pIdx) else false.B
-    val isNonDecodeFault = !faultRetire.bits.decode ||
+    val isNonDecodeFault = (!faultRetire.bits.decode && (faultRetire.bits.mcause =/= 1.U)) ||
       (faultRetire.bits.mcause === 5.U) || (faultRetire.bits.mcause === 7.U)
     val pcFaultMatch =
       isNonDecodeFault && pendingPcFaultMatch.asUInt.orR && (i.U === firstPendingPcFault)

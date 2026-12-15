@@ -440,6 +440,97 @@ class RetirementBufferSpec extends AnyFreeSpec with ChiselSim {
     dut.io.empty.expect(true.B)
   }
 
+  // An instruction access fault (mcause = 1) at a jump target retires the preceding jump
+  // cleanly (preserving its link writeback) and retires the fetch fault as its own trap entry.
+  private def testFetchFaultAfterControlFlow(dut: RetirementBuffer, p: Parameters): Unit = {
+    resetDut(dut, p)
+
+    // 1. jalr ra, 0(t2) (0x000380e7) at PC 0x100 targeting unmapped 0x40000000.
+    dut.io.inst(0).valid.poke(true.B)
+    dut.io.inst(0).bits.addr.poke(0x100.U)
+    dut.io.inst(0).bits.inst.poke(0x000380e7L.U)
+    dut.io.jump(0).poke(true.B)
+    dut.io.jalrTargets(0).poke(0x40000000L.U)
+    dut.io.writeAddrScalar(0).valid.poke(true.B)
+    dut.io.writeAddrScalar(0).addr.poke(1.U)
+    dut.clock.step()
+    clearInputs(dut, p)
+
+    // BRU writes ra = 0x104 while fetch of 0x40000000 is in flight.
+    dut.io.writeDataScalar(0).valid.poke(true.B)
+    dut.io.writeDataScalar(0).bits.addr.poke(1.U)
+    dut.io.writeDataScalar(0).bits.data.poke(0x104.U)
+    dut.clock.step()
+    clearInputs(dut, p)
+    dut.io.empty.expect(false.B)
+
+    // Instruction fetch at 0x40000000 raises mcause = 1 (decode = false, inst(0).valid = false),
+    // even if lane 0 wires carry stale control-flow/ecall bits.
+    dut.io.inst(0).valid.poke(false.B)
+    dut.io.inst(0).ready.poke(false.B)
+    dut.io.inst(0).bits.inst.poke(0x00000073L.U)
+    dut.io.jump(0).poke(true.B)
+    dut.io.fault.valid.poke(true.B)
+    dut.io.fault.bits.mepc.poke(0x40000000L.U)
+    dut.io.fault.bits.mcause.poke(1.U)
+    dut.io.fault.bits.mtval.poke(0.U)
+    dut.io.fault.bits.decode.poke(false.B)
+    dut.clock.step()
+    clearInputs(dut, p)
+
+    // Next cycle: slot 0 retires jalr with trap = false (link preserved), slot 1 retires the
+    // fetch fault at 0x40000000 with trap = true, pulsing trapRetired before mtvec dispatches.
+    dut.io.debug.foreach { debug =>
+      debug.inst(0).valid.expect(true.B)
+      debug.inst(0).bits.pc.expect(0x100.U)
+      debug.inst(0).bits.idx.expect(1.U)
+      debug.inst(0).bits.trap.expect(false.B)
+      debug.inst(1).valid.expect(true.B)
+      debug.inst(1).bits.pc.expect(0x40000000L.U)
+      debug.inst(1).bits.trap.expect(true.B)
+    }
+    dut.io.trapRetired.expect(true.B)
+    dut.clock.step()
+    dut.io.empty.expect(true.B)
+
+    // 2. Self-targeting jal ra, 0 (0x000000ef) at PC 0x200 whose target re-fetch faults at 0x200
+    // must still retire jal with trap = false and the fetch fault with trap = true.
+    dut.io.inst(0).valid.poke(true.B)
+    dut.io.inst(0).bits.addr.poke(0x200.U)
+    dut.io.inst(0).bits.inst.poke(0x000000efL.U)
+    dut.io.jump(0).poke(true.B)
+    dut.io.targets(0).poke(0x200.U)
+    dut.io.writeAddrScalar(0).valid.poke(true.B)
+    dut.io.writeAddrScalar(0).addr.poke(1.U)
+    dut.clock.step()
+    clearInputs(dut, p)
+
+    dut.io.writeDataScalar(0).valid.poke(true.B)
+    dut.io.writeDataScalar(0).bits.addr.poke(1.U)
+    dut.io.writeDataScalar(0).bits.data.poke(0x204.U)
+    dut.io.inst(0).valid.poke(false.B)
+    dut.io.inst(0).ready.poke(false.B)
+    dut.io.fault.valid.poke(true.B)
+    dut.io.fault.bits.mepc.poke(0x200.U)
+    dut.io.fault.bits.mcause.poke(1.U)
+    dut.io.fault.bits.mtval.poke(0.U)
+    dut.io.fault.bits.decode.poke(false.B)
+    dut.clock.step()
+    clearInputs(dut, p)
+
+    dut.io.debug.foreach { debug =>
+      debug.inst(0).valid.expect(true.B)
+      debug.inst(0).bits.pc.expect(0x200.U)
+      debug.inst(0).bits.trap.expect(false.B)
+      debug.inst(1).valid.expect(true.B)
+      debug.inst(1).bits.pc.expect(0x200.U)
+      debug.inst(1).bits.trap.expect(true.B)
+    }
+    dut.io.trapRetired.expect(true.B)
+    dut.clock.step()
+    dut.io.empty.expect(true.B)
+  }
+
   "retirement buffer scenarios" in {
     val p = new Parameters()
     p.enableVerification = true
@@ -452,6 +543,7 @@ class RetirementBufferSpec extends AnyFreeSpec with ChiselSim {
       testLoadFaultMarksPendingEntry(dut, p)
       testDecodeFaultJumpRetires(dut, p)
       testSamePcStoresCompleteInOrder(dut, p)
+      testFetchFaultAfterControlFlow(dut, p)
     }
   }
 
@@ -462,6 +554,7 @@ class RetirementBufferSpec extends AnyFreeSpec with ChiselSim {
       testLoadZeroFault(dut, p)
       testDecodeFaultSkipsCompletedJump(dut, p)
       testSamePcStoresCompleteInOrder(dut, p)
+      testFetchFaultAfterControlFlow(dut, p)
     }
   }
 }

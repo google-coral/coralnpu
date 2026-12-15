@@ -512,12 +512,14 @@ class FetchControl(p: Parameters) extends Module {
   val fetchStopped         = RegInit(false.B)
   val inFlightValid        = !ongoingBranchOrFlush && !pendingJump && !fetchStopped
 
-  // If we have faulted we should stop making any new attempts until a branch resolves it.
-  val faulted         = RegInit(false.B)
-  val fetchFaultValid =
-    (faulted || (io.fetchData.valid && io.fetchData.bits.fault && inFlightValid)) &&
-      !io.branch.valid
-  io.fetchFault := MakeValid(fetchFaultValid, io.fetchData.bits.addr)
+  // If we have faulted we should stop making any new attempts until a branch or flush resolves it.
+  val faulted       = RegInit(false.B)
+  val faultAddr     = RegInit(0.U(p.programCounterBits.W))
+  val canLatchFault = io.fetchData.valid && io.fetchData.bits.fault && inFlightValid
+  val newFault      = !faulted && canLatchFault
+  faultAddr := Mux(newFault, io.fetchData.bits.addr, faultAddr)
+  val fetchFaultValid = (faulted && !currentBranchOrFlush) || canLatchFault
+  io.fetchFault := MakeValid(fetchFaultValid, Mux(faulted, faultAddr, io.fetchData.bits.addr))
   faulted       := fetchFaultValid
 
   val sufficientBuffer = io.bufferRequest.nReady >= predecode.count

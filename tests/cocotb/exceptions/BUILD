@@ -53,6 +53,11 @@ coralnpu_v2_binary(
 )
 
 coralnpu_v2_binary(
+    name = "instr_fault_retire",
+    srcs = ["instr_fault_retire.cc"],
+)
+
+coralnpu_v2_binary(
     name = "load_fault_0",
     srcs = ["load_fault_0.cc"],
 )
@@ -122,6 +127,7 @@ filegroup(
         ":instr_align_1.elf",
         ":instr_align_2.elf",
         ":instr_fault.elf",
+        ":instr_fault_retire.elf",
         ":load_fault_0.elf",
         ":load_fault_1.elf",
         ":load_fault_preserve_rd.elf",

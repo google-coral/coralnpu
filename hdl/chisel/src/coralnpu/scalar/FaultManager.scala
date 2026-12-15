@@ -168,7 +168,7 @@ class FaultManager(p: Parameters) extends Module {
       first_fault_is_rvv_dispatch    -> io.in.undef(rvv_dispatch_fault_idx).inst,
       first_fault_is_vme_ld_misalign -> io.in.vmeMisalignedAddr.getOrElse(0.U),
       first_fault_is_vme_st_misalign -> io.in.vmeMisalignedAddr.getOrElse(0.U),
-      instr_access_fault             -> 0.U(p.xlen.W)
+      instr_access_fault             -> io.in.fetchFault.bits
     )
   )
   io.out.bits.decode := MuxCase(

@@ -47,6 +47,7 @@ COCOTB_TEST_BINARY_TARGETS = glob(["**/*.elf"]) + glob(["**/*.o"]) + [
     ":dma_deint2d_test.elf",
     ":stress_test.elf",
     ":retire_buffer_full_illegal_inst.elf",
+    ":retire_buffer_full_fetch_fault.elf",
     ":cf_fault_retire_test.elf",
     ":unreachable_prefetch_fault.elf",
     ":vector_store_fault.elf",
@@ -259,6 +260,7 @@ CORE_MINI_AXI_SIM_TESTCASES = [
     "core_mini_axi_float_hazard_test",
     "unreachable_prefetch_fault",
     "core_mini_axi_retire_buffer_full_illegal_inst_test",
+    "core_mini_axi_retire_buffer_full_fetch_fault_test",
     "core_mini_axi_cf_fault_retire_test",
     "core_mini_axi_frm_test",
     "core_mini_axi_fcsr_frm_hazard_test",
@@ -304,6 +306,7 @@ RVV_CORE_MINI_AXI_SIM_TESTCASES = [
     "core_mini_axi_float_hazard_test",
     "unreachable_prefetch_fault",
     "core_mini_axi_retire_buffer_full_illegal_inst_test",
+    "core_mini_axi_retire_buffer_full_fetch_fault_test",
     "core_mini_axi_cf_fault_retire_test",
     "core_mini_axi_frm_test",
     "core_mini_axi_fcsr_frm_hazard_test",
@@ -370,6 +373,8 @@ coralflow_test(
             "dma_deint2d_test",
             "fencei_test",
             "mem_sweep",
+            # Uses external AXI write-delay fixture on 0x20000000.
+            "retire_buffer_full_fetch_fault",
             "retire_buffer_full_illegal_inst",
             "spi_exec_test",
             "store_fault_0",
@@ -584,6 +589,13 @@ coralnpu_v2_binary(
     name = "retire_buffer_full_illegal_inst",
     srcs = [
         "retire_buffer_full_illegal_inst.S",
+    ],
+)
+
+coralnpu_v2_binary(
+    name = "retire_buffer_full_fetch_fault",
+    srcs = [
+        "retire_buffer_full_fetch_fault.S",
     ],
 )
 

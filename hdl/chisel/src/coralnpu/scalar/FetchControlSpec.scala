@@ -31,6 +31,7 @@ class FetchControlSpec extends AnyFreeSpec with ChiselSim {
     dut.io.iflush.bits.poke(0.U)
     dut.io.branch.valid.poke(false.B)
     dut.io.fetchData.valid.poke(false.B)
+    dut.io.fetchData.bits.fault.poke(false.B)
     dut.io.fetchAddr.ready.poke(false.B)
   }
 
@@ -273,6 +274,42 @@ class FetchControlSpec extends AnyFreeSpec with ChiselSim {
 
         dut.io.fetchData.valid.poke(false.B)
         dut.io.inFlightValid.expect(true.B)
+      }
+
+      // FetchFaultAddrHoldAndIflushClear
+      {
+        resetDut(dut)
+        dut.clock.step()
+        dut.io.bufferRequest.nReady.poke(8.U)
+
+        // Latch a speculative fetch fault at 0x40000000 and verify its address
+        // remains stable across subsequent fetchData activity until resolved.
+        dut.io.fetchData.valid.poke(true.B)
+        dut.io.fetchData.bits.addr.poke(0x40000000L.U)
+        dut.io.fetchData.bits.fault.poke(true.B)
+        dut.io.fetchFault.valid.expect(true.B)
+        dut.io.fetchFault.bits.expect(0x40000000L.U)
+        dut.clock.step()
+
+        dut.io.fetchData.valid.poke(false.B)
+        dut.io.fetchData.bits.addr.poke(0x50000000L.U)
+        dut.io.fetchData.bits.fault.poke(false.B)
+        dut.io.fetchFault.valid.expect(true.B)
+        dut.io.fetchFault.bits.expect(0x40000000L.U)
+
+        // An iflush (e.g. fence.i) clears the latched fault and suppresses
+        // stale pre-flush fault responses until the new fetch is initiated.
+        dut.io.iflush.valid.poke(true.B)
+        dut.io.iflush.bits.poke(0x20000004L.U)
+        dut.io.fetchFault.valid.expect(false.B)
+        dut.clock.step()
+
+        dut.io.iflush.valid.poke(false.B)
+        dut.io.fetchData.valid.poke(true.B)
+        dut.io.fetchData.bits.addr.poke(0x40000020L.U)
+        dut.io.fetchData.bits.fault.poke(true.B)
+        dut.io.fetchFault.valid.expect(false.B)
+        dut.io.fetchData.ready.expect(true.B)
       }
     }
   }

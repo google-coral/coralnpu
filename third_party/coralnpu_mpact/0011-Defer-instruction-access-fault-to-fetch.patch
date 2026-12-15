@@ -1,0 +1,315 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yenkai Wang <ykwang@google.com>
+Date: Wed, 2 Dec 2026 00:00:00 +0000
+Subject: [PATCH 11/11] Defer instruction access faults to fetch and align V2 mtval
+
+- Remove premature execute-permission checks in CoralNPUV2Jal and
+  CoralNPUV2Jalr so jumps retire normally (updating pc and rd) and the
+  subsequent instruction fetch raises kInstructionAccessFault (mcause=1)
+  at the target PC, matching CoralNPU RTL, Spike, and RISC-V semantics.
+- Align CoralNPUV2UserDecoder to pass trap_value = inst->address() on
+  kInstructionAccessFault (matching CoralNPUM3UserDecoder,
+  CoralNPUM4UserDecoder, Spike, and CoralNPU FaultManager.scala).
+- Guard WriteMemory in mpact_step() with HasPermission(..., kExecute) so
+  stepping a fetch access fault at a non-executable address (e.g. DTCM)
+  does not overwrite backing memory.
+- Update CoralNPUV2InstructionTest jal/jalr unit tests and add a DPI test
+  covering V2/M3/M4 deferred fetch access faults and DTCM preservation.
+---
+diff --git a/sim/coralnpu_v2_user_decoder.cc b/sim/coralnpu_v2_user_decoder.cc
+--- a/sim/coralnpu_v2_user_decoder.cc
++++ b/sim/coralnpu_v2_user_decoder.cc
+@@ -70,7 +70,7 @@ Instruction* CoralNPUV2UserDecoder::DecodeInstruction(uint64_t address) {
+     inst->set_opcode(*::coralnpu::sim::isa32_v2::OpcodeEnum::kNone);
+     inst->set_address(address);
+     inst->set_semantic_function([this](Instruction* inst) {
+-      state_->Trap(/*is_interrupt=*/false, /*trap_value=*/0,
++      state_->Trap(/*is_interrupt=*/false, /*trap_value=*/inst->address(),
+                    *ExceptionCode::kInstructionAccessFault, inst->address(),
+                    inst);
+     });
+diff --git a/sim/coralnpu_v2_instructions.cc b/sim/coralnpu_v2_instructions.cc
+index 9b021bb..8c743d7 100755
+--- a/sim/coralnpu_v2_instructions.cc
++++ b/sim/coralnpu_v2_instructions.cc
+@@ -68,23 +68,6 @@ bool AccessCheck(const Instruction* /*absl_nonnull*/ instruction,
+   return true;
+ }
+ 
+-// Verifies if a jump target address has execute permissions. If not, it traps
+-// and returns false.
+-bool IsJumpAllowed(uint64_t address,
+-                   const Instruction* /*absl_nonnull*/ instruction,
+-                   ExceptionCode fault_exception_code) {
+-  CoralNPUV2State* state = static_cast<CoralNPUV2State*>(instruction->state());
+-  if (!state->HasPermission(address,
+-                            ::coralnpu::sim::kCoralNPUV2InstructionSize,
+-                            MemoryPermission::kExecute)) {
+-    state->Trap(/*is_interrupt=*/false, /*trap_value=*/address,
+-                *fault_exception_code,
+-                /*epc=*/address, instruction);
+-    return false;
+-  }
+-  return true;
+-}
+-
+ // Checks the mask bit for a given vector element index.
+ bool CheckVectorMask(const uint8_t* src_masks, int i) {
+   int index = i >> 3;
+@@ -348,40 +331,17 @@ void CoralNPUV2Fsw(const Instruction* /*absl_nonnull*/ instruction) {
+ }
+ 
+ void CoralNPUV2Jal(const Instruction* /*absl_nonnull*/ instruction) {
+-  using RegVal = RV32Register::ValueType;
+-  using URegVal = std::make_unsigned_t<RegVal>;
+-  RegVal offset =
+-      ::mpact::sim::generic::GetInstructionSource<RegVal>(instruction, 0);
+-  URegVal address = instruction->address() + offset;
+-  if (IsJumpAllowed(address, instruction,
+-                    ExceptionCode::kInstructionAccessFault)) {
+-    ::mpact::sim::riscv::RV32::RiscVIJal(instruction);
+-  }
++  // Defer execute-permission checks (kInstructionAccessFault) to the subsequent
++  // instruction fetch in the decoder so the jump itself retires normally and
++  // updates rd before trapping at the target PC.
++  ::mpact::sim::riscv::RV32::RiscVIJal(instruction);
+ }
+ 
+ void CoralNPUV2Jalr(const Instruction* /*absl_nonnull*/ instruction) {
+-  using RegVal = RV32Register::ValueType;
+-  using URegVal = std::make_unsigned_t<RegVal>;
+-  URegVal base =
+-      ::mpact::sim::generic::GetInstructionSource<URegVal>(instruction, 0);
+-  RegVal offset =
+-      ::mpact::sim::generic::GetInstructionSource<RegVal>(instruction, 1);
+-  URegVal address = base + offset;
+-  if (IsJumpAllowed(address, instruction,
+-                    ExceptionCode::kInstructionAccessFault)) {
+-    ::mpact::sim::riscv::RV32::RiscVIJalr(instruction);
+-    return;
+-  }
+-  // If jump is not allowed, IsJumpAllowed has already called Trap.
+-  // We still need to update rd with pc+4 for Jalr.
+-  using RegType = RV32Register;
+-  using ValueType = typename RegType::ValueType;
+-  auto* dest = instruction->Destination(1);
+-  auto* db = dest->AllocateDataBuffer();
+-  if (db != nullptr) {
+-    db->Set<ValueType>(0, instruction->address() + instruction->size());
+-    db->Submit();
+-  }
++  // Defer execute-permission checks (kInstructionAccessFault) to the subsequent
++  // instruction fetch in the decoder so the jump itself retires normally and
++  // updates rd before trapping at the target PC.
++  ::mpact::sim::riscv::RV32::RiscVIJalr(instruction);
+ }
+ 
+ void CoralNPUV2VlStrided(int element_width,
+diff --git a/sim/cosim/coralnpu_cosim_dpi_wrapper.cc b/sim/cosim/coralnpu_cosim_dpi_wrapper.cc
+index 2208eea..a65de19 100755
+--- a/sim/cosim/coralnpu_cosim_dpi_wrapper.cc
++++ b/sim/cosim/coralnpu_cosim_dpi_wrapper.cc
+@@ -367,10 +367,14 @@ int mpact_step(const svLogicVecVal* instruction) {
+     }
+   }
+ 
++  const uint32_t pc = g_mpact_handle->get_pc();
+   uint32_t inst_word = instruction->aval;
+-  if (!g_mpact_handle->simulator()
+-           ->WriteMemory(g_mpact_handle->get_pc(), &inst_word,
+-                         sizeof(inst_word))
++  // Avoid overwriting backing memory (e.g. DTCM) when stepping a fetch access
++  // fault at a non-executable PC; the decoder will raise the fault directly.
++  if (g_mpact_handle->state()->HasPermission(
++          pc, sizeof(inst_word), ::coralnpu::sim::MemoryPermission::kExecute) &&
++      !g_mpact_handle->simulator()
++           ->WriteMemory(pc, &inst_word, sizeof(inst_word))
+            .ok()) {
+     LOG(ERROR) << "[DPI] mpact_step: Failed to write instruction to memory.";
+     return 1;
+diff --git a/sim/test/coralnpu_cosim_dpi_wrapper_test.cc b/sim/test/coralnpu_cosim_dpi_wrapper_test.cc
+index a804211..9929e6a 100755
+--- a/sim/test/coralnpu_cosim_dpi_wrapper_test.cc
++++ b/sim/test/coralnpu_cosim_dpi_wrapper_test.cc
+@@ -394,4 +394,79 @@ TEST_F(CosimFixture, FrmTest) {
+   FAIL() << "Test did not exit. final pc: "
+          << absl::StrFormat("0x%08x", pc_value);
+ }
++
++// Verify across V2, M3, and M4 that jumping to a non-executable address retires
++// the jump first (updating pc and ra), traps on the subsequent fetch with
++// mcause = 1, mepc = target, mtval = target, and does not overwrite
++// non-executable backing memory (e.g. DTCM) during mpact_step().
++TEST_F(CosimFixture, FetchAccessFaultDeferredAndSetsMtval) {
++  constexpr uint32_t kJalrRaX2 = 0x000100e7;  // jalr ra, 0(x2)
++  constexpr uint32_t kSwX5X2 = 0x00512023;    // sw x5, 0(x2)
++  constexpr uint32_t kLwX6X2 = 0x00012303;    // lw x6, 0(x2)
++  constexpr uint32_t kTrapVector = 0x144;
++  constexpr uint32_t kUnmappedTarget = 0x4000'0000;
++  constexpr uint32_t kDtcmTarget = 0x0001'0000;
++  constexpr uint32_t kSentinel = 0xdead'beef;
++
++  for (coralnpu_architecture_t arch :
++       {kCoralNPUV2, kCoralNPUM3, kCoralNPUM4}) {
++    ASSERT_EQ(mpact_reset(), 0);
++    sim_config_t config_data = {
++        .itcm_start_address = 0x0,
++        .itcm_length = 0x2000,
++        .initial_misa_value = 0x40201120,
++        .architecture = arch,
++    };
++    ASSERT_EQ(mpact_config(&config_data), 0);
++    ASSERT_EQ(mpact_add_load_store_range(kDtcmTarget, 0x8000), 0);
++    ASSERT_EQ(mpact_set_register("mtvec", kTrapVector), 0);
++
++    // 1. Jump to unmapped 0x40000000: jump retires without trapping.
++    ASSERT_EQ(mpact_set_register("pc", 0x0), 0);
++    ASSERT_EQ(mpact_set_register("x2", kUnmappedTarget), 0);
++    ASSERT_EQ(mpact_step_wrapper(kJalrRaX2), 0);
++
++    uint32_t pc = 0, ra = 0, mcause = 0, mepc = 0, mtval = 0;
++    ASSERT_EQ(mpact_get_register("pc", &pc), 0);
++    ASSERT_EQ(mpact_get_register("x1", &ra), 0);
++    ASSERT_EQ(mpact_get_register("mcause", &mcause), 0);
++    EXPECT_EQ(pc, kUnmappedTarget);
++    EXPECT_EQ(ra, 0x4u);
++    EXPECT_EQ(mcause, 0u);
++
++    // 2. Subsequent fetch at 0x40000000 traps with mcause=1, mepc=mtval=target.
++    ASSERT_EQ(mpact_set_register("mtval", 0x1234'5678), 0);
++    ASSERT_EQ(mpact_step_wrapper(0x0), 0);
++    ASSERT_EQ(mpact_get_register("pc", &pc), 0);
++    ASSERT_EQ(mpact_get_register("mcause", &mcause), 0);
++    ASSERT_EQ(mpact_get_register("mepc", &mepc), 0);
++    ASSERT_EQ(mpact_get_register("mtval", &mtval), 0);
++    EXPECT_EQ(pc, kTrapVector);
++    EXPECT_EQ(mcause, 1u);
++    EXPECT_EQ(mepc, kUnmappedTarget);
++    EXPECT_EQ(mtval, kUnmappedTarget);
++
++    // 3. Stepping a fetch fault at DTCM does not overwrite live DTCM contents.
++    ASSERT_EQ(mpact_set_register("pc", 0x10), 0);
++    ASSERT_EQ(mpact_set_register("x2", kDtcmTarget), 0);
++    ASSERT_EQ(mpact_set_register("x5", kSentinel), 0);
++    ASSERT_EQ(mpact_step_wrapper(kSwX5X2), 0);
++    ASSERT_EQ(mpact_step_wrapper(kJalrRaX2), 0);
++    ASSERT_EQ(mpact_get_register("pc", &pc), 0);
++    EXPECT_EQ(pc, kDtcmTarget);
++
++    ASSERT_EQ(mpact_step_wrapper(0x0), 0);
++    ASSERT_EQ(mpact_get_register("pc", &pc), 0);
++    ASSERT_EQ(mpact_get_register("mepc", &mepc), 0);
++    ASSERT_EQ(mpact_get_register("mtval", &mtval), 0);
++    EXPECT_EQ(pc, kTrapVector);
++    EXPECT_EQ(mepc, kDtcmTarget);
++    EXPECT_EQ(mtval, kDtcmTarget);
++
++    ASSERT_EQ(mpact_step_wrapper(kLwX6X2), 0);
++    uint32_t loaded = 0;
++    ASSERT_EQ(mpact_get_register("x6", &loaded), 0);
++    EXPECT_EQ(loaded, kSentinel);
++  }
++}
+ }  // namespace
+diff --git a/sim/test/coralnpu_v2_instructions_test.cc b/sim/test/coralnpu_v2_instructions_test.cc
+index f4b73b8..9b2c685 100755
+--- a/sim/test/coralnpu_v2_instructions_test.cc
++++ b/sim/test/coralnpu_v2_instructions_test.cc
+@@ -1149,16 +1149,13 @@ TEST_F(CoralNPUV2InstructionTest, Jal_AlignedTarget_Succeeds) {
+   EXPECT_FALSE(was_trap_handler_called_);
+ }
+ 
+-TEST_F(CoralNPUV2InstructionTest, Jal_InvalidTarget_Traps) {
++TEST_F(CoralNPUV2InstructionTest, Jal_InvalidTarget_DefersTrapToFetch) {
+   int32_t offset = kItcmLength;
+   std::unique_ptr<Instruction> inst = CreateJalInstruction(offset);
+   inst->Execute(/*context=*/nullptr);
+-  EXPECT_TRUE(was_trap_handler_called_);
+-  EXPECT_EQ(trap_value_, kItcmLength);
+-
+-  EXPECT_EQ(exception_code_, ExceptionCode::kInstructionAccessFault);
+-  // The destination register should NOT be updated if trap is taken for Jal.
+-  EXPECT_EQ(GetXRegValue(x_regs_[1]), 0);
++  EXPECT_FALSE(was_trap_handler_called_);
++  EXPECT_EQ(GetXRegValue(pc_reg_.get()), kItcmLength);
++  EXPECT_EQ(GetXRegValue(x_regs_[1]), inst->address() + inst->size());
+ }
+ 
+ TEST_F(CoralNPUV2InstructionTest, Jalr_AlignedTarget_Succeeds) {
+@@ -1169,33 +1166,31 @@ TEST_F(CoralNPUV2InstructionTest, Jalr_AlignedTarget_Succeeds) {
+   EXPECT_FALSE(was_trap_handler_called_);
+ }
+ 
+-TEST_F(CoralNPUV2InstructionTest, Jalr_InvalidTarget_Traps) {
++TEST_F(CoralNPUV2InstructionTest, Jalr_InvalidTarget_DefersTrapToFetch) {
+   int32_t offset = 0;
+   SetXRegValue(2, kItcmLength);
+   std::unique_ptr<Instruction> inst = CreateJalrInstruction(offset);
+   inst->Execute(/*context=*/nullptr);
+-  EXPECT_TRUE(was_trap_handler_called_);
+-  EXPECT_EQ(trap_value_, kItcmLength);
+-
+-  EXPECT_EQ(exception_code_, ExceptionCode::kInstructionAccessFault);
+-  // The destination register should be updated even if trap is taken for Jalr.
++  EXPECT_FALSE(was_trap_handler_called_);
++  EXPECT_EQ(GetXRegValue(pc_reg_.get()), kItcmLength);
+   EXPECT_EQ(GetXRegValue(x_regs_[1]), inst->address() + inst->size());
+ }
+ 
+-// Verifies that Jal traps to the correct EPC for an invalid target.
+-TEST_F(CoralNPUV2InstructionTest, Jal_InvalidTarget_CheckEpc) {
++// Verifies that Jal updates PC and link register without prematurely trapping.
++TEST_F(CoralNPUV2InstructionTest, Jal_InvalidTarget_UpdatesPcAndLink) {
+   int32_t offset = kItcmLength;
+   uint32_t inst_address = 0x100;
+   std::unique_ptr<Instruction> inst = CreateJalInstruction(offset);
+   inst->set_address(inst_address);
+   inst->Execute(/*context=*/nullptr);
+ 
+-  EXPECT_TRUE(was_trap_handler_called_);
+-  EXPECT_EQ(epc_, inst_address + offset);
++  EXPECT_FALSE(was_trap_handler_called_);
++  EXPECT_EQ(GetXRegValue(pc_reg_.get()), inst_address + offset);
++  EXPECT_EQ(GetXRegValue(x_regs_[1]), inst_address + inst->size());
+ }
+ 
+-// Verifies that Jalr traps to the correct EPC for an invalid target.
+-TEST_F(CoralNPUV2InstructionTest, Jalr_InvalidTarget_CheckEpc) {
++// Verifies that Jalr updates PC and link register without prematurely trapping.
++TEST_F(CoralNPUV2InstructionTest, Jalr_InvalidTarget_UpdatesPcAndLink) {
+   int32_t offset = 0;
+   uint32_t inst_address = 0x100;
+   SetXRegValue(2, kItcmLength);
+@@ -1203,8 +1198,9 @@ TEST_F(CoralNPUV2InstructionTest, Jalr_InvalidTarget_CheckEpc) {
+   inst->set_address(inst_address);
+   inst->Execute(/*context=*/nullptr);
+ 
+-  EXPECT_TRUE(was_trap_handler_called_);
+-  EXPECT_EQ(epc_, kItcmLength + offset);
++  EXPECT_FALSE(was_trap_handler_called_);
++  EXPECT_EQ(GetXRegValue(pc_reg_.get()), kItcmLength + offset);
++  EXPECT_EQ(GetXRegValue(x_regs_[1]), inst_address + inst->size());
+ }
+ 
+ TEST_F(CoralNPUV2InstructionTest, VlUnitStride_UnmaskedValidAddress_Succeeds) {
+@@ -2560,7 +2556,7 @@ TEST_F(CoralNPUV2InstructionTest, Vsm_AddressAtStart_Succeeds) {
+   EXPECT_FALSE(was_trap_handler_called_);
+ }
+ 
+-TEST_F(CoralNPUV2InstructionTest, Jal_NoExecutePermission_Traps) {
++TEST_F(CoralNPUV2InstructionTest, Jal_NoExecutePermission_DefersTrapToFetch) {
+   const uint32_t kTargetAddress = 0x50000;
+   state_->AddMemoryRegion(/*start_address=*/kTargetAddress, /*length=*/0x1000,
+                           coralnpu::sim::MemoryPermission::kRead);
+@@ -2570,8 +2566,9 @@ TEST_F(CoralNPUV2InstructionTest, Jal_NoExecutePermission_Traps) {
+ 
+   inst->Execute(/*context=*/nullptr);
+ 
+-  EXPECT_TRUE(was_trap_handler_called_);
+-  EXPECT_EQ(exception_code_, ExceptionCode::kInstructionAccessFault);
++  EXPECT_FALSE(was_trap_handler_called_);
++  EXPECT_EQ(GetXRegValue(pc_reg_.get()), kTargetAddress);
++  EXPECT_EQ(GetXRegValue(x_regs_[1]), inst->size());
+ }
+ 
+ TEST_F(CoralNPUV2InstructionTest, VsIndexed_MultiRegisterIndices_Succeeds) {

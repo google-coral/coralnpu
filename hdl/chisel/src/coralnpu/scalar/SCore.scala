@@ -582,6 +582,11 @@ class SCore(p: Parameters) extends Module {
   val rvvIdle                = io.rvvcore.map(_.rvv_idle).getOrElse(true.B)
   // Scalar and float arithmetics don't actually trap, we're just trying to be precise here.
   val fetchFaultValid = fetch.io.fault.valid &&
+    !dispatch.io.halted &&
+    !dispatch.io.wfi.valid &&
+    !dispatch.io.interlock &&
+    !dispatch.io.retirement_buffer_trap_pending &&
+    (rob_io.nSpace > 0.U) &&
     !branchTaken &&                         // Branches and jumps
     (regfile.io.scoreboard.regd === 0.U) && // Pending scalar operation
     floatIdle &&                            // Pending float operation

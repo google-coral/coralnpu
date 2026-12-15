@@ -234,7 +234,7 @@
   "moduleExtensions": {
     "//rules:extensions.bzl%coralnpu_deps_ext": {
       "general": {
-        "bzlTransitiveDigest": "B7pwGj9rB+sCmCFdWxbz+5mF0Int0x9RzSuSW0O6s6k=",
+        "bzlTransitiveDigest": "cdC1icuyL6d40Ttn9Ifnrqsc8qsENitzHvfgLMxmNvU=",
         "usagesDigest": "1CqV4EO7uDyVS9gQSAvjLugLlCTYAZrVJ16YUY5hgpI=",
         "recordedInputs": [
           "REPO_MAPPING:,bazel_tools bazel_tools",
@@ -451,7 +451,8 @@
                 "@@//third_party/coralnpu_mpact:0007-Add-matrix-tile-DPI-accessors.patch",
                 "@@//third_party/coralnpu_mpact:0008-CoralNPU-M4-alignment.patch",
                 "@@//third_party/coralnpu_mpact:0009-Validate-rvv-lsu-legality.patch",
-                "@@//third_party/coralnpu_mpact:0010-Add-memory-transaction-DPI-accessors.patch"
+                "@@//third_party/coralnpu_mpact:0010-Add-memory-transaction-DPI-accessors.patch",
+                "@@//third_party/coralnpu_mpact:0011-Defer-instruction-access-fault-to-fetch.patch"
               ],
               "patch_args": [
                 "-p1"

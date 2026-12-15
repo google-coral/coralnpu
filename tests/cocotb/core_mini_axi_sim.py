@@ -1243,6 +1243,68 @@ async def core_mini_axi_retire_buffer_full_illegal_inst_test(fixture):
     assert mepc == illegal_inst_addr, f"Expected mepc={hex(illegal_inst_addr)}, got {hex(mepc)}"
 
 
+@coralflow_test(write_delay_cycles=50)
+async def core_mini_axi_retire_buffer_full_fetch_fault_test(fixture):
+    """Verifies a fetch fault waits when RetirementBuffer is full (nSpace == 0)."""
+    if not hasattr(fixture, "core_mini_axi"):
+        return
+    core_mini_axi = fixture.core_mini_axi
+    r = runfiles.Create()
+
+    elf_path = r.Rlocation(
+        "coralnpu_hw/tests/cocotb/retire_buffer_full_fetch_fault.elf"
+    )
+    if not elf_path:
+        raise ValueError("elf_path must consist a valid path")
+    with open(elf_path, "rb") as f:
+        entry_point = await core_mini_axi.load_elf(f)
+
+    with open(elf_path, "rb") as f:
+        trap_info_addr = core_mini_axi.lookup_symbol(f, "trap_info")
+        prologue_saved_addr = core_mini_axi.lookup_symbol(f, "prologue_saved")
+        addi_result_addr = core_mini_axi.lookup_symbol(f, "addi_result")
+        after_jump_addr = core_mini_axi.lookup_symbol(f, "after_jump")
+
+    await core_mini_axi.write_word(0x20000000, 0)
+    await core_mini_axi.write(trap_info_addr, np.zeros(5, dtype=np.uint32))
+    await core_mini_axi.write_word(prologue_saved_addr, 0)
+    await core_mini_axi.write_word(addi_result_addr, 0)
+
+    await core_mini_axi.execute_from(entry_point)
+    await core_mini_axi.wait_for_wfi()
+
+    trap_info = (await core_mini_axi.read(trap_info_addr, 20)).view(np.uint32)
+    mcause, mepc, mtval, saved_ra, trap_count = [int(x) for x in trap_info]
+    prologue_saved = int((await core_mini_axi.read(prologue_saved_addr,
+                                                   4)).view(np.uint32)[0])
+    addi_result = int((await core_mini_axi.read(addi_result_addr,
+                                                4)).view(np.uint32)[0])
+    ext_word = int((await core_mini_axi.read(0x20000000,
+                                             4)).view(np.uint32)[0])
+
+    logging.info(
+        f"FETCH FAULT FULL ROB: prologue_saved={hex(prologue_saved)}, "
+        f"trap_count={trap_count}, mcause={mcause}, mepc={hex(mepc)}, "
+        f"mtval={hex(mtval)}, saved_ra={hex(saved_ra)}, "
+        f"addi_result={addi_result}, ext_word={hex(ext_word)}"
+    )
+
+    assert prologue_saved == 0x55AA1234, (
+        f"Expected prologue_saved=0x55aa1234, got {hex(prologue_saved)}"
+    )
+    assert trap_count == 1, f"Expected 1 trap, got {trap_count}"
+    assert mcause == 1, f"Expected mcause=1 (Instruction access fault), got {mcause}"
+    assert mepc == 0x40000000, f"Expected mepc=0x40000000, got {hex(mepc)}"
+    assert mtval == 0x40000000, f"Expected mtval=0x40000000, got {hex(mtval)}"
+    assert saved_ra == after_jump_addr, (
+        f"Expected saved_ra={hex(after_jump_addr)}, got {hex(saved_ra)}"
+    )
+    assert addi_result == 14, f"Expected addi_result=14, got {addi_result}"
+    assert ext_word == 0xDEADBEEF, (
+        f"Expected ext_word=0xdeadbeef, got {hex(ext_word)}"
+    )
+
+
 @coralflow_test
 async def core_mini_axi_cf_fault_retire_test(fixture):
     """Verifies that control flow instructions (jal, jalr, branch) retire cleanly
