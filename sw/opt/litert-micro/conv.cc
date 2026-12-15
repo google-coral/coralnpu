@@ -1191,51 +1191,54 @@ void ConvPerChannel(const ConvParams &params, const OpDataConvCustom &data,
   const int filters_per_group = output_depth / groups;
   TFLITE_DCHECK_NE(filters_per_group, 0);
 
-  // Copy filter and bias to dtcm.
-  auto filter_data_copy = make_aligned_array<int8_t>(16, filter_shape.FlatSize(), filter_data);
-  // TODO(davidgao): if allocation fails, don't copy, use orig
-  TFLITE_DCHECK_NE(filter_data_copy, nullptr);
+  // Shifting from quantization params for vectorization
+  auto shift_left  = make_aligned_array<uint8_t>(16, output_depth);
+  auto shift_right = make_aligned_array<uint8_t>(16, output_depth);
+  if (!shift_left || !shift_right) {  // reference kernel needs no heap
+    tflite::reference_integer_ops::ConvPerChannel(
+        params, output_multiplier, output_shift, input_shape, input_data, filter_shape, filter_data,
+        bias_shape, bias_data, output_shape, output_data);
+    return;
+  }
+  PrepareShiftParams(shift_left.get(), shift_right.get(), output_shift, output_depth);
 
+  // Copy filter and bias to dtcm, use originals if heap is full
+  auto filter_data_copy = make_aligned_array<int8_t>(16, filter_shape.FlatSize(), filter_data);
+  if (filter_data_copy) {
+    filter_data = filter_data_copy.get();
+  }
   aligned_array<int32_t> bias_data_copy;
   if (bias_data) {
     bias_data_copy = make_aligned_array<int32_t>(16, output_depth, bias_data);
-    // TODO(davidgao): if allocation fails, don't copy, use orig
-    TFLITE_DCHECK_NE(bias_data_copy, nullptr);
+    if (bias_data_copy) {
+      bias_data = bias_data_copy.get();
+    }
   }
-
-  // Shifting from quantization params for vectorization
-  auto shift_left = make_aligned_array<uint8_t>(16, output_depth);
-  TFLITE_DCHECK_NE(shift_left, nullptr);
-  auto shift_right = make_aligned_array<uint8_t>(16, output_depth);
-  TFLITE_DCHECK_NE(shift_right, nullptr);
-  PrepareShiftParams(shift_left.get(), shift_right.get(), output_shift, output_depth);
 
   if (filter_height == 4 && filter_width == 4 && (input_depth % 4 == 0) &&
       data.repacked_weights != nullptr) {
     int8_t *tiled_buffer =
         static_cast<int8_t *>(context->GetScratchBuffer(context, data.tiled_input_buffer_index));
-    Conv_4x4_OCVectorized(params, data, input_shape, input_data, filter_shape,
-                          filter_data_copy.get(), bias_data_copy.get(), output_shape, output_data,
-                          data.repacked_weights, data.weight_sums, tiled_buffer);
+    Conv_4x4_OCVectorized(params, data, input_shape, input_data, filter_shape, filter_data,
+                          bias_data, output_shape, output_data, data.repacked_weights,
+                          data.weight_sums, tiled_buffer);
   } else if (filter_height == 4 && filter_width == 4 && data.repacked_weights_generic != nullptr &&
              output_depth >= 32) {
     // Prefer generic optimized kernel for large output depth
-    Conv2D_4x4(params, data, input_shape, input_data, filter_shape, filter_data_copy.get(),
-               bias_data_copy.get(), output_shape, output_data, data.repacked_weights_generic,
-               context);
+    Conv2D_4x4(params, data, input_shape, input_data, filter_shape, filter_data, bias_data,
+               output_shape, output_data, data.repacked_weights_generic, context);
   } else if (filter_height == 4 && filter_width == 4 && input_depth <= 16) {
     Conv_4_4_16(params, data, output_multiplier, shift_left.get(), shift_right.get(), context,
-                input_shape, input_data, filter_shape, filter_data_copy.get(), bias_shape,
-                bias_data_copy.get(), output_shape, output_data);
+                input_shape, input_data, filter_shape, filter_data, bias_shape, bias_data,
+                output_shape, output_data);
   } else if (filter_height == 4 && filter_width == 4 && input_depth <= 48 &&
              params.stride_width == 1 && params.stride_height == 1) {
     Conv_4_4_48_Stride1(params, data, output_multiplier, shift_left.get(), shift_right.get(),
-                        context, input_shape, input_data, filter_shape, filter_data_copy.get(),
-                        bias_shape, bias_data_copy.get(), output_shape, output_data);
+                        context, input_shape, input_data, filter_shape, filter_data, bias_shape,
+                        bias_data, output_shape, output_data);
   } else if (filter_height == 4 && filter_width == 4 && data.repacked_weights_generic != nullptr) {
-    Conv2D_4x4(params, data, input_shape, input_data, filter_shape, filter_data_copy.get(),
-               bias_data_copy.get(), output_shape, output_data, data.repacked_weights_generic,
-               context);
+    Conv2D_4x4(params, data, input_shape, input_data, filter_shape, filter_data, bias_data,
+               output_shape, output_data, data.repacked_weights_generic, context);
   } else {
     MicroPrintf("Fallback kernel: fh=%d fw=%d id=%d od=%d oh=%d ow=%d", filter_height, filter_width,
                 input_depth, output_depth, output_shape.Dims(1), output_shape.Dims(2));
