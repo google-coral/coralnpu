@@ -20,7 +20,7 @@ filesets:
     depend:
       - com.google.coralnpu:fpga:coralnpu_soc
       - pulp-platform:riscv-dbg:0.1
-      - xilinx:virtual:ddr4_0
+      - com.google.coralnpu:fpga:vivado_build_config:0.1
     files:
       - rtl/chip_nexus.sv
       - rtl/clkgen_wrapper.sv

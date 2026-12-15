@@ -725,6 +725,10 @@ vivado_build_config(
     out_core = "build_config/vivado_build_config.core",
     out_tcl = "build_config/vivado_build_config.tcl",
     unplace_pblocks = ":unplace_pblocks",
+    use_ddr4_stub = select({
+        ":use_ddr4_stub": True,
+        "//conditions:default": False,
+    }) if internal_exists else True,
 )
 
 # Optional list of Verilog module names (for example, LsuV3 or SCore) to mark

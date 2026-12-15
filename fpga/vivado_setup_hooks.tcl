@@ -108,8 +108,17 @@ if {[info exists ::CORALNPU_OOC_MODULES] && [llength $::CORALNPU_OOC_MODULES] > 
 set ::CORALNPU_BUILD_PROFILE "signoff"
 set ::CORALNPU_INCREMENTAL_DCP ""
 set ::CORALNPU_UNPLACE_PBLOCKS [list]
+set ::CORALNPU_EXPECT_DDR4 0
 if {[file exists "${workroot}/vivado_build_config.tcl"]} {
     source "${workroot}/vivado_build_config.tcl"
+}
+if {$::CORALNPU_EXPECT_DDR4 == 1} {
+    set _stub_files [get_files -quiet -filter {NAME =~ *ddr4_stub.sv}]
+    set _bd_files   [get_files -quiet -filter {NAME =~ *ddr4_subsys.bd}]
+    if {[llength $_stub_files] > 0 || [llength $_bd_files] == 0} {
+        return -code error "FAIL-FAST: Real DDR4 BD (ddr4_subsys.bd) was expected (--//fpga:ddr4_stub=false), but ddr4_subsys.bd is missing or ddr4_stub.sv was loaded! Aborting before synthesis."
+    }
+    puts "INFO: \[BuildProfile\] Verified real managed DDR4 BD (ddr4_subsys.bd) is loaded."
 }
 if {[info exists ::env(CORALNPU_BUILD_PROFILE)] && $::env(CORALNPU_BUILD_PROFILE) ne ""} {
     set ::CORALNPU_BUILD_PROFILE [string tolower $::env(CORALNPU_BUILD_PROFILE)]
@@ -138,10 +147,18 @@ if {$::CORALNPU_INCREMENTAL_DCP ne ""} {
     set_property AUTO_INCREMENTAL_CHECKPOINT 0 [get_runs impl_1]
     set_property INCREMENTAL_CHECKPOINT $incr_dcp [get_runs impl_1]
     set_property INCREMENTAL_CHECKPOINT.DIRECTIVE [expr {$::CORALNPU_BUILD_PROFILE eq "fast" ? "RuntimeOptimized" : "TimingClosure"}] [get_runs impl_1]
+    # In fast developer mode, pass -force_incr so Vivado 2024.2 still reuses the
+    # reference checkpoint even when the baseline fast DCP has WNS < -1.0 ns.
+    if {$::CORALNPU_BUILD_PROFILE eq "fast"} {
+        set_property -name {INCREMENTAL_CHECKPOINT.MORE_OPTIONS} -value {-force_incr} -objects [get_runs impl_1]
+    } else {
+        set_property -name {INCREMENTAL_CHECKPOINT.MORE_OPTIONS} -value {} -objects [get_runs impl_1]
+    }
     set_property STEPS.PLACE_DESIGN.TCL.PRE "${workroot}/vivado_pre_place_hooks.tcl" [get_runs impl_1]
-    puts "INFO: \[BuildProfile\] Enabled incremental P&R against ${incr_dcp} (unplace_pblocks=[list $::CORALNPU_UNPLACE_PBLOCKS])"
+    puts "INFO: \[BuildProfile\] Enabled incremental P&R against ${incr_dcp} (profile=${::CORALNPU_BUILD_PROFILE}, unplace_pblocks=[list $::CORALNPU_UNPLACE_PBLOCKS])"
 } else {
     set_property INCREMENTAL_CHECKPOINT {} [get_runs impl_1]
+    set_property -name {INCREMENTAL_CHECKPOINT.MORE_OPTIONS} -value {} -objects [get_runs impl_1]
     set_property STEPS.PLACE_DESIGN.TCL.PRE {} [get_runs impl_1]
 }
 
