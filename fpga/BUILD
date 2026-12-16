@@ -1124,6 +1124,39 @@ cc_test(
     ],
 )
 
+verilog_library(
+    name = "ddr4_ctrl_axi_id_bridge_verilog",
+    testonly = True,
+    srcs = [
+        "//fpga/rtl:ddr4_ctrl_axi_id_bridge.sv",
+    ],
+)
+
+verilator_cc_library(
+    name = "ddr4_ctrl_axi_id_bridge_verilator",
+    testonly = True,
+    module = ":ddr4_ctrl_axi_id_bridge_verilog",
+    module_top = "ddr4_ctrl_axi_id_bridge",
+    systemc = False,
+    trace = False,
+    vopts = [
+        "-Wall",
+        "-Wno-UNUSEDPARAM",
+        "-Wno-UNUSEDSIGNAL",
+        "-Wno-DECLFILENAME",
+    ],
+)
+
+cc_test(
+    name = "ddr4_ctrl_axi_id_bridge_test",
+    size = "small",
+    srcs = ["ddr4_ctrl_axi_id_bridge_test.cc"],
+    deps = [
+        ":ddr4_ctrl_axi_id_bridge_verilator",
+        "@com_google_googletest//:gtest",
+    ],
+)
+
 genrule(
     name = "unpack_ispyocto",
     srcs = ["@ispyocto//:ispyocto_rtl_files"],

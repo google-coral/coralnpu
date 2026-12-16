@@ -40,11 +40,11 @@ if {[llength $isp_hier] == 0} {
 add_cells_to_pblock [get_pblocks pblock_u_isp] $isp_hier
 
 # ==============================================================================
-# Define Clock Region Range for VU13P SLR3 (Top 4 clock regions of SLR3)
+# Define Clock Region Range for top half of VU13P SLR3 (full 8-column X0..X7, Y=14..15)
 # Restricting ISP to Y=14..15 keeps ISP well-contained while leaving Y=12..13
-# (~216k LUTs) open for CPU logic, SRAMs, and system crossbars.
+# (~216k LUTs) open for CPU logic, TCMs, and system crossbars.
 # ==============================================================================
-resize_pblock [get_pblocks pblock_u_isp] -add {CLOCKREGION_X0Y14:CLOCKREGION_X5Y15}
+resize_pblock [get_pblocks pblock_u_isp] -add {CLOCKREGION_X0Y14:CLOCKREGION_X7Y15}
 
 # Set soft constraints to prevent over-constraining the router
 set_property CONTAIN_ROUTING false [get_pblocks pblock_u_isp]

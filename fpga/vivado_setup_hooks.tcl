@@ -170,17 +170,20 @@ set_property STEPS.WRITE_BITSTREAM.TCL.PRE "${workroot}/vivado_report_telemetry.
 
 # Implementation directives selected by --//fpga:build_profile (fast | signoff)
 # Note: Vivado rejects combining '-muxf_remap' (MORE OPTIONS) with a non-Default
-# opt_design '-directive' ([Vivado_Tcl 4-167]). Keep '-muxf_remap' on signoff
-# (Default opt_design directive) and clear MORE OPTIONS on fast (RuntimeOptimized).
+# opt_design '-directive' ([Vivado_Tcl 4-167]). Both profiles keep synth_design
+# and opt_design at Default so `-muxf_remap` runs cleanly and SCore/VME logic
+# depth does not regress; `fast` cuts P&R runtime ~2x by using SSI_SpreadSLLs +
+# AggressiveFanoutOpt + Default routing + no post-route phys_opt (proven to
+# close Matrix 30 MHz timing at WNS=+0.108 ns / WHS=+0.010 ns in ~4h 25m P&R).
 if {$::CORALNPU_BUILD_PROFILE eq "fast"} {
-    puts "INFO: \[BuildProfile\] Applying FAST developer build profile (incr=${incr_active})."
-    set_property STEPS.SYNTH_DESIGN.ARGS.DIRECTIVE RuntimeOptimized [get_runs synth_1]
-    set_property -name {STEPS.OPT_DESIGN.ARGS.MORE OPTIONS} -value {} -objects [get_runs impl_1]
-    set_property STEPS.OPT_DESIGN.ARGS.DIRECTIVE RuntimeOptimized [get_runs impl_1]
-    set_property STEPS.PLACE_DESIGN.ARGS.DIRECTIVE [expr {$incr_active ? "RuntimeOptimized" : "AltSpreadLogic_medium"}] [get_runs impl_1]
+    puts "INFO: \[BuildProfile\] Applying FAST timing-closing developer build profile (incr=${incr_active})."
+    set_property STEPS.SYNTH_DESIGN.ARGS.DIRECTIVE Default [get_runs synth_1]
+    set_property STEPS.OPT_DESIGN.ARGS.DIRECTIVE Default [get_runs impl_1]
+    set_property -name {STEPS.OPT_DESIGN.ARGS.MORE OPTIONS} -value {-muxf_remap} -objects [get_runs impl_1]
+    set_property STEPS.PLACE_DESIGN.ARGS.DIRECTIVE [expr {$incr_active ? "RuntimeOptimized" : "SSI_SpreadSLLs"}] [get_runs impl_1]
     set_property STEPS.PHYS_OPT_DESIGN.IS_ENABLED true [get_runs impl_1]
-    set_property STEPS.PHYS_OPT_DESIGN.ARGS.DIRECTIVE Default [get_runs impl_1]
-    set_property STEPS.ROUTE_DESIGN.ARGS.DIRECTIVE RuntimeOptimized [get_runs impl_1]
+    set_property STEPS.PHYS_OPT_DESIGN.ARGS.DIRECTIVE AggressiveFanoutOpt [get_runs impl_1]
+    set_property STEPS.ROUTE_DESIGN.ARGS.DIRECTIVE Default [get_runs impl_1]
     set_property STEPS.POST_ROUTE_PHYS_OPT_DESIGN.IS_ENABLED false [get_runs impl_1]
     set_param route.enableGlobalHoldIter 0
 } elseif {$::CORALNPU_BUILD_PROFILE eq "signoff"} {

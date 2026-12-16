@@ -155,11 +155,12 @@ set t_place     [_parse_elapsed_from_log $impl_log  "place_design"]
 set t_physopt   [_parse_elapsed_from_log $impl_log  "phys_opt_design"]
 set t_route     [_parse_elapsed_from_log $impl_log  "route_design"]
 
-# 5. Detect DDR4 subsystem / scrubber / ready-gate & incremental reuse
-set has_ddr4_bd     [expr {[llength [get_cells -quiet -hierarchical -filter {NAME =~ *u_ddr4_subsys*/*u_ddr4_mem_intfc*}]] > 0 ? "true" : "false"}]
-set has_scrubber    [expr {[llength [get_cells -quiet -hierarchical -filter {NAME =~ *u_ddr_ecc_scrubber*}]] > 0 ? "true" : "false"}]
-set has_ready_gate  [expr {[llength [get_cells -quiet -hierarchical -filter {NAME =~ *u_ddr_ready_gate*}]] > 0 ? "true" : "false"}]
-set has_dbg_hub     [expr {[llength [get_cells -quiet -hierarchical -filter {REF_NAME =~ xsdbm* || NAME =~ *dbg_hub*}]] > 0 ? "true" : "false"}]
+# 5. Detect DDR4 subsystem / scrubber / ready-gate / ctrl ID bridge & incremental reuse
+set has_ddr4_bd         [expr {[llength [get_cells -quiet -hierarchical -filter {NAME =~ *u_ddr4_subsys*/*u_ddr4_mem_intfc*}]] > 0 ? "true" : "false"}]
+set has_scrubber        [expr {[llength [get_cells -quiet -hierarchical -filter {NAME =~ *u_ddr_ecc_scrubber*}]] > 0 ? "true" : "false"}]
+set has_ready_gate      [expr {[llength [get_cells -quiet -hierarchical -filter {NAME =~ *u_ddr_ready_gate*}]] > 0 ? "true" : "false"}]
+set has_ddr_ctrl_bridge [expr {[llength [get_cells -quiet -hierarchical -filter {NAME =~ *u_ddr_ctrl_axi_id_bridge*}]] > 0 ? "true" : "false"}]
+set has_dbg_hub         [expr {[llength [get_cells -quiet -hierarchical -filter {REF_NAME =~ xsdbm* || NAME =~ *dbg_hub*}]] > 0 ? "true" : "false"}]
 
 set cell_reuse_pct "null"
 set net_reuse_pct  "null"
@@ -167,8 +168,17 @@ if {[file exists "./chip_nexus_incremental_reuse.rpt"]} {
     set rfp [open "./chip_nexus_incremental_reuse.rpt" r]
     set rdata [read $rfp]
     close $rfp
-    if {[regexp {Cell Reuse\s*\|\s*([0-9.]+)%} $rdata _ cp]} { set cell_reuse_pct $cp }
-    if {[regexp {Net Reuse\s*\|\s*([0-9.]+)%}  $rdata _ np]} { set net_reuse_pct $np }
+    # Vivado 2024.2 table format: "| Cells | 98.98 | 94.39 | 92.73 |" (final column = final reuse %)
+    if {[regexp {\|\s*Cells\s*\|\s*[0-9.]+\s*\|\s*[0-9.]+\s*\|\s*([0-9.]+)\s*\|} $rdata _ cp]} {
+        set cell_reuse_pct $cp
+    } elseif {[regexp {Cell Reuse\s*\|\s*([0-9.]+)%} $rdata _ cp]} {
+        set cell_reuse_pct $cp
+    }
+    if {[regexp {\|\s*Nets\s*\|\s*[0-9.]+\s*\|\s*[0-9.]+\s*\|\s*([0-9.]+)\s*\|} $rdata _ np]} {
+        set net_reuse_pct $np
+    } elseif {[regexp {Net Reuse\s*\|\s*([0-9.]+)%} $rdata _ np]} {
+        set net_reuse_pct $np
+    }
 }
 
 set ts_iso [clock format [clock seconds] -format {%Y-%m-%dT%H:%M:%SZ} -gmt 1]
@@ -190,6 +200,7 @@ puts $fout "  \"ddr4_features\": {"
 puts $fout "    \"managed_bd\": ${has_ddr4_bd},"
 puts $fout "    \"ecc_scrubber\": ${has_scrubber},"
 puts $fout "    \"ready_gate\": ${has_ready_gate},"
+puts $fout "    \"ddr_ctrl_id_bridge\": ${has_ddr_ctrl_bridge},"
 puts $fout "    \"dbg_hub_present\": ${has_dbg_hub}"
 puts $fout "  },"
 puts $fout "  \"timing_ns\": {"

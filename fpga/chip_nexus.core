@@ -25,6 +25,7 @@ filesets:
       - rtl/chip_nexus.sv
       - rtl/clkgen_wrapper.sv
       - rtl/clkgen_xilultrascaleplus.sv
+      - rtl/ddr4_ctrl_axi_id_bridge.sv
       - rtl/ddr4_ecc_scrubber.sv
       - rtl/ddr4_ready_gate.sv
       - rtl/fpga_axi_reg_slice.sv

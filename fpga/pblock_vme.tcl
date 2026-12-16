@@ -39,8 +39,8 @@ if {[llength [get_pblocks -quiet pblock_vme]] > 0} {
 create_pblock pblock_vme
 add_cells_to_pblock [get_pblocks pblock_vme] $vme_cells
 
-# Define Clock Region Range for VU13P SLR0 + SLR1 (Y=0..7)
-resize_pblock [get_pblocks pblock_vme] -add {CLOCKREGION_X0Y0:CLOCKREGION_X5Y7}
+# Define Clock Region Range for full VU13P SLR0 + SLR1 (8 columns X0..X7, Y=0..7)
+resize_pblock [get_pblocks pblock_vme] -add {CLOCKREGION_X0Y0:CLOCKREGION_X7Y7}
 
 # Soft constraint allows router to utilize neighboring routing resources
 set_property CONTAIN_ROUTING false [get_pblocks pblock_vme]

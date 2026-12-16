@@ -102,6 +102,14 @@ if {[llength $ddr_rst_nets] > 0} {
     set_property FORCE_MAX_FANOUT 256 $ddr_rst_nets
 }
 
+# Replicate high-fanout 195.3 MHz control-FIFO registers driving ddr_ctrl_bridge's
+# 256-slot mux tree so mmcm_clkout0 (5.12ns) closes cleanly without bloated routing.
+set ddr_ctrl_seq [get_cells -quiet -hierarchical -filter {IS_SEQUENTIAL == 1 && (NAME =~ *ddr_ctrl_buf/rspFifo/* || NAME =~ *ddr_ctrl_bridge/req_info_q/*)}]
+if {[llength $ddr_ctrl_seq] > 0} {
+    set_property MAX_FANOUT 64 $ddr_ctrl_seq
+    puts "INFO: Applied MAX_FANOUT 64 to [llength $ddr_ctrl_seq] ddr_ctrl sequential FIFO cells."
+}
+
 # NOTE: Do NOT force blanket USER_SLL_REG on fpga_axi_reg_slice skid buffers;
 # Laguna TX_REG/RX_REG sites require dedicated 1-to-1 FF-to-SLL-to-FF paths
 # without skid-mux/control feedback loops. Let the placer place skid buffers cleanly.
