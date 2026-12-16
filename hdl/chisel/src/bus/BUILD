@@ -80,6 +80,17 @@ chisel_test(
     ],
 )
 
+chisel_test(
+    name = "tlul2axi_test",
+    srcs = [
+        "TLUL2AxiTest.scala",
+    ],
+    deps = [
+        ":bus",
+        "//hdl/chisel/src/common:testing",
+    ],
+)
+
 chisel_cc_library(
     name = "axi2tlul_cc_library",
     chisel_lib = ":bus",

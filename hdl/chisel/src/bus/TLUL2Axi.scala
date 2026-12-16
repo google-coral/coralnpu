@@ -23,6 +23,8 @@ import common.{CoralNPURRArbiter, MuBi4}
   */
 private[bus] class TxSizeTable(entries: Int, idWidth: Int, sizeWidth: Int) extends Module {
   require(entries > 0, "entries must be positive")
+  require(idWidth > 0, "idWidth must be positive")
+  require(sizeWidth > 0, "sizeWidth must be positive")
   val io = IO(new Bundle {
     val enq = Flipped(Decoupled(new Bundle {
       val id   = UInt(idWidth.W)
@@ -118,6 +120,7 @@ class TLUL2Axi[A_USER <: Data, D_USER <: Data](
 ) extends Module {
   require(maxReadTx > 0, "maxReadTx must be positive")
   require(maxWriteTx > 0, "maxWriteTx must be positive")
+  require(axiIdBits > 0, "axiIdBits must be positive")
   val tlul_p = p_tl
   val io     = IO(new Bundle {
     val tl_a = Flipped(Decoupled(new TileLink_A_ChannelBase(tlul_p, userAGen))) // TileLink Input
@@ -268,12 +271,22 @@ class TLUL2Axi[A_USER <: Data, D_USER <: Data](
   d_channel_arb.io.in(0) <> read_response
   d_channel_arb.io.in(1) <> write_response
 
-  // Drive ready signals
+  // Keep RREADY/BREADY independent of own-channel RID/BID so X on idle
+  // RID/BID cannot propagate onto AXI ready outputs and boundary timing stays clean.
   io.axi.read.data.ready    := d_channel_arb.io.in(0).ready
   read_tx_info.io.deq_ready := io.axi.read.data.valid && d_channel_arb.io.in(0).ready
 
   io.axi.write.resp.ready    := d_channel_arb.io.in(1).ready
   write_tx_info.io.deq_ready := d_channel_arb.io.in(1).ready && io.axi.write.resp.valid
+
+  assert(
+    !(io.axi.read.data.fire && !read_tx_info.io.deq_valid),
+    "TLUL2Axi received AXI read response for untracked RID"
+  )
+  assert(
+    !(io.axi.write.resp.fire && !write_tx_info.io.deq_valid),
+    "TLUL2Axi received AXI write response for untracked BID"
+  )
 
 }
 

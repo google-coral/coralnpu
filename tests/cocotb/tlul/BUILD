@@ -32,6 +32,11 @@ TLUL2AXI_TESTCASES = [
     "test_put_then_get",
     "test_instr_type_to_prot_mapping",
     "test_ooo_mixed_size_reads",
+    "test_response_size_preservation",
+    "test_ooo_read_response_size_by_id",
+    "test_ooo_write_response_size_by_id",
+    "test_inflight_limit_and_mixed_ooo_rw",
+    "test_write_inflight_limit_and_cam_concurrency",
 ]
 # END_TESTCASES_FOR_tlul2axi_cocotb_test
 
