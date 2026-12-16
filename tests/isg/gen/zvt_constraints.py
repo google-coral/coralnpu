@@ -103,7 +103,7 @@ IMM_LUI_SHIFT = 12
 IMM_12BIT_WRAP = 2048
 IMM_12BIT_MODULO = 4096
 
-# Punning layout constants (Zvt v0.4 §12.1.1.1)
+# Punning layout constants (Zvt v0.5 §12.1.1.1)
 PUNNING_BLOCK_4 = 4
 PUNNING_BLOCK_2 = 2
 PUNNING_STRIDE_16 = 16
@@ -118,10 +118,9 @@ MATMUL_BF16_VS_CANDIDATES = (16, 18, 24, 26)
 MATMUL_FP_VS1 = 16
 MATMUL_FP_VS2 = 16
 
-# Configuration choices
+# Configuration choices (Zvt v0.5 §12.1.1.4: (SEW_8, MTWIDEN_2X) is illegal)
 MSETMTYPE_CHOICES = (
     (SEW_8, MTWIDEN_1X),
-    (SEW_8, MTWIDEN_2X),
     (SEW_8, MTWIDEN_4X),
     (SEW_16, MTWIDEN_1X),
     (SEW_16, MTWIDEN_2X),
@@ -278,7 +277,7 @@ class MatrixState:
         return list(range(0, ZVT_STORAGE_TILES, step))
 
     def derive_lmul(self) -> float:
-        """Derives hardware vlmul per Zvt v0.4 §12.1.1.4 and RTL implementation.
+        """Derives hardware vlmul per Zvt v0.5 §12.1.1.4 and RTL implementation.
 
         For VLEN=128, TE=16: SEW8 -> LMUL1 (1.0), SEW16 -> LMUL2 (2.0), SEW32 ->
         LMUL4 (4.0).
@@ -401,7 +400,7 @@ class TileShadow:
         self.last_writer_tile: Optional[int] = None
 
     def punning_offset(self, tile: int, row: int, col: int, tew: int) -> int:
-        """Computes byte offset for element (tile, row, col) per Zvt v0.4 §12.1.1.1.
+        """Computes byte offset for element (tile, row, col) per Zvt v0.5 §12.1.1.1.
 
         Args:
           tile: Tile index (0..15).
@@ -417,13 +416,18 @@ class TileShadow:
         block2 = PUNNING_BLOCK_2
         if tew == TEW_8:
             ptile = tile
-            minor_offset = (row % block4) * block4 + (col % block4)
-            major_offset = (row // block4) * (te // block4) + (col // block4)
+            minor_offset = (
+                (block2 * (row // (te // block2)) +
+                 (row % block2)) * block4 + (col % block4)
+            )
+            major_offset = (((row // block2) % (te // block4)) *
+                            (te // block4) + (col // block4))
         elif tew == TEW_16:
-            ptile = tile + ((row & block2) >> 1)
+            ptile = tile + (row // (te // block2))
             minor_offset = ((row % block2) * block4 + (col % block2) * block2 +
                             ((col // block2) % block2) * PUNNING_COL_STRIDE_8)
-            major_offset = (row // block4) * (te // block4) + (col // block4)
+            major_offset = (((row // block2) % (te // block4)) *
+                            (te // block4) + (col // block4))
         elif tew == TEW_32:
             ptile = (
                 tile + block2 * (row // (te // block2)) + ((col & block2) >> 1)
@@ -625,7 +629,7 @@ _STATIC_EPOCH_CONFIGS: Dict[str, Tuple[int, int, int, int, int, int]] = {
 
 _TEW_EPOCH_CHOICES: Dict[int, Tuple[Tuple[int, int], ...]] = {
     TEW_8: ((SEW_8, MTWIDEN_1X), ),
-    TEW_16: ((SEW_16, MTWIDEN_1X), (SEW_8, MTWIDEN_2X)),
+    TEW_16: ((SEW_16, MTWIDEN_1X), ),
     TEW_32: (
         (SEW_32, MTWIDEN_1X),
         (SEW_16, MTWIDEN_2X),

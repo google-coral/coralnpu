@@ -933,6 +933,10 @@ def _check_zvt_line(
         if m_sew and m_mtwiden:
             sew_val = int(m_sew.group(1))
             mtwiden_val = int(m_mtwiden.group(1))
+            if sew_val == 8 and mtwiden_val == 2:
+                raise InvariantViolationError(
+                    f"Line {idx}: (sew=8, mtwiden=2) is illegal in Zvt v0.5: {line}"
+                )
             if mtwiden_val == 0:
                 vstate.sew = 32
                 vstate.lmul = 1.0

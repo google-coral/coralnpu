@@ -20,7 +20,7 @@ OP_STORE_FP = 0x27
 OP_V = 0x57
 OP_VE = 0x77
 
-# TSS patterns per Zvt v0.4 §12.1.1.5
+# TSS patterns per Zvt v0.5 §12.1.1.5
 TSS_PATTERN_ROW = 0
 TSS_PATTERN_COL = 1
 TSS_TILE_MASK = 0x0F
@@ -29,7 +29,7 @@ TSS_PATTERN_MASK = 0x07
 TSS_PATTERN_SHIFT = 24
 TSS_INDEX_MASK = 0xFFFFFF
 
-# CSR mtype layout (Zvt v0.4 §12.1.1.2)
+# CSR mtype layout (Zvt v0.5 §12.1.1.2)
 MTYPE_TM_MASK = 0x3FFF
 MTYPE_TM_SHIFT = 10
 MTYPE_TK_MASK = 0x07

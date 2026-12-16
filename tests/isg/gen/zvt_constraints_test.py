@@ -24,15 +24,46 @@ class ZvtConstraintsTest(unittest.TestCase):
 
     def test_punning_offsets(self):
         shadow = zc.TileShadow(te=16)
-        # Check that punning offsets stay within 4096-byte bounds
+        # Check that Zvt v0.5 punning offsets are bijective onto [0, 4096) for
+        # each TEW and match Zvt v0.5 TEW=8/16 split-half tile layouts.
         for tew in [8, 16, 32]:
+            elem_bytes = tew // 8
+            seen_bytes = set()
             step = 16 // (16 if tew == 8 else (8 if tew == 16 else 4))
             for tile in range(0, 16, step):
                 for r in range(16):
                     for c in range(16):
                         offset = shadow.punning_offset(tile, r, c, tew)
                         self.assertGreaterEqual(offset, 0)
-                        self.assertLessEqual(offset + tew // 8, 4096)
+                        self.assertLessEqual(offset + elem_bytes, 4096)
+                        self.assertEqual(offset % elem_bytes, 0)
+                        for b in range(offset, offset + elem_bytes):
+                            self.assertNotIn(b, seen_bytes)
+                            seen_bytes.add(b)
+            self.assertEqual(len(seen_bytes), 4096)
+
+        # Zvt v0.5 TEW=8: rows 0..7 map to minor rows {0,1} and rows 8..15 to
+        # minor rows {2,3} within the same subtile (stride 8 bytes).
+        self.assertEqual(shadow.punning_offset(0, 2, 0, 8), 64)
+        self.assertEqual(shadow.punning_offset(0, 8, 0, 8), 8)
+        self.assertEqual(shadow.punning_offset(0, 9, 3, 8), 15)
+
+        # Zvt v0.5 TEW=16: rows 0..7 live in physical tile mt+0, rows 8..15 in
+        # physical tile mt+1 (256-byte tile stride).
+        self.assertEqual(shadow.punning_offset(0, 2, 0, 16), 64)
+        self.assertEqual(shadow.punning_offset(0, 8, 0, 16), 256)
+        self.assertEqual(shadow.punning_offset(0, 9, 1, 16), 256 + 6)
+
+    def test_zvt05_forbids_sew8_mtwiden2(self):
+        self.assertNotIn((zc.SEW_8, zc.MTWIDEN_2X), zc.MSETMTYPE_CHOICES)
+        self.assertNotIn((zc.SEW_8, zc.MTWIDEN_2X),
+                         zc._TEW_EPOCH_CHOICES[zc.TEW_16])
+        for seed in range(30):
+            mstate = zc.MatrixState()
+            zc.open_matrix_epoch_for_op(
+                "vtle16", mstate, VectorState(), random.Random(seed)
+            )
+            self.assertEqual((mstate.sew, mstate.mtwiden), (zc.SEW_16, 1))
 
     def test_matrix_state_transfer(self):
         mstate = zc.MatrixState()
