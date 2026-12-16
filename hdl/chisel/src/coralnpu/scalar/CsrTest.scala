@@ -782,6 +782,165 @@ class CsrSpec extends AnyFreeSpec with ChiselSim {
         dut.io.dm.debug_req.poke(false.B)
         dut.io.irq.poke(false.B)
       }
+
+      // 7. RVV vcsr (0x00f) combined read/write, aliasing, and mstatus.VS dirtying
+      {
+        dut.reset.poke(true.B)
+        dut.clock.step()
+        dut.reset.poke(false.B)
+        initDut(dut)
+        dut.clock.step()
+
+        case class VcsrOpResult(
+          rd: BigInt,
+          vstartValid: Boolean,
+          vxrmValid: Boolean,
+          vxrm: BigInt,
+          vxsatValid: Boolean,
+          vxsat: BigInt,
+          traceValid: Boolean,
+          traceData: BigInt
+        )
+
+        def issueVcsrOp(
+          op: CsrOp.Type,
+          index: Int,
+          rs1Idx: Int,
+          rs1Data: BigInt
+        ): VcsrOpResult = {
+          dut.io.req.valid.poke(true.B)
+          dut.io.req.bits.op.poke(op)
+          dut.io.req.bits.index.poke(index.U)
+          dut.io.req.bits.addr.poke(5.U)
+          dut.io.req.bits.rs1.poke(rs1Idx.U)
+          dut.clock.step()
+          dut.io.req.valid.poke(false.B)
+          dut.io.rs1.data.poke(rs1Data.U)
+          val result = VcsrOpResult(
+            rd = dut.io.rd.bits.data.peek().litValue,
+            vstartValid = dut.io.rvv.get.vstart_write.valid.peek().litToBoolean,
+            vxrmValid = dut.io.rvv.get.vxrm_write.valid.peek().litToBoolean,
+            vxrm = dut.io.rvv.get.vxrm_write.bits.peek().litValue,
+            vxsatValid = dut.io.rvv.get.vxsat_write.valid.peek().litToBoolean,
+            vxsat = dut.io.rvv.get.vxsat_write.bits.peek().litValue,
+            traceValid = dut.io.trace.valid.peek().litToBoolean,
+            traceData = dut.io.trace.data.peek().litValue
+          )
+          dut.clock.step()
+          result
+        }
+
+        // Set mstatus to Clean (FS=2, VS=2, MPP=3, SD=0 -> 0x5c00)
+        issueVcsrOp(CsrOp.CSRRW, 0x300, 5, BigInt("5c00", 16))
+
+        // Poke vstart=3, vxrm=2, vxsat=1 -> pure reads (CSRRS rs1=0) must not pulse writes
+        dut.io.rvv.get.vstart.poke(3.U)
+        dut.io.rvv.get.vxrm.poke(2.U)
+        dut.io.rvv.get.vxsat.poke(true.B)
+        for (
+          (addr, expectedRd, name) <- Seq(
+            (0x008, BigInt(3), "vstart"),
+            (0x009, BigInt(1), "vxsat"),
+            (0x00a, BigInt(2), "vxrm"),
+            (0x00f, BigInt(5), "vcsr")
+          )
+        ) {
+          val r = issueVcsrOp(CsrOp.CSRRS, addr, 0, BigInt(0))
+          assert(r.rd == expectedRd, s"$name readback expected $expectedRd, got ${r.rd}")
+          assert(!r.vstartValid, s"read-only CSRRS rs1=0 on $name must not assert vstart_write")
+          assert(!r.vxrmValid, s"read-only CSRRS rs1=0 on $name must not assert vxrm_write")
+          assert(!r.vxsatValid, s"read-only CSRRS rs1=0 on $name must not assert vxsat_write")
+          assert(!r.traceValid, s"read-only CSRRS rs1=0 on $name must not assert trace.valid")
+        }
+
+        // Verify mstatus.VS stayed Clean (0x5c00) after pure reads
+        val mstatusClean = issueVcsrOp(CsrOp.CSRRS, 0x300, 0, BigInt(0)).rd
+        assert(
+          mstatusClean == BigInt("5c00", 16),
+          s"read-only RVV CSR accesses must leave mstatus Clean (0x5c00), got 0x${mstatusClean.toString(16)}"
+        )
+
+        // CSRRS on vcsr with rs1 != x0 and rs1Data == 0 is still a write (Zicsr 7.1)
+        val rZeroReg = issueVcsrOp(CsrOp.CSRRS, 0x00f, 5, BigInt(0))
+        assert(rZeroReg.rd == 5, s"vcsr CSRRS rs1=x5(0) expected rd=5, got ${rZeroReg.rd}")
+        assert(rZeroReg.vxrmValid && rZeroReg.vxrm == 2)
+        assert(rZeroReg.vxsatValid && rZeroReg.vxsat == 1)
+        assert(rZeroReg.traceValid && rZeroReg.traceData == 5)
+        val mstatusDirtyZeroReg = issueVcsrOp(CsrOp.CSRRS, 0x300, 0, BigInt(0)).rd
+        assert(
+          mstatusDirtyZeroReg == BigInt("80005e00", 16),
+          s"vcsr CSRRS rs1!=x0 (val 0) must dirty mstatus.VS (0x80005e00), got 0x${mstatusDirtyZeroReg.toString(16)}"
+        )
+
+        // Reset mstatus to Clean before testing CSRRW dirtying
+        issueVcsrOp(CsrOp.CSRRW, 0x300, 5, BigInt("5c00", 16))
+
+        // CSRRW vcsr = 0xfffffff6 -> vxrm=3, vxsat=0, upper bits masked in trace_data (0x6)
+        val r1 = issueVcsrOp(CsrOp.CSRRW, 0x00f, 5, BigInt("fffffff6", 16))
+        assert(r1.rd == 5, s"vcsr CSRRW must return previous value 5, got ${r1.rd}")
+        assert(
+          r1.vxrmValid && r1.vxrm == 3,
+          s"vcsr=0x6 must drive vxrm_write=3, got valid=${r1.vxrmValid} bits=${r1.vxrm}"
+        )
+        assert(
+          r1.vxsatValid && r1.vxsat == 0,
+          s"vcsr=0x6 must drive vxsat_write=0, got valid=${r1.vxsatValid} bits=${r1.vxsat}"
+        )
+        assert(
+          r1.traceValid && r1.traceData == 6,
+          s"vcsr trace must be valid with legalized data 0x6, got valid=${r1.traceValid} data=0x${r1.traceData.toString(16)}"
+        )
+
+        // Verify mstatus.VS transitioned to Dirty (0x80005e00) after vcsr write
+        val mstatusDirty = issueVcsrOp(CsrOp.CSRRS, 0x300, 0, BigInt(0)).rd
+        assert(
+          mstatusDirty == BigInt("80005e00", 16),
+          s"vcsr write must dirty mstatus.VS (0x80005e00), got 0x${mstatusDirty.toString(16)}"
+        )
+
+        // Simulate RvvCore latching vxrm=3, vxsat=0, then CSRRS vcsr with 0x1 -> 0x7
+        dut.io.rvv.get.vxrm.poke(3.U)
+        dut.io.rvv.get.vxsat.poke(false.B)
+        val r2 = issueVcsrOp(CsrOp.CSRRS, 0x00f, 1, BigInt(1))
+        assert(r2.rd == 6, s"vcsr before CSRRS must read 6, got ${r2.rd}")
+        assert(
+          r2.vxrmValid && r2.vxrm == 3,
+          s"vcsr CSRRS 0x1 must keep vxrm=3, got valid=${r2.vxrmValid} bits=${r2.vxrm}"
+        )
+        assert(
+          r2.vxsatValid && r2.vxsat == 1,
+          s"vcsr CSRRS 0x1 must set vxsat=1, got valid=${r2.vxsatValid} bits=${r2.vxsat}"
+        )
+        assert(
+          r2.traceValid && r2.traceData == 7,
+          s"vcsr CSRRS 0x1 trace must be 0x7, got valid=${r2.traceValid} data=0x${r2.traceData.toString(16)}"
+        )
+
+        // Simulate RvvCore latching vxrm=3, vxsat=1, then CSRRC vcsr with 0x2 -> 0x5 (vxrm=2, vxsat=1)
+        dut.io.rvv.get.vxrm.poke(3.U)
+        dut.io.rvv.get.vxsat.poke(true.B)
+        val r3 = issueVcsrOp(CsrOp.CSRRC, 0x00f, 2, BigInt(2))
+        assert(r3.rd == 7, s"vcsr before CSRRC must read 7, got ${r3.rd}")
+        assert(
+          r3.vxrmValid && r3.vxrm == 2,
+          s"vcsr CSRRC 0x2 must set vxrm=2, got valid=${r3.vxrmValid} bits=${r3.vxrm}"
+        )
+        assert(
+          r3.vxsatValid && r3.vxsat == 1,
+          s"vcsr CSRRC 0x2 must keep vxsat=1, got valid=${r3.vxsatValid} bits=${r3.vxsat}"
+        )
+        assert(
+          r3.traceValid && r3.traceData == 5,
+          s"vcsr CSRRC 0x2 trace must be 0x5, got valid=${r3.traceValid} data=0x${r3.traceData.toString(16)}"
+        )
+
+        // Direct vxrm (0x00a) write exercises the non-vcsr localWdata arm without pulsing vxsat
+        val rDirectVxrm = issueVcsrOp(CsrOp.CSRRW, 0x00a, 5, BigInt("fffffff1", 16))
+        assert(rDirectVxrm.rd == 3)
+        assert(rDirectVxrm.vxrmValid && rDirectVxrm.vxrm == 1)
+        assert(!rDirectVxrm.vxsatValid)
+        assert(rDirectVxrm.traceValid && rDirectVxrm.traceData == 1)
+      }
     }
   }
 

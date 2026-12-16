@@ -52,6 +52,7 @@ object CsrAddress extends ChiselEnum {
   val VSTART        = Value(0x008.U(12.W))
   val VXSAT         = Value(0x009.U(12.W))
   val VXRM          = Value(0x00a.U(12.W))
+  val VCSR          = Value(0x00f.U(12.W))
   val MSTATUS       = Value(0x300.U(12.W))
   val MISA          = Value(0x301.U(12.W))
   val MIE           = Value(0x304.U(12.W))
@@ -405,6 +406,7 @@ class Csr(p: Parameters) extends Module {
   val vtypeEn         = Option.when(p.enableRvv) { csr_address === CsrAddress.VTYPE }
   val vxrmEn          = Option.when(p.enableRvv) { csr_address === CsrAddress.VXRM }
   val vxsatEn         = Option.when(p.enableRvv) { csr_address === CsrAddress.VXSAT }
+  val vcsrEn          = Option.when(p.enableRvv) { csr_address === CsrAddress.VCSR }
   val mstatusEn       = csr_address === CsrAddress.MSTATUS
   val misaEn          = csr_address === CsrAddress.MISA
   val mieEn           = csr_address === CsrAddress.MIE
@@ -531,6 +533,7 @@ class Csr(p: Parameters) extends Module {
     Cat(0.U((p.xlen - log2Ceil(p.rvvVlen)).W), v(log2Ceil(p.rvvVlen) - 1, 0))
   private def vxrmWord(v: UInt): UInt  = Cat(0.U((p.xlen - 2).W), v(1, 0))
   private def vxsatWord(v: UInt): UInt = Cat(0.U((p.xlen - 1).W), v(0))
+  private def vcsrWord(v: UInt): UInt  = Cat(0.U((p.xlen - 3).W), v(2, 0))
   private def mepcWord(v: UInt): UInt  =
     Cat(v(p.programCounterBits - 1, 2), 0.U(2.W))
 
@@ -597,6 +600,7 @@ class Csr(p: Parameters) extends Module {
             vtypeEn.get  -> io.rvv.get.vtype,
             vxrmEn.get   -> vxrmWord(io.rvv.get.vxrm),
             vxsatEn.get  -> vxsatWord(io.rvv.get.vxsat),
+            vcsrEn.get   -> vcsrWord(Cat(io.rvv.get.vxrm, io.rvv.get.vxsat)),
             vlenbEn.get  -> p.rvvVlenb.U(p.xlen.W) // Vector length in Bytes
           )
         }
@@ -643,7 +647,7 @@ class Csr(p: Parameters) extends Module {
   }
 
   val rvv_dirty_event = Option.when(p.enableRvv) {
-    (is_csr_write && (vstartEn.get || vxrmEn.get || vxsatEn.get || vlEn.get || vtypeEn.get)) ||
+    (is_csr_write && (vstartEn.get || vxrmEn.get || vxsatEn.get || vcsrEn.get || vlEn.get || vtypeEn.get)) ||
     io.rvv.get.fflags.valid ||
     io.rvv_dirty.get ||
     (if (p.enableVme) io.vme_vs_dirty.get else false.B)
@@ -718,12 +722,16 @@ class Csr(p: Parameters) extends Module {
   }
 
   if (p.enableRvv) {
-    io.rvv.get.vstart_write.valid := req.valid && vstartEn.get
-    io.rvv.get.vstart_write.bits  := wdata(log2Ceil(p.rvvVlen) - 1, 0)
-    io.rvv.get.vxrm_write.valid   := req.valid && vxrmEn.get
-    io.rvv.get.vxrm_write.bits    := wdata(1, 0)
-    io.rvv.get.vxsat_write.valid  := req.valid && vxsatEn.get
-    io.rvv.get.vxsat_write.bits   := wdata(0)
+    val vstart_w = localWdata(vstartWord(io.rvv.get.vstart))
+    val vxrm_w   = localWdata(vxrmWord(io.rvv.get.vxrm))
+    val vxsat_w  = localWdata(vxsatWord(io.rvv.get.vxsat))
+    val vcsr_w   = localWdata(vcsrWord(Cat(io.rvv.get.vxrm, io.rvv.get.vxsat)))
+    io.rvv.get.vstart_write.valid := is_csr_write && vstartEn.get
+    io.rvv.get.vstart_write.bits  := vstart_w(log2Ceil(p.rvvVlen) - 1, 0)
+    io.rvv.get.vxrm_write.valid   := is_csr_write && (vxrmEn.get || vcsrEn.get)
+    io.rvv.get.vxrm_write.bits    := Mux(vcsrEn.get, vcsr_w(2, 1), vxrm_w(1, 0))
+    io.rvv.get.vxsat_write.valid  := is_csr_write && (vxsatEn.get || vcsrEn.get)
+    io.rvv.get.vxsat_write.bits   := Mux(vcsrEn.get, vcsr_w(0), vxsat_w(0))
   }
 
   val trigger_enabled     = tdata1.isTrigger6 && tdata1.m
@@ -966,11 +974,16 @@ class Csr(p: Parameters) extends Module {
       fcsrEn          -> fcsrWord(fcsr_w),
       tdata1En        -> LegalizeTdata1(wdata).asWord,
       tinfoEn         -> tinfo
-    ) ++ Seq(
-      vstartEn.map(_ -> vstartWord(wdata)),
-      vxrmEn.map(_ -> vxrmWord(wdata)),
-      vxsatEn.map(_ -> vxsatWord(wdata))
-    ).flatten
+    ) ++ Option
+      .when(p.enableRvv) {
+        Seq(
+          vstartEn.get -> vstartWord(io.rvv.get.vstart_write.bits),
+          vxrmEn.get   -> vxrmWord(io.rvv.get.vxrm_write.bits),
+          vxsatEn.get  -> vxsatWord(io.rvv.get.vxsat_write.bits),
+          vcsrEn.get   -> vcsrWord(Cat(io.rvv.get.vxrm_write.bits, io.rvv.get.vxsat_write.bits))
+        )
+      }
+      .getOrElse(Seq())
   )
 
   val is_read_only = req.bits.index(11, 10) === 3.U

@@ -143,6 +143,9 @@ template_rule(
         "rvv_vstart_special_test": {
             "srcs": ["rvv_vstart_special_test.cc"],
         },
+        "rvv_vcsr_access_test": {
+            "srcs": ["rvv_vcsr_access_test.cc"],
+        },
     },
 )
 
@@ -156,6 +159,7 @@ filegroup(
         "rvv_mask_tail_test.elf",
         "rvv_reserved_inst_test.elf",
         "rvv_small_loop_test.elf",
+        "rvv_vcsr_access_test.elf",
         "rvv_vfrdiv_test.elf",
         "rvv_vill_loop_trap_test.elf",
         "rvv_vill_trap_squashed_load_test.elf",

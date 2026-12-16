@@ -288,6 +288,23 @@ class DispatchSpec extends AnyFreeSpec with ChiselSim {
         )
       }
 
+      // With RVV disabled, vcsr (0x00f) raises csrFault(0) and does not dispatch.
+      {
+        resetDut(dut, p)
+        val vcsrOps = Seq(
+          csrInst(0x00f, 0, 2, 5), // csrrs x5, vcsr, x0
+          csrInst(0x00f, 6, 1, 0)  // csrrw x0, vcsr, x6
+        )
+        for (word <- vcsrOps) {
+          dut.io.inst(0).valid.poke(true.B)
+          dut.io.inst(0).bits.inst.poke(word.U(32.W))
+          dut.io.csrFault(0).expect(true.B)
+          dut.io.csr.valid.expect(false.B)
+          dut.io.inst(0).ready.expect(false.B)
+          dut.io.rdMark(0).valid.expect(false.B)
+        }
+      }
+
       // Debug-mode CSRs (0x7b0..0x7b3) fault in M-mode and dispatch in debug_mode.
       {
         resetDut(dut, p)

@@ -102,6 +102,7 @@ object DecodeTableDump {
           CsrAddress.VSTART,
           CsrAddress.VXSAT,
           CsrAddress.VXRM,
+          CsrAddress.VCSR,
           CsrAddress.VL,
           CsrAddress.VTYPE,
           CsrAddress.VLENB

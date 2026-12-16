@@ -3101,5 +3101,93 @@ async def core_mini_rvv_vstart_special_test(fixture):
     )
 
 
+@coralflow_test
+async def core_mini_rvv_vcsr_access_test(fixture):
+    """Test RVV 1.0 vcsr (0x00F) CSR read/write, aliasing, rounding, saturation, and mstatus.VS."""
+    r = runfiles.Create()
+    elf_path = r.Rlocation(
+        "coralnpu_hw/tests/cocotb/rvv/rvv_vcsr_access_test.elf"
+    )
+    if not elf_path:
+        raise ValueError("Could not find rvv_vcsr_access_test.elf.")
+
+    await fixture.load_elf_and_lookup_symbols(elf_path, ["vcsr_results"])
+    await fixture.run_to_halt(timeout_cycles=5000)
+
+    field_names = [
+        "trap_count",
+        "trap_mcause",
+        "vcsr_after_write6",
+        "vxrm_after_write6",
+        "vxsat_after_write6",
+        "vcsr_after_all_ones",
+        "vcsr_after_csrrs_1",
+        "vcsr_after_csrrc_2",
+        "vcsr_from_split_writes",
+        "vcsr_after_sat_add",
+        "vxsat_after_sat_add",
+        "vaadd_lane0_0",
+        "vaadd_lane0_1",
+        "vaadd_lane0_2",
+        "vaadd_lane0_3",
+        "vaadd_lane1_0",
+        "vaadd_lane1_1",
+        "vaadd_lane1_2",
+        "vaadd_lane1_3",
+        "mstatus_after_readonly_csrrs",
+        "mstatus_after_csrw_vcsr",
+        "mstatus_after_readonly_csrci",
+        "mstatus_after_csrsi_vcsr",
+        "mstatus_after_csrrs_zero_reg",
+    ]
+    raw = (await fixture.read("vcsr_results",
+                              len(field_names) * 4)).view(np.uint32)
+    results = {name: int(val) for name, val in zip(field_names, raw)}
+
+    assert results["trap_count"] == 0, (
+        f"Expected zero traps on vcsr accesses, got trap_count={results['trap_count']} "
+        f"(last mcause={results['trap_mcause']})"
+    )
+
+    expected_scalars = {
+        "vcsr_after_write6": 6,
+        "vxrm_after_write6": 3,
+        "vxsat_after_write6": 0,
+        "vcsr_after_all_ones": 7,
+        "vcsr_after_csrrs_1": 7,
+        "vcsr_after_csrrc_2": 5,
+        "vcsr_from_split_writes": 3,
+        "vcsr_after_sat_add": 5,
+        "vxsat_after_sat_add": 1,
+    }
+    for name, expected in expected_scalars.items():
+        assert results[name] == expected, (
+            f"{name} expected {expected}, got {results[name]}"
+        )
+
+    vaadd_lane0 = [results[f"vaadd_lane0_{i}"] for i in range(4)]
+    vaadd_lane1 = [results[f"vaadd_lane1_{i}"] for i in range(4)]
+    assert vaadd_lane0 == [2, 2, 1, 1], (
+        f"vaadd lane0 across vxrm 0..3 expected [2, 2, 1, 1], got {vaadd_lane0}"
+    )
+    assert vaadd_lane1 == [1, 0, 0, 1], (
+        f"vaadd lane1 across vxrm 0..3 expected [1, 0, 0, 1], got {vaadd_lane1}"
+    )
+
+    k_mstatus_clean = 0x00005C00
+    k_mstatus_clean_vs_dirty = 0x80005E00
+    expected_mstatus = {
+        "mstatus_after_readonly_csrrs": k_mstatus_clean,
+        "mstatus_after_csrw_vcsr": k_mstatus_clean_vs_dirty,
+        "mstatus_after_readonly_csrci": k_mstatus_clean,
+        "mstatus_after_csrsi_vcsr": k_mstatus_clean_vs_dirty,
+        "mstatus_after_csrrs_zero_reg": k_mstatus_clean_vs_dirty,
+    }
+    for name, expected in expected_mstatus.items():
+        assert results[name] == expected, (
+            f"{name} expected 0x{expected:08x}, got 0x{results[name]:08x}"
+        )
+
+
 if __name__ == "__main__":
     coralflow_main()
