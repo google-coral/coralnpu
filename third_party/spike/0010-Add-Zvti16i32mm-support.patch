@@ -1,36 +1,37 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Michael Hoang <hoangm@google.com>
-Date: Tue, 10 Nov 2026 18:38:00 +0000
-Subject: [PATCH 10/10] Add Zvti16i32mm integer matrix multiply support
+Date: Wed, 16 Dec 2026 02:32:03 +0000
+Subject: [PATCH] Add Zvti16i32mm integer matrix multiply support
 
-- Add EXT_ZVTI16I32MM extension (depending on Zvt16e) and allow
-  vtype.altfmt=1 when SEW=16.
+- Add EXT_ZVTI16I32MM extension (depending on Zvt16e), allow (twiden=2,
+  SEW=16) in msetmtype, and allow vtype.altfmt=1 when SEW=16.
 - Implement SEW=16, TWIDEN=2 vtmmu.tvv and vtmms.tvv accumulation into
   TEW=32 tiles with two's-complement 32-bit wrap-around.
-- Use ZVT_MTD(8) in vtmmu_tvv.h and vtmms_tvv.h so misaligned 3-bit tile
-  specifiers (mt2, mt6, mt10, mt14) trap per Zvt v0.4 section 12.1.1.8.
 ---
+ disasm/isa_parser.cc    |  1 +
+ riscv/insns/vtmms_tvv.h | 28 ++++++++++++++++++++++++++++
+ riscv/insns/vtmmu_tvv.h | 27 +++++++++++++++++++++++++++
+ riscv/isa_parser.h      |  1 +
+ riscv/vector_unit.cc    |  3 +++
+ 5 files changed, 60 insertions(+)
+
 diff --git a/disasm/isa_parser.cc b/disasm/isa_parser.cc
+index ce6c52e8..739fea48 100644
 --- a/disasm/isa_parser.cc
 +++ b/disasm/isa_parser.cc
-@@ -215,6 +215,7 @@
-   {"zvt16e", {EXT_ZVT16E}, {"zvtbase"}},
-   {"zvt64e", {EXT_ZVT64E}, {"zvtbase", "zve64x"}},
-   {"zvti8i32mm", {EXT_ZVTI8I32MM}, {"zvt8e"}},
-+  {"zvti16i32mm", {EXT_ZVTI16I32MM}, {"zvt16e"}},
-   {"zvtofp8fmm", {EXT_ZVTOFP8FMM}, {"zvt8e", "zve32f"}},
-   {"zvtfp16fmm", {EXT_ZVTFP16FMM}, {"zvt16e", "zve32f"}},
-   {"zvtbf16fmm", {EXT_ZVTBF16FMM}, {"zvt16e", "zve32f"}},
+@@ -252,6 +252,7 @@ static const extension_info_t extension_infos[] = {
+   {"zvt16e", 32 | 64, {EXT_ZVT16E}, {"zvtbase"}},
+   {"zvt64e", 32 | 64, {EXT_ZVT64E}, {"zvtbase", "zve64x"}},
+   {"zvti8i32mm", 32 | 64, {EXT_ZVTI8I32MM}, {"zvt8e"}},
++  {"zvti16i32mm", 32 | 64, {EXT_ZVTI16I32MM}, {"zvt16e"}},
+   {"zvtofp8fmm", 32 | 64, {EXT_ZVTOFP8FMM}, {"zvt8e", "zve32f"}},
+   {"zvtfp16fmm", 32 | 64, {EXT_ZVTFP16FMM}, {"zvt16e", "zve32f"}},
+   {"zvtbf16fmm", 32 | 64, {EXT_ZVTBF16FMM}, {"zvt16e", "zve32f"}},
 diff --git a/riscv/insns/vtmms_tvv.h b/riscv/insns/vtmms_tvv.h
+index 77c3e4a6..677303bc 100644
 --- a/riscv/insns/vtmms_tvv.h
 +++ b/riscv/insns/vtmms_tvv.h
-@@ -1,4 +1,4 @@
--ZVT_MTD(4);
-+ZVT_MTD(8);
- ZVT_CHECK_ALIGN_RS1;
- ZVT_CHECK_ALIGN_RS2;
- ZVT_CHECK_RS1_EMUL;
-@@ -24,6 +24,34 @@
+@@ -24,6 +24,34 @@ if (P.VU.vsew == 8 && P.VU.widen == 4 && !P.VU.altfmt) {
    
      P.VU.mt_elt<int32_t>(td, m, n) += dot_product<int32_t>(a.data(), b.data(), P.VU.tk);
    })
@@ -66,15 +67,10 @@ diff --git a/riscv/insns/vtmms_tvv.h b/riscv/insns/vtmms_tvv.h
    require(false);
  }
 diff --git a/riscv/insns/vtmmu_tvv.h b/riscv/insns/vtmmu_tvv.h
+index 941c0f60..893d4e66 100644
 --- a/riscv/insns/vtmmu_tvv.h
 +++ b/riscv/insns/vtmmu_tvv.h
-@@ -1,4 +1,4 @@
--ZVT_MTD(4);
-+ZVT_MTD(8);
- ZVT_CHECK_ALIGN_RS1;
- ZVT_CHECK_ALIGN_RS2;
- ZVT_CHECK_RS1_EMUL;
-@@ -24,6 +24,33 @@
+@@ -24,6 +24,33 @@ if (P.VU.vsew == 8 && P.VU.widen == 4 && !P.VU.altfmt) {
    
      P.VU.mt_elt<int32_t>(td, m, n) += dot_product<int32_t>(a.data(), b.data(), P.VU.tk);
    })
@@ -109,9 +105,10 @@ diff --git a/riscv/insns/vtmmu_tvv.h b/riscv/insns/vtmmu_tvv.h
    require(false);
  }
 diff --git a/riscv/isa_parser.h b/riscv/isa_parser.h
+index 65e2179f..62d86438 100644
 --- a/riscv/isa_parser.h
 +++ b/riscv/isa_parser.h
-@@ -102,6 +102,7 @@
+@@ -102,6 +102,7 @@ typedef enum {
    EXT_ZVT16E,
    EXT_ZVT64E,
    EXT_ZVTI8I32MM,
@@ -120,9 +117,18 @@ diff --git a/riscv/isa_parser.h b/riscv/isa_parser.h
    EXT_ZVTFP16FMM,
    EXT_ZVTBF16FMM,
 diff --git a/riscv/vector_unit.cc b/riscv/vector_unit.cc
+index dfdb803f..7033fb28 100644
 --- a/riscv/vector_unit.cc
 +++ b/riscv/vector_unit.cc
-@@ -130,6 +130,8 @@
+@@ -60,6 +60,7 @@ void vectorUnit_t::msetmtype(reg_t newMType, reg_t newVType)
+        !(twiden == 1 && vsew == 64 && p->extension_enabled(EXT_ZVT64E)) &&
+        !(twiden == 2 && vsew == 16 && p->extension_enabled(EXT_ZVTFP16FMM)) &&
+        !(twiden == 2 && vsew == 16 && p->extension_enabled(EXT_ZVTBF16FMM)) &&
++       !(twiden == 2 && vsew == 16 && p->extension_enabled(EXT_ZVTI16I32MM)) &&
+        !(twiden == 4 && vsew == 8 && p->extension_enabled(EXT_ZVTI8I32MM)) &&
+        !(twiden == 4 && vsew == 8 && p->extension_enabled(EXT_ZVTOFP8FMM))))
+     set_vl(0, 1, 0, reg_t(-1));
+@@ -139,6 +140,8 @@ reg_t vectorUnit_t::vectorUnit_t::set_vl(int rd, int rs1, reg_t reqVL, reg_t new
          ill_altfmt = false;
        else if (p->extension_enabled(EXT_ZVTI8I32MM) && vsew == 8)
          ill_altfmt = false;

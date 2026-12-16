@@ -1546,4 +1546,30 @@ class RvvS1DecodeInstructionSpec extends AnyFreeSpec with ChiselSim with Paralle
       }
     }
   }
+
+  "VME vtzero and vtdiscard require zero vstart" in {
+    simulate(new Module {
+      val io = IO(new Bundle {
+        val inst              = Input(UInt(32.W))
+        val compValid         = Output(Bool())
+        val requireZeroVstart = Output(Bool())
+      })
+      val comp = RvvCompressedInstruction.from_uncompressed(p, io.inst, 0.U)
+      io.compValid         := comp.valid
+      io.requireZeroVstart := comp.valid && comp.bits.requireZeroVstart()
+    }) { dut =>
+      val cases = Seq(
+        (0x43e06057L, true),  // vtzero mt0
+        (0x43e06457L, true),  // vtzero mt4
+        (0x43c06057L, true),  // vtdiscard
+        (0x43f56257L, false), // vtmv.v.t v4, x10
+        (0x5e456057L, false)  // vtmv.t.v x10, v4
+      )
+      for ((inst, expected) <- cases) {
+        dut.io.inst.poke(inst.U)
+        dut.io.compValid.expect(true.B)
+        dut.io.requireZeroVstart.expect(expected.B)
+      }
+    }
+  }
 }

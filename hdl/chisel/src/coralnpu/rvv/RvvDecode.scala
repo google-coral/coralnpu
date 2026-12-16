@@ -175,7 +175,7 @@ class RvvCompressedInstruction(p: Parameters) extends Bundle {
             )
           )) ||
         ((funct3() === "b000".U) && ((funct6() === "b110000".U) || (funct6() === "b110001".U))) ||
-        isVtxmm()
+        isVtxmm() || isVtzero() || isVtdiscard()
     )
   }
 
@@ -197,17 +197,17 @@ class RvvCompressedInstruction(p: Parameters) extends Bundle {
   //   bits(12,8)   = instr[19:15] = rs1
   //   bits(7,5)    = instr[14:12] = funct3
   //   bits(4,0)    = instr[11:7]  = rd
-  // v0.4: msetmtype funct7=1000010 (inst[27:25]=010), rd=00000
+  // v0.5: msetmtype funct7=1000010 (inst[27:25]=010), rd=00000
   def isMsetmtype(): Bool =
     isVset() && bits(24, 18) === "b1000010".U && bits(4, 0) === 0.U
-  // v0.4: msettn/m/k funct7=1000100 (inst[27:25]=100)
+  // v0.5: msettn/m/k funct7=1000100 (inst[27:25]=100)
   def isMsettn(): Bool =
     isVset() && bits(24, 18) === "b1000100".U && bits(17, 13) === "b00000".U
   def isMsettm(): Bool =
     isVset() && bits(24, 18) === "b1000100".U && bits(17, 13) === "b00001".U
   def isMsettk(): Bool =
     isVset() && bits(24, 18) === "b1000100".U && bits(17, 13) === "b00010".U
-  // v0.4: msetmtypei has bits[24:22]=100, bits[20:18]=100, bits[15:13]=100, bits[12:10]=000, rd=00000
+  // v0.5: msetmtypei has bits[24:22]=100, bits[20:18]=100, bits[15:13]=100, bits[12:10]=000, rd=00000
   def isMsetmtypei(): Bool =
     isVset() && (bits(24, 22) === "b100".U) && (bits(20, 18) === "b100".U) &&
       (bits(15, 13) === "b100".U) && (bits(12, 10) === "b000".U) && (bits(4, 0) === 0.U)

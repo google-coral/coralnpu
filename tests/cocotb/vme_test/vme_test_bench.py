@@ -699,6 +699,8 @@ async def vme_mtwiden_test(fixture):
         "vtmmu_sew16_odd_vs2_packet_trap",
         "vtmmu_sew16_mtwiden1_packet_trap",
         "vtfmm_bf16_altfmt0_packet_trap",
+        "vtzero_nonzero_vstart_packet_trap",
+        "vtdiscard_nonzero_vstart_packet_trap",
     ]
 
     expected_rd_sentinels = {
@@ -706,6 +708,12 @@ async def vme_mtwiden_test(fixture):
         "msettk_unconfigured": 0x2468ACE0,
         "vill1_msettm_unconfigured": 4,
         "vill1_msettk_unconfigured": 7,
+        "vtzero_nonzero_vstart_packet_trap": 0x12345678,
+        "vtdiscard_nonzero_vstart_packet_trap": 3,
+    }
+    expected_exact_mtval = {
+        "vtzero_nonzero_vstart_packet_trap": 0x43E06057,
+        "vtdiscard_nonzero_vstart_packet_trap": 0x43C06057,
     }
     younger_probe_tests = {
         "msettm_unconfigured",
@@ -718,6 +726,8 @@ async def vme_mtwiden_test(fixture):
         "vtmmu_sew16_odd_vs2_packet_trap",
         "vtmmu_sew16_mtwiden1_packet_trap",
         "vtfmm_bf16_altfmt0_packet_trap",
+        "vtzero_nonzero_vstart_packet_trap",
+        "vtdiscard_nonzero_vstart_packet_trap",
     }
     opve_mtval_tests = {
         "vtmmu_unconfigured",
@@ -758,6 +768,11 @@ async def vme_mtwiden_test(fixture):
             assert opcode == 0x77, (
                 f"[{name}] Expected mtval opcode 0x77 (OP-VE), but got 0x{opcode:02x} "
                 f"(mtval=0x{last_mtval_val:08x})"
+            )
+        if name in expected_exact_mtval:
+            exp_mtval = expected_exact_mtval[name]
+            assert last_mtval_val == exp_mtval, (
+                f"[{name}] Expected mtval=0x{exp_mtval:08x}, got 0x{last_mtval_val:08x}"
             )
         if name in expected_rd_sentinels:
             rd_val = await fixture.read_word("unconfigured_rd_after_trap")
@@ -1850,7 +1865,7 @@ async def vme_msettn_msettype_test(fixture):
 
     await fixture.run_to_halt()
 
-    num_words = 38
+    num_words = 44
     raw = await fixture.read("vme_msettn_msettype_result", num_words * 4)
     vals = [int(x) for x in np.frombuffer(raw, dtype=np.uint32)]
 
@@ -1900,6 +1915,13 @@ async def vme_msettn_msettype_test(fixture):
         ("derived_vlmul_mtype", vals[35], 0x2021),
         ("derived_vlmul_vtype", vals[36], 0x000000D2),
         ("derived_vlmul_tn", vals[37], 16),
+        # Zvt: (SEW=8, TWIDEN=2) sets vill=1, mtype=0, vl=0
+        ("sew8_twiden2_mtype", vals[38], 0),
+        ("sew8_twiden2_vtype", vals[39], 0x80000000),
+        ("sew8_twiden2_vl", vals[40], 0),
+        ("sew8_twiden2_imm_mtype", vals[41], 0),
+        ("sew8_twiden2_imm_vtype", vals[42], 0x80000000),
+        ("sew8_twiden2_imm_vl", vals[43], 0),
     ]
 
     mismatches = []
@@ -1979,6 +2001,221 @@ async def vme_misaligned_load_store_test(fixture):
         f"last_mcause={last_mcause}, last_mtval=0x{last_mtval:08x}"
     )
     assert trap_count == 12, f"Expected 12 misaligned traps across all subtests, got {trap_count}"
+
+
+def _zvt_punning_byte_offset(tile, row, col, tew_bytes, te=16):
+    """Reference Zvt byte offset in the 16*TE*TE physical tile array."""
+    if tew_bytes == 1:
+        ptile = tile
+        minor = (2 * (row // (te // 2)) + (row % 2)) * 4 + (col % 4)
+        major = ((row // 2) % (te // 4)) * (te // 4) + (col // 4)
+    elif tew_bytes == 2:
+        ptile = tile + (row // (te // 2))
+        minor = (row % 2) * 4 + (col % 2) * 2 + ((col // 2) % 2) * 8
+        major = ((row // 2) % (te // 4)) * (te // 4) + (col // 4)
+    elif tew_bytes == 4:
+        ptile = tile + 2 * (row // (te // 2)) + ((col & 2) >> 1)
+        minor = (row % 2) * 8 + (col % 2) * 4
+        major = ((row // 2) % (te // 4)) * (te // 4) + (col // 4)
+    else:
+        raise ValueError(f"Unsupported tew_bytes={tew_bytes}")
+    return ptile * te * te + major * 16 + minor
+
+
+def _zvt_write_slice(
+    tiles_mem,
+    tile,
+    pattern,
+    slice_idx,
+    data,
+    tew_bytes,
+    te=16,
+    vstart=0,
+    tn=None,
+):
+    end = te if tn is None else min(te, tn)
+    for elem in range(vstart, end):
+        r, c = (slice_idx, elem) if pattern == 0 else (elem, slice_idx)
+        off = _zvt_punning_byte_offset(tile, r, c, tew_bytes, te)
+        tiles_mem[off:off + tew_bytes] = data[elem * tew_bytes:(elem + 1) *
+                                              tew_bytes]
+
+
+def _zvt_read_slice(tiles_mem, tile, pattern, slice_idx, tew_bytes, te=16):
+    out = bytearray(te * tew_bytes)
+    for elem in range(te):
+        r, c = (slice_idx, elem) if pattern == 0 else (elem, slice_idx)
+        off = _zvt_punning_byte_offset(tile, r, c, tew_bytes, te)
+        out[elem * tew_bytes:(elem + 1) * tew_bytes] = tiles_mem[off:off +
+                                                                 tew_bytes]
+    return bytes(out)
+
+
+@coralflow_test
+async def vme_tile_punning_test(fixture):
+    """Verify Zvt cross-TEW tile punning and partial-dimension vtzero."""
+    r = runfiles.Create()
+    elf_path = r.Rlocation(
+        "coralnpu_hw/tests/cocotb/vme_test/vme_tile_punning_test.elf"
+    )
+    if not elf_path:
+        raise ValueError("Could not find vme_tile_punning_test.elf.")
+
+    subtests = [
+        "test_punning_e8_row_to_e16_e32",
+        "test_punning_e8_col_to_e16_e32",
+        "test_punning_e16_to_e8_e32",
+        "test_vtzero_partial_e8_e16",
+        "test_punning_partial_vl_vstart_e8_e16",
+    ]
+    await fixture.load_elf_and_lookup_symbols(
+        elf_path,
+        ["test_fn", "in_buf", "out_buf", "trap_count", "last_mcause"] +
+        subtests,
+    )
+
+    in_bytes = np.array(
+        [(((i * 37 + 13) ^ (i >> 2)) | 1) & 0xFF for i in range(1024)],
+        dtype=np.uint8,
+    )
+
+    def build_expected(name):
+        tiles = bytearray(16 * 16 * 16)
+        exp = bytearray(2048)
+        raw_in = in_bytes.tobytes()
+        if name == "test_punning_e8_row_to_e16_e32":
+            for t in range(4):
+                for row in range(16):
+                    _zvt_write_slice(
+                        tiles, t, 0, row,
+                        raw_in[t * 256 + row * 16:t * 256 + (row + 1) * 16], 1
+                    )
+            for row in range(16):
+                exp[row * 32:(row + 1) *
+                    32] = _zvt_read_slice(tiles, 0, 0, row, 2)
+            for col in range(16):
+                exp[512 + col * 32:512 +
+                    (col + 1) * 32] = _zvt_read_slice(tiles, 0, 1, col, 2)
+            for row in range(16):
+                exp[1024 + row * 64:1024 +
+                    (row + 1) * 64] = _zvt_read_slice(tiles, 0, 0, row, 4)
+        elif name == "test_punning_e8_col_to_e16_e32":
+            for t in range(4):
+                for col in range(16):
+                    _zvt_write_slice(
+                        tiles, t, 1, col,
+                        raw_in[t * 256 + col * 16:t * 256 + (col + 1) * 16], 1
+                    )
+            for row in range(16):
+                exp[row * 16:(row + 1) *
+                    16] = _zvt_read_slice(tiles, 0, 0, row, 1)
+            for row in range(16):
+                exp[512 + row * 32:512 +
+                    (row + 1) * 32] = _zvt_read_slice(tiles, 0, 0, row, 2)
+            for row in range(16):
+                exp[1024 + row * 64:1024 +
+                    (row + 1) * 64] = _zvt_read_slice(tiles, 0, 0, row, 4)
+        elif name == "test_punning_e16_to_e8_e32":
+            for row in range(16):
+                _zvt_write_slice(
+                    tiles, 0, 0, row, raw_in[row * 32:(row + 1) * 32], 2
+                )
+            for col in range(16):
+                _zvt_write_slice(
+                    tiles, 2, 1, col,
+                    raw_in[512 + col * 32:512 + (col + 1) * 32], 2
+                )
+            for t in range(2):
+                for row in range(16):
+                    exp[t * 256 + row * 16:t * 256 +
+                        (row + 1) * 16] = _zvt_read_slice(tiles, t, 0, row, 1)
+            for t in range(2, 4):
+                for col in range(16):
+                    off = 512 + (t - 2) * 256 + col * 16
+                    exp[off:off + 16] = _zvt_read_slice(tiles, t, 1, col, 1)
+            for row in range(16):
+                exp[1024 + row * 64:1024 +
+                    (row + 1) * 64] = _zvt_read_slice(tiles, 0, 0, row, 4)
+        elif name == "test_vtzero_partial_e8_e16":
+            for row in range(16):
+                _zvt_write_slice(
+                    tiles, 0, 0, row, raw_in[row * 16:(row + 1) * 16], 1
+                )
+            for row in range(11):
+                for col in range(9):
+                    off = _zvt_punning_byte_offset(0, row, col, 1)
+                    tiles[off] = 0
+            for row in range(16):
+                exp[row * 16:(row + 1) *
+                    16] = _zvt_read_slice(tiles, 0, 0, row, 1)
+
+            for row in range(16):
+                _zvt_write_slice(
+                    tiles, 4, 0, row,
+                    raw_in[256 + row * 32:256 + (row + 1) * 32], 2
+                )
+            for row in range(11):
+                for col in range(9):
+                    off = _zvt_punning_byte_offset(4, row, col, 2)
+                    tiles[off:off + 2] = b"\x00\x00"
+            for row in range(16):
+                exp[512 + row * 32:512 +
+                    (row + 1) * 32] = _zvt_read_slice(tiles, 4, 0, row, 2)
+        elif name == "test_punning_partial_vl_vstart_e8_e16":
+            for row in range(16):
+                _zvt_write_slice(
+                    tiles, 0, 0, row, raw_in[row * 16:(row + 1) * 16], 1
+                )
+            _zvt_write_slice(
+                tiles, 0, 0, 9, raw_in[256:272], 1, vstart=3, tn=11
+            )
+            _zvt_write_slice(
+                tiles, 0, 1, 5, raw_in[272:288], 1, vstart=3, tn=11
+            )
+            for row in range(16):
+                exp[row * 16:(row + 1) *
+                    16] = _zvt_read_slice(tiles, 0, 0, row, 1)
+
+            for row in range(16):
+                _zvt_write_slice(
+                    tiles, 2, 0, row,
+                    raw_in[512 + row * 32:512 + (row + 1) * 32], 2
+                )
+            _zvt_write_slice(
+                tiles, 2, 0, 9, raw_in[288:320], 2, vstart=3, tn=11
+            )
+            _zvt_write_slice(
+                tiles, 2, 1, 6, raw_in[320:352], 2, vstart=3, tn=11
+            )
+            for row in range(16):
+                exp[512 + row * 32:512 +
+                    (row + 1) * 32] = _zvt_read_slice(tiles, 2, 0, row, 2)
+            for col in range(16):
+                exp[1024 + col * 32:1024 +
+                    (col + 1) * 32] = _zvt_read_slice(tiles, 2, 1, col, 2)
+        return np.frombuffer(exp, dtype=np.uint8)
+
+    for name in tqdm(subtests, desc="VME tile punning tests"):
+        await fixture.write("in_buf", in_bytes)
+        await fixture.write("out_buf", np.zeros(2048, dtype=np.uint8))
+        await fixture.write_ptr("test_fn", name)
+        await fixture.run_to_halt()
+
+        assert not fixture.fault(), f"[{name}] Core faulted unexpectedly"
+        trap_cnt = await fixture.read_word("trap_count")
+        assert trap_cnt == 0, f"[{name}] Unexpected trap_count={trap_cnt}"
+
+        actual = np.frombuffer(
+            await fixture.read("out_buf", 2048), dtype=np.uint8
+        )
+        expected = build_expected(name)
+        mismatches = np.where(actual != expected)[0]
+        assert len(mismatches) == 0, (
+            f"[{name}] Tile punning mismatch at byte {mismatches[0]} "
+            f"(got 0x{actual[mismatches[0]]:02x}, expected 0x{expected[mismatches[0]]:02x}; "
+            f"total {len(mismatches)} mismatched bytes)"
+        )
+    logging.info("✓ All Zvt tile punning & partial vtzero tests passed")
 
 
 if __name__ == "__main__":

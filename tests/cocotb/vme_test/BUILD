@@ -50,6 +50,7 @@ VME_TEST_TESTCASES = [
     "vme_mstatus_ms_test",
     "vme_msettn_msettype_test",
     "vme_misaligned_load_store_test",
+    "vme_tile_punning_test",
 ]
 
 template_rule(
@@ -86,6 +87,7 @@ template_rule(
         ":vme_mtwiden_test",
         ":vme_rvvi_mtype_retire_test",
         ":vme_rvvi_v0_writeback_test",
+        ":vme_tile_punning_test",
         ":vme_transpose_test",
         ":vme_vset_mtype_reset_test",
     ],
@@ -315,6 +317,12 @@ coralnpu_v2_binary(
 coralnpu_v2_binary(
     name = "vme_load_store_test",
     srcs = ["vme_load_store_test.cc"],
+    hdrs = ["vme_test_utils.h"],
+)
+
+coralnpu_v2_binary(
+    name = "vme_tile_punning_test",
+    srcs = ["vme_tile_punning_test.cc"],
     hdrs = ["vme_test_utils.h"],
 )
 

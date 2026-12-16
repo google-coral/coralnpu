@@ -234,7 +234,7 @@
   "moduleExtensions": {
     "//rules:extensions.bzl%coralnpu_deps_ext": {
       "general": {
-        "bzlTransitiveDigest": "04Bb9MDVcUdwAAvxZTwIebi3qp/oDyFcDgmmL4FJOi8=",
+        "bzlTransitiveDigest": "Wc+2P5b3uc8sP3Ld29PnbqhB3x3XHxJH7+5GY60RTNY=",
         "usagesDigest": "1CqV4EO7uDyVS9gQSAvjLugLlCTYAZrVJ16YUY5hgpI=",
         "recordedInputs": [
           "REPO_MAPPING:,bazel_tools bazel_tools",
@@ -792,11 +792,9 @@
             }
           },
           "riscv_isa_sim": {
-            "repoRuleId": "@@bazel_tools//tools/build_defs/repo:http.bzl%http_archive",
+            "repoRuleId": "@@//rules:repo_defs.bzl%riscv_isa_sim_repo",
             "attributes": {
               "build_file": "@@//third_party:spike.BUILD",
-              "sha256": "064f4c1f22005899fa5106b822bfdc7034ffc9babc2f5821771589047f028a66",
-              "strip_prefix": "riscv-isa-sim-93a10ae685ac85bd3d8a62054f8f180a4f76fc82",
               "patches": [
                 "@@//third_party/spike:0001-Add-mpause.patch",
                 "@@//third_party/spike:0002-Coral-Deviations.patch",
@@ -804,16 +802,19 @@
                 "@@//third_party/spike:0004-Add-custom-CoralNPU-CSRs-and-update-MVENDORID-MARCHI.patch",
                 "@@//third_party/spike:0005-Force-logging-in-vcompress.patch",
                 "@@//third_party/spike:0006-Hardwire-misa-as-read-only-WARL.patch",
-                "@@//third_party/spike:0007-Rename-yield-macro-avoid-boost-std-conflict.patch",
                 "@@//third_party/spike:0008-Link-libstdc-explicitly-in-LIBS.patch",
                 "@@//third_party/spike:0009-Fix-Zvt-and-CoralNPU-mstatus-alignment.patch",
                 "@@//third_party/spike:0010-Add-Zvti16i32mm-support.patch"
               ],
-              "patch_args": [
-                "-p1"
+              "sha256": "1151c4b7835002077515db4d5c3fe62416bed81e8c75afd65f70eced82c7c857",
+              "softfloat_sha256": "fe5b8f89b44a706c16d1b780dbc8ea119f6e341c3b8d3b3e0952e0e98ba5a829",
+              "softfloat_strip_prefix": "berkeley-softfloat-3-afdc157e71f0d97508301ac0965defead49c679b",
+              "softfloat_urls": [
+                "https://github.com/ucb-bar/berkeley-softfloat-3/archive/afdc157e71f0d97508301ac0965defead49c679b.tar.gz"
               ],
+              "strip_prefix": "riscv-isa-sim-129eaa195093de986dda812ba283f923f6883062",
               "urls": [
-                "https://github.com/riscv-software-src/riscv-isa-sim/archive/93a10ae685ac85bd3d8a62054f8f180a4f76fc82.tar.gz"
+                "https://github.com/riscv-software-src/riscv-isa-sim/archive/129eaa195093de986dda812ba283f923f6883062.tar.gz"
               ]
             }
           },

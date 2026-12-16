@@ -247,54 +247,61 @@ module zvt_ctrl (
       EEW8: begin
         for(int i=0; i<`TE/4; i++) begin
           if(pattern) begin
+            // TEW=8 punning: row r maps to ptile = tile,
+            // subtile row = (r/2)%(TE/4), minor row = 2*(r/(TE/2)) + (r%2).
+            // Each subtile i holds rows {2*i, 2*i+1} in minor rows {0, 1} and
+            // rows {TE/2+2*i, TE/2+2*i+1} in minor rows {2, 3}.
             // read
             mvlsuReadMtIdx[0][i]  = tile;
             mvlsuReadSubIdx[0][i] = ($clog2(`NUM_SUBTILE))'(index/4) + 
                                     ($clog2(`NUM_SUBTILE))'(i*`TE/4);
 
-            vdst[i*`WORD_WIDTH+:`WORD_WIDTH] = {readData[0][i][({2'b11, index[1:0]})*`BYTE_WIDTH+:`BYTE_WIDTH],
-                                                readData[0][i][({2'b10, index[1:0]})*`BYTE_WIDTH+:`BYTE_WIDTH],
-                                                readData[0][i][({2'b01, index[1:0]})*`BYTE_WIDTH+:`BYTE_WIDTH],
-                                                readData[0][i][({2'b00, index[1:0]})*`BYTE_WIDTH+:`BYTE_WIDTH]};
+            vdst[i*`HWORD_WIDTH+:`HWORD_WIDTH] = {readData[0][i][({2'b01, index[1:0]})*`BYTE_WIDTH+:`BYTE_WIDTH],
+                                                  readData[0][i][({2'b00, index[1:0]})*`BYTE_WIDTH+:`BYTE_WIDTH]};
+            vdst[(`VLEN/2)+i*`HWORD_WIDTH+:`HWORD_WIDTH] = {readData[0][i][({2'b11, index[1:0]})*`BYTE_WIDTH+:`BYTE_WIDTH],
+                                                            readData[0][i][({2'b10, index[1:0]})*`BYTE_WIDTH+:`BYTE_WIDTH]};
             // write
             mvlsuWriteSubIdx[0][i] = mvlsuReadSubIdx[0][i];
 
-            {mvlsuWriteEn[0][i][({2'b0,index[1:0]}+4'd12)],
-             mvlsuWriteEn[0][i][({2'b0,index[1:0]}+4'd8 )],
-             mvlsuWriteEn[0][i][({2'b0,index[1:0]}+4'd4 )],
-             mvlsuWriteEn[0][i][({2'b0,index[1:0]}      )]} = {bodyTn[4*i+:4]};
+            {mvlsuWriteEn[0][i][({2'b11, index[1:0]})],
+             mvlsuWriteEn[0][i][({2'b10, index[1:0]})],
+             mvlsuWriteEn[0][i][({2'b01, index[1:0]})],
+             mvlsuWriteEn[0][i][({2'b00, index[1:0]})]} = {bodyTn[`TE/2+2*i+:2], bodyTn[2*i+:2]};
 
             {mvlsuWriteData[0][i][({2'b11, index[1:0]})*`BYTE_WIDTH+:`BYTE_WIDTH],
-             mvlsuWriteData[0][i][({2'b10, index[1:0]})*`BYTE_WIDTH+:`BYTE_WIDTH],
-             mvlsuWriteData[0][i][({2'b01, index[1:0]})*`BYTE_WIDTH+:`BYTE_WIDTH],
-             mvlsuWriteData[0][i][({2'b00, index[1:0]})*`BYTE_WIDTH+:`BYTE_WIDTH]} = vsrc[i*`WORD_WIDTH+:`WORD_WIDTH];
+             mvlsuWriteData[0][i][({2'b10, index[1:0]})*`BYTE_WIDTH+:`BYTE_WIDTH]} = vsrc[(`VLEN/2)+i*`HWORD_WIDTH+:`HWORD_WIDTH];
+            {mvlsuWriteData[0][i][({2'b01, index[1:0]})*`BYTE_WIDTH+:`BYTE_WIDTH],
+             mvlsuWriteData[0][i][({2'b00, index[1:0]})*`BYTE_WIDTH+:`BYTE_WIDTH]} = vsrc[i*`HWORD_WIDTH+:`HWORD_WIDTH];
           end 
           else begin
             // read
             mvlsuReadMtIdx[0][i]  = tile;
-            mvlsuReadSubIdx[0][i] = ($clog2(`NUM_SUBTILE))'(index/4*`TE/4) + 
+            mvlsuReadSubIdx[0][i] = ($clog2(`NUM_SUBTILE))'(index[$clog2(`TE/2)-1:1]*`TE/4) +
                                     ($clog2(`NUM_SUBTILE))'(i);
 
-            vdst[i*`WORD_WIDTH+:`WORD_WIDTH] = readData[0][i][{index[1:0],2'b0}*`BYTE_WIDTH+:`WORD_WIDTH];
+            vdst[i*`WORD_WIDTH+:`WORD_WIDTH] = readData[0][i][{index[$clog2(`TE/2)],index[0],2'b0}*`BYTE_WIDTH+:`WORD_WIDTH];
             // write
             mvlsuWriteSubIdx[0][i] = mvlsuReadSubIdx[0][i];
 
-            mvlsuWriteEn[0][i][{index[1:0],2'b0}+:4] = bodyTn[4*i+:4];
+            mvlsuWriteEn[0][i][{index[$clog2(`TE/2)],index[0],2'b0}+:4] = bodyTn[4*i+:4];
 
-            mvlsuWriteData[0][i][{index[1:0],2'b0}*`BYTE_WIDTH+:`WORD_WIDTH] = vsrc[i*`WORD_WIDTH+:`WORD_WIDTH];
+            mvlsuWriteData[0][i][{index[$clog2(`TE/2)],index[0],2'b0}*`BYTE_WIDTH+:`WORD_WIDTH] = vsrc[i*`WORD_WIDTH+:`WORD_WIDTH];
           end
         end
       end
       EEW16: begin
         for(int i=0; i<`TE/8; i++) begin
           if(pattern) begin
+            // TEW=16 punning: ptile = tile + row/(TE/2),
+            // subtile row = (row/2)%(TE/4). uop 0 accesses top half (mt+0,
+            // rows 0..TE/2-1) and uop 1 accesses bottom half (mt+1, rows TE/2..TE-1).
             // read
-            mvlsuReadMtIdx[0][2*i  ]  = {tile[$clog2(`NUM_MT)-1:1], 1'b0};
-            mvlsuReadMtIdx[0][2*i+1]  = {tile[$clog2(`NUM_MT)-1:1], 1'b1};
-            mvlsuReadSubIdx[0][2*i  ] = ($clog2(`NUM_SUBTILE))'(index/4) + 
-                                        ($clog2(`NUM_SUBTILE))'({uop_index[0], i[$clog2(`TE/8)-1:0]}*`TE/4);
-            mvlsuReadSubIdx[0][2*i+1] = mvlsuReadSubIdx[0][2*i];
-                                 
+            mvlsuReadMtIdx[0][2*i  ]  = {tile[$clog2(`NUM_MT)-1:1], uop_index[0]};
+            mvlsuReadMtIdx[0][2*i+1]  = mvlsuReadMtIdx[0][2*i];
+            mvlsuReadSubIdx[0][2*i  ] = ($clog2(`NUM_SUBTILE))'(index/4) +
+                                        ($clog2(`NUM_SUBTILE))'((2*i)*`TE/4);
+            mvlsuReadSubIdx[0][2*i+1] = ($clog2(`NUM_SUBTILE))'(index/4) +
+                                        ($clog2(`NUM_SUBTILE))'((2*i+1)*`TE/4);
 
             vdst[i*2*`WORD_WIDTH+:2*`WORD_WIDTH] = {readData[0][2*i+1][({index[1],1'b1,index[0],1'b0})*`BYTE_WIDTH+:`HWORD_WIDTH],
                                                     readData[0][2*i+1][({index[1],1'b0,index[0],1'b0})*`BYTE_WIDTH+:`HWORD_WIDTH],
@@ -319,8 +326,8 @@ module zvt_ctrl (
           end
           else begin
             // read
-            mvlsuReadMtIdx[0][i]  = {tile[$clog2(`NUM_MT)-1:1], index[1]};
-            mvlsuReadSubIdx[0][i] = ($clog2(`NUM_SUBTILE))'(index/4*`TE/4) + 
+            mvlsuReadMtIdx[0][i]  = {tile[$clog2(`NUM_MT)-1:1], index[$clog2(`TE/2)]};
+            mvlsuReadSubIdx[0][i] = ($clog2(`NUM_SUBTILE))'(index[$clog2(`TE/2)-1:1]*`TE/4) +
                                     ($clog2(`NUM_SUBTILE))'({uop_index[0], i[$clog2(`TE/8)-1:0]});
 
             vdst[i*2*`WORD_WIDTH+:2*`WORD_WIDTH] = {readData[0][i][({1'b1,index[0],2'b0})*`BYTE_WIDTH+:`WORD_WIDTH],
@@ -466,21 +473,22 @@ module zvt_ctrl (
             zeroWriteSubIdx[2][`TE/4/4*i+j] = (`SUBTILE_SIZE)'((`TE/4)*(`TE/4*`COMPRATIO)*cnt+`TE/4*i+4*j+'d2);
             zeroWriteSubIdx[3][`TE/4/4*i+j] = (`SUBTILE_SIZE)'((`TE/4)*(`TE/4*`COMPRATIO)*cnt+`TE/4*i+4*j+'d3);
             
-            zeroWriteEn[0][`TE/4/4*i+j] = {{4{bodyTm[(`TE/4*`COMPRATIO)*4*cnt+4*i+3]}},
-                                           {4{bodyTm[(`TE/4*`COMPRATIO)*4*cnt+4*i+2]}},
-                                           {4{bodyTm[(`TE/4*`COMPRATIO)*4*cnt+4*i+1]}},
-                                           {4{bodyTm[(`TE/4*`COMPRATIO)*4*cnt+4*i  ]}}} & {4{bodyTn[(16*j   )+:4]}}; 
-            zeroWriteEn[1][`TE/4/4*i+j] = {{4{bodyTm[(`TE/4*`COMPRATIO)*4*cnt+4*i+3]}},                             
-                                           {4{bodyTm[(`TE/4*`COMPRATIO)*4*cnt+4*i+2]}},                             
-                                           {4{bodyTm[(`TE/4*`COMPRATIO)*4*cnt+4*i+1]}},                             
-                                           {4{bodyTm[(`TE/4*`COMPRATIO)*4*cnt+4*i  ]}}} & {4{bodyTn[(16*j+4 )+:4]}};                    zeroWriteEn[2][`TE/4/4*i+j] = {{4{bodyTm[(`TE/4*`COMPRATIO)*4*cnt+4*i+3]}},                             
-                                           {4{bodyTm[(`TE/4*`COMPRATIO)*4*cnt+4*i+2]}},                             
-                                           {4{bodyTm[(`TE/4*`COMPRATIO)*4*cnt+4*i+1]}},                             
-                                           {4{bodyTm[(`TE/4*`COMPRATIO)*4*cnt+4*i  ]}}} & {4{bodyTn[(16*j+8 )+:4]}};
-            zeroWriteEn[3][`TE/4/4*i+j] = {{4{bodyTm[(`TE/4*`COMPRATIO)*4*cnt+4*i+3]}},                             
-                                           {4{bodyTm[(`TE/4*`COMPRATIO)*4*cnt+4*i+2]}},                             
-                                           {4{bodyTm[(`TE/4*`COMPRATIO)*4*cnt+4*i+1]}},                             
-                                           {4{bodyTm[(`TE/4*`COMPRATIO)*4*cnt+4*i  ]}}} & {4{bodyTn[(16*j+12)+:4]}};
+            zeroWriteEn[0][`TE/4/4*i+j] = {{4{bodyTm[`TE/2+(`TE/4*`COMPRATIO)*2*cnt+2*i+1]}},
+                                           {4{bodyTm[`TE/2+(`TE/4*`COMPRATIO)*2*cnt+2*i  ]}},
+                                           {4{bodyTm[      (`TE/4*`COMPRATIO)*2*cnt+2*i+1]}},
+                                           {4{bodyTm[      (`TE/4*`COMPRATIO)*2*cnt+2*i  ]}}} & {4{bodyTn[(16*j   )+:4]}};
+            zeroWriteEn[1][`TE/4/4*i+j] = {{4{bodyTm[`TE/2+(`TE/4*`COMPRATIO)*2*cnt+2*i+1]}},
+                                           {4{bodyTm[`TE/2+(`TE/4*`COMPRATIO)*2*cnt+2*i  ]}},
+                                           {4{bodyTm[      (`TE/4*`COMPRATIO)*2*cnt+2*i+1]}},
+                                           {4{bodyTm[      (`TE/4*`COMPRATIO)*2*cnt+2*i  ]}}} & {4{bodyTn[(16*j+4 )+:4]}};
+            zeroWriteEn[2][`TE/4/4*i+j] = {{4{bodyTm[`TE/2+(`TE/4*`COMPRATIO)*2*cnt+2*i+1]}},
+                                           {4{bodyTm[`TE/2+(`TE/4*`COMPRATIO)*2*cnt+2*i  ]}},
+                                           {4{bodyTm[      (`TE/4*`COMPRATIO)*2*cnt+2*i+1]}},
+                                           {4{bodyTm[      (`TE/4*`COMPRATIO)*2*cnt+2*i  ]}}} & {4{bodyTn[(16*j+8 )+:4]}};
+            zeroWriteEn[3][`TE/4/4*i+j] = {{4{bodyTm[`TE/2+(`TE/4*`COMPRATIO)*2*cnt+2*i+1]}},
+                                           {4{bodyTm[`TE/2+(`TE/4*`COMPRATIO)*2*cnt+2*i  ]}},
+                                           {4{bodyTm[      (`TE/4*`COMPRATIO)*2*cnt+2*i+1]}},
+                                           {4{bodyTm[      (`TE/4*`COMPRATIO)*2*cnt+2*i  ]}}} & {4{bodyTn[(16*j+12)+:4]}};
           end                                                                                                       
         end                                                                                                         
       end                                                                                                           
@@ -497,10 +505,10 @@ module zvt_ctrl (
             zeroWriteSubIdx[2][`TE/4/2*i+j] = (`SUBTILE_SIZE)'((`TE/4)*(`TE/4*`COMPRATIO)*cnt+`TE/4*i+2*j);
             zeroWriteSubIdx[3][`TE/4/2*i+j] = (`SUBTILE_SIZE)'((`TE/4)*(`TE/4*`COMPRATIO)*cnt+`TE/4*i+2*j+'d1);
             
-            zeroWriteEn[0][`TE/4/2*i+j] = {{4{bodyTm[(`TE/4*`COMPRATIO)*4*cnt+4*i+1]}},
-                                           {4{bodyTm[(`TE/4*`COMPRATIO)*4*cnt+4*i  ]}},
-                                           {4{bodyTm[(`TE/4*`COMPRATIO)*4*cnt+4*i+1]}},
-                                           {4{bodyTm[(`TE/4*`COMPRATIO)*4*cnt+4*i  ]}}} & {{2{bodyTn[(8*j  )+3]}}, 
+            zeroWriteEn[0][`TE/4/2*i+j] = {{4{bodyTm[(`TE/4*`COMPRATIO)*2*cnt+2*i+1]}},
+                                           {4{bodyTm[(`TE/4*`COMPRATIO)*2*cnt+2*i  ]}},
+                                           {4{bodyTm[(`TE/4*`COMPRATIO)*2*cnt+2*i+1]}},
+                                           {4{bodyTm[(`TE/4*`COMPRATIO)*2*cnt+2*i  ]}}} & {{2{bodyTn[(8*j  )+3]}}, 
                                                                                            {2{bodyTn[(8*j  )+2]}},
                                                                                            {2{bodyTn[(8*j  )+3]}},
                                                                                            {2{bodyTn[(8*j  )+2]}},
@@ -508,10 +516,10 @@ module zvt_ctrl (
                                                                                            {2{bodyTn[(8*j  )+0]}},
                                                                                            {2{bodyTn[(8*j  )+1]}},
                                                                                            {2{bodyTn[(8*j  )+0]}}};
-            zeroWriteEn[1][`TE/4/2*i+j] = {{4{bodyTm[(`TE/4*`COMPRATIO)*4*cnt+4*i+1]}},
-                                           {4{bodyTm[(`TE/4*`COMPRATIO)*4*cnt+4*i  ]}},
-                                           {4{bodyTm[(`TE/4*`COMPRATIO)*4*cnt+4*i+1]}},
-                                           {4{bodyTm[(`TE/4*`COMPRATIO)*4*cnt+4*i  ]}}} & {{2{bodyTn[(8*j+4)+3]}}, 
+            zeroWriteEn[1][`TE/4/2*i+j] = {{4{bodyTm[(`TE/4*`COMPRATIO)*2*cnt+2*i+1]}},
+                                           {4{bodyTm[(`TE/4*`COMPRATIO)*2*cnt+2*i  ]}},
+                                           {4{bodyTm[(`TE/4*`COMPRATIO)*2*cnt+2*i+1]}},
+                                           {4{bodyTm[(`TE/4*`COMPRATIO)*2*cnt+2*i  ]}}} & {{2{bodyTn[(8*j+4)+3]}}, 
                                                                                            {2{bodyTn[(8*j+4)+2]}},
                                                                                            {2{bodyTn[(8*j+4)+3]}},
                                                                                            {2{bodyTn[(8*j+4)+2]}},
@@ -519,10 +527,10 @@ module zvt_ctrl (
                                                                                            {2{bodyTn[(8*j+4)+0]}},
                                                                                            {2{bodyTn[(8*j+4)+1]}},
                                                                                            {2{bodyTn[(8*j+4)+0]}}};
-            zeroWriteEn[2][`TE/4/2*i+j] = {{4{bodyTm[(`TE/4*`COMPRATIO)*4*cnt+4*i+3]}},
-                                           {4{bodyTm[(`TE/4*`COMPRATIO)*4*cnt+4*i+2]}},
-                                           {4{bodyTm[(`TE/4*`COMPRATIO)*4*cnt+4*i+3]}},
-                                           {4{bodyTm[(`TE/4*`COMPRATIO)*4*cnt+4*i+2]}}} & {{2{bodyTn[(8*j  )+3]}}, 
+            zeroWriteEn[2][`TE/4/2*i+j] = {{4{bodyTm[`TE/2+(`TE/4*`COMPRATIO)*2*cnt+2*i+1]}},
+                                           {4{bodyTm[`TE/2+(`TE/4*`COMPRATIO)*2*cnt+2*i  ]}},
+                                           {4{bodyTm[`TE/2+(`TE/4*`COMPRATIO)*2*cnt+2*i+1]}},
+                                           {4{bodyTm[`TE/2+(`TE/4*`COMPRATIO)*2*cnt+2*i  ]}}} & {{2{bodyTn[(8*j  )+3]}}, 
                                                                                            {2{bodyTn[(8*j  )+2]}},
                                                                                            {2{bodyTn[(8*j  )+3]}},
                                                                                            {2{bodyTn[(8*j  )+2]}},
@@ -530,10 +538,10 @@ module zvt_ctrl (
                                                                                            {2{bodyTn[(8*j  )+0]}},
                                                                                            {2{bodyTn[(8*j  )+1]}},
                                                                                            {2{bodyTn[(8*j  )+0]}}};
-            zeroWriteEn[3][`TE/4/2*i+j] = {{4{bodyTm[(`TE/4*`COMPRATIO)*4*cnt+4*i+3]}},
-                                           {4{bodyTm[(`TE/4*`COMPRATIO)*4*cnt+4*i+2]}},
-                                           {4{bodyTm[(`TE/4*`COMPRATIO)*4*cnt+4*i+3]}},
-                                           {4{bodyTm[(`TE/4*`COMPRATIO)*4*cnt+4*i+2]}}} & {{2{bodyTn[(8*j+4)+3]}}, 
+            zeroWriteEn[3][`TE/4/2*i+j] = {{4{bodyTm[`TE/2+(`TE/4*`COMPRATIO)*2*cnt+2*i+1]}},
+                                           {4{bodyTm[`TE/2+(`TE/4*`COMPRATIO)*2*cnt+2*i  ]}},
+                                           {4{bodyTm[`TE/2+(`TE/4*`COMPRATIO)*2*cnt+2*i+1]}},
+                                           {4{bodyTm[`TE/2+(`TE/4*`COMPRATIO)*2*cnt+2*i  ]}}} & {{2{bodyTn[(8*j+4)+3]}}, 
                                                                                            {2{bodyTn[(8*j+4)+2]}},
                                                                                            {2{bodyTn[(8*j+4)+3]}},
                                                                                            {2{bodyTn[(8*j+4)+2]}},

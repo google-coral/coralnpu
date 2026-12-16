@@ -2740,7 +2740,6 @@ module rvv_backend_decode_unit_ari
                       eew_mt      = EEW8;
                       eew_max     = EEW8;
                     end
-                    {SEW8,  2'd2},
                     {SEW16, 2'd1}: begin
                       eew_mt      = EEW16;
                       eew_max     = EEW16;
@@ -3634,7 +3633,7 @@ module rvv_backend_decode_unit_ari
               VMV_S_X: check_special = inst_vm;
             `ifdef ZVT_ON
               VTMVVT:  check_special = inst_vm & (csr_mtwiden != 2'b00);
-              VTZERO:  check_special = inst_vm&(inst_vs1==5'b00000)&(inst_vd[0]=='b0)&check_mtd_align&check_tm&check_tn&(csr_mtwiden!=2'b00);
+              VTZERO:  check_special = inst_vm&(inst_vs1==5'b00000)&(inst_vd[0]=='b0)&check_mtd_align&check_tm&check_tn&(csr_vstart=='b0)&(csr_mtwiden!=2'b00);
             `endif
             endcase
           end

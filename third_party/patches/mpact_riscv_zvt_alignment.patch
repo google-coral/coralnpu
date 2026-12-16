@@ -157,7 +157,7 @@ index 5837da4..15b7b35 100644
 +  vtfmm_alt_tvv : VMatrix : func6 == 0b111'100, vm == 0b1, func3 == 0b001, alt == 0b1, opcode == 0b111'0111;
  };
 diff --git a/riscv/riscv_zvt_instructions.cc b/riscv/riscv_zvt_instructions.cc
-index 473a32e..d7fe38f 100644
+index 473a32e..21b9aa1 100644
 --- a/riscv/riscv_zvt_instructions.cc
 +++ b/riscv/riscv_zvt_instructions.cc
 @@ -18,18 +18,22 @@
@@ -183,7 +183,7 @@ index 473a32e..d7fe38f 100644
  #include "riscv/riscv_zvt_state.h"
  
  namespace mpact::sim::riscv {
-@@ -99,112 +103,542 @@ inline int CalculateTew(int sew_bits, int twiden) {
+@@ -99,112 +103,549 @@ inline int CalculateTew(int sew_bits, int twiden) {
    }
  }
  
@@ -238,7 +238,7 @@ index 473a32e..d7fe38f 100644
 +}
 +
 +// ----------------------------------------------------------------------------
-+// IEEE 754 FP32 & Zvt v0.4 RVBNA Bulk-Normalized Dot-Product Helpers
++// IEEE 754 FP32 & Zvt v0.5 RVBNA Bulk-Normalized Dot-Product Helpers
 +// ----------------------------------------------------------------------------
 +
 +constexpr uint32_t kFpFlagInexact = 0b00001;
@@ -552,7 +552,7 @@ index 473a32e..d7fe38f 100644
 +}
 +
 +// RVBNA bulk-normalized 2-way BF16 dot product (without accumulation), rounded
-+// to odd into FP32 per Zvt v0.4 §12.1.1.8.
++// to odd into FP32 per Zvt v0.5 §12.1.1.8.
 +uint32_t BulkNormDotBf16(const uint16_t a[2], const uint16_t b[2],
 +                         uint32_t* flags) {
 +  constexpr int kNumProd = 2;
@@ -773,24 +773,30 @@ index 473a32e..d7fe38f 100644
 +                             (1u << 6) | static_cast<uint32_t>(vlmul_enc);
    vector_state->SetVectorType(new_vtype);
 -  const int lmul_elements = vector_state->max_vector_length();
--
++  if (vector_state->is_vill()) {
++    matrix_state->set_mtype(0);
++    return;
++  }
+ 
 -  const bool vill = tew > kElen;
 -  if (vill) {
 -    vector_state->set_vector_exception();
 -    vector_state->SetVectorType(kVillBitMask);
-+  if (vector_state->is_vill()) {
++  const int sew_bits = GetSewBits(vector_state);
++  const int tew = CalculateTew(sew_bits, twiden);
++  // Zvt §12.1.1.4: msetmtype[i] sets vill=1 unless the requested
++  // (SEW, TWIDEN) pair is supported by an implemented Zvt extension
++  // (CoralNPU implements Zvt8e/16e/32e, Zvti8/16i32mm, Zvtbf16fmm, Zvtfmm).
++  const bool supported_sew_twiden =
++      (twiden == 1 && (sew_bits == 8 || sew_bits == 16 || sew_bits == 32)) ||
++      (twiden == 2 && sew_bits == 16) ||
++      (twiden == 4 && sew_bits == 8);
++  if (tew > vector_state->max_elen() || !supported_sew_twiden) {
++    vector_state->SetVectorType(RiscVVectorState::kIllegalVectorType);
      matrix_state->set_mtype(0);
      return;
    }
  
-+  const int sew_bits = GetSewBits(vector_state);
-+  const int tew = CalculateTew(sew_bits, twiden);
-+  if (tew > vector_state->max_elen()) {
-+    vector_state->SetVectorType(RiscVVectorState::kIllegalVectorType);
-+    matrix_state->set_mtype(0);
-+    return;
-+  }
-+
 +  const int max_k = RiscVZvtKmax(sew_bits);
 +  const int effective_tile_elements = matrix_state->effective_tile_edge(tew);
 +  const int lmul_elements = vector_state->max_vector_length();
@@ -803,7 +809,7 @@ index 473a32e..d7fe38f 100644
  }
  
  // Reads 'tew'-bit element bits from tile 'tile' at index [row, col].
-@@ -271,15 +705,33 @@ void WriteScalar(const Instruction* inst, int dest_index, uint32_t value) {
+@@ -271,15 +712,33 @@ void WriteScalar(const Instruction* inst, int dest_index, uint32_t value) {
    db->Submit();
  }
  
@@ -840,7 +846,7 @@ index 473a32e..d7fe38f 100644
      return true;
    }
    return false;
-@@ -290,9 +742,7 @@ bool TrapIfFpStateOff(const Instruction* inst) {
+@@ -290,9 +749,7 @@ bool TrapIfFpStateOff(const Instruction* inst) {
    auto* state = static_cast<RiscVState*>(inst->state());
  
    if (state->mstatus()->fs() == kMstatusStateOff) {
@@ -851,7 +857,7 @@ index 473a32e..d7fe38f 100644
      return true;
    }
    return false;
-@@ -343,23 +793,9 @@ void SetVectorStateDirty(const RiscVZvtMatrixState* matrix_state) {
+@@ -343,23 +800,9 @@ void SetVectorStateDirty(const RiscVZvtMatrixState* matrix_state) {
    }
  }
  
@@ -878,7 +884,7 @@ index 473a32e..d7fe38f 100644
    return false;
  }
  
-@@ -384,31 +820,28 @@ void RiscVZvtMsetMtypei(const Instruction* inst) {
+@@ -384,31 +827,28 @@ void RiscVZvtMsetMtypei(const Instruction* inst) {
      return;
    }
    auto* matrix_state = *m_result;
@@ -921,7 +927,7 @@ index 473a32e..d7fe38f 100644
  }
  
  void RiscVZvtMsetMtype(const Instruction* inst) {
-@@ -422,25 +855,30 @@ void RiscVZvtMsetMtype(const Instruction* inst) {
+@@ -422,25 +862,30 @@ void RiscVZvtMsetMtype(const Instruction* inst) {
      return;
    }
    auto* matrix_state = *m_result;
@@ -960,7 +966,7 @@ index 473a32e..d7fe38f 100644
  }
  
  void RiscVZvtMsetTn(const Instruction* inst) {
-@@ -454,23 +892,27 @@ void RiscVZvtMsetTn(const Instruction* inst) {
+@@ -454,23 +899,27 @@ void RiscVZvtMsetTn(const Instruction* inst) {
      return;
    }
    auto* matrix_state = *m_result;
@@ -999,7 +1005,7 @@ index 473a32e..d7fe38f 100644
  }
  
  void RiscVZvtMsetTm(const Instruction* inst) {
-@@ -484,14 +926,14 @@ void RiscVZvtMsetTm(const Instruction* inst) {
+@@ -484,14 +933,14 @@ void RiscVZvtMsetTm(const Instruction* inst) {
      return;
    }
    auto* matrix_state = *m_result;
@@ -1018,7 +1024,7 @@ index 473a32e..d7fe38f 100644
      return;
    }
  
-@@ -499,9 +941,9 @@ void RiscVZvtMsetTm(const Instruction* inst) {
+@@ -499,9 +948,9 @@ void RiscVZvtMsetTm(const Instruction* inst) {
                               matrix_state->effective_tile_edge());
    uint32_t tile_m = std::min<uint32_t>(rs1, bound);
    matrix_state->set_tile_m(tile_m);
@@ -1030,7 +1036,7 @@ index 473a32e..d7fe38f 100644
  }
  
  void RiscVZvtMsetTk(const Instruction* inst) {
-@@ -515,23 +957,24 @@ void RiscVZvtMsetTk(const Instruction* inst) {
+@@ -515,23 +964,24 @@ void RiscVZvtMsetTk(const Instruction* inst) {
      return;
    }
    auto* matrix_state = *m_result;
@@ -1062,7 +1068,7 @@ index 473a32e..d7fe38f 100644
  }
  
  // ----------------------------------------------------------------------------
-@@ -549,18 +992,24 @@ void RiscVZvtVtZero(const Instruction* inst) {
+@@ -549,18 +999,24 @@ void RiscVZvtVtZero(const Instruction* inst) {
      return;
    }
    auto* matrix_state = *m_result;
@@ -1096,7 +1102,7 @@ index 473a32e..d7fe38f 100644
    const int tile_m = matrix_state->tile_m();
    const int effective_tile_edge = matrix_state->effective_tile_edge(tew);
    const int tile_n =
-@@ -586,13 +1035,15 @@ void RiscVZvtVtDiscard(const Instruction* inst) {
+@@ -586,13 +1042,15 @@ void RiscVZvtVtDiscard(const Instruction* inst) {
      return;
    }
    auto* matrix_state = *m_result;
@@ -1118,7 +1124,7 @@ index 473a32e..d7fe38f 100644
      return;
    }
  
-@@ -614,14 +1065,23 @@ void RiscVZvtVtmvVt(const Instruction* inst) {
+@@ -614,14 +1072,23 @@ void RiscVZvtVtmvVt(const Instruction* inst) {
      return;
    }
    auto* matrix_state = *m_result;
@@ -1147,7 +1153,7 @@ index 473a32e..d7fe38f 100644
    const int sew_bytes = vector_state->selected_element_width();
    const int tew = sew_bytes * 8;
    const Tss tss =
-@@ -636,7 +1096,6 @@ void RiscVZvtVtmvVt(const Instruction* inst) {
+@@ -636,7 +1103,6 @@ void RiscVZvtVtmvVt(const Instruction* inst) {
    }
    const int elements_per_vector =
        vector_state->vector_register_byte_length() / sew_bytes;
@@ -1155,7 +1161,7 @@ index 473a32e..d7fe38f 100644
    const int num_regs = (count + elements_per_vector - 1) / elements_per_vector;
    const int start_reg = start_element / elements_per_vector;
    for (int r = start_reg; r < num_regs; r++) {
-@@ -677,15 +1136,25 @@ void RiscVZvtVtmvTv(const Instruction* inst) {
+@@ -677,15 +1143,25 @@ void RiscVZvtVtmvTv(const Instruction* inst) {
      return;
    }
    auto* matrix_state = *m_result;
@@ -1186,7 +1192,7 @@ index 473a32e..d7fe38f 100644
    const int sew_bytes = vector_state->selected_element_width();
    const int tew = sew_bytes * 8;
    const Tss tss =
-@@ -693,9 +1162,8 @@ void RiscVZvtVtmvTv(const Instruction* inst) {
+@@ -693,9 +1169,8 @@ void RiscVZvtVtmvTv(const Instruction* inst) {
    if (TrapIfTssInvalid(matrix_state, tss, tew, inst)) return;
    const int count = TileSubsetCount(matrix_state, vector_state, tew);
    const int start_element = vector_state->vstart();
@@ -1197,7 +1203,7 @@ index 473a32e..d7fe38f 100644
      return;
    }
    const int elements_per_vector =
-@@ -712,8 +1180,6 @@ void RiscVZvtVtmvTv(const Instruction* inst) {
+@@ -712,8 +1187,6 @@ void RiscVZvtVtmvTv(const Instruction* inst) {
        StoreTileBits(matrix_state, tss.tile, tss.index, elem, tew, val);
      }
    }
@@ -1206,7 +1212,7 @@ index 473a32e..d7fe38f 100644
  }
  
  void RiscVZvtVtle(int eew_bits, const Instruction* inst) {
-@@ -728,17 +1194,21 @@ void RiscVZvtVtle(int eew_bits, const Instruction* inst) {
+@@ -728,17 +1201,21 @@ void RiscVZvtVtle(int eew_bits, const Instruction* inst) {
      return;
    }
    auto* matrix_state = *m_result;
@@ -1236,7 +1242,7 @@ index 473a32e..d7fe38f 100644
    const uint64_t base = GetInstructionSource<uint64_t>(inst, 0);  // rs1
    const int element_size = eew_bits / 8;
    const int tew = eew_bits;
-@@ -747,16 +1217,24 @@ void RiscVZvtVtle(int eew_bits, const Instruction* inst) {
+@@ -747,16 +1224,24 @@ void RiscVZvtVtle(int eew_bits, const Instruction* inst) {
    if (TrapIfTssInvalid(matrix_state, tss, tew, inst)) return;
    const int count = TileSubsetCount(matrix_state, vector_state, tew);
    const int start_element = vector_state->vstart();
@@ -1263,7 +1269,7 @@ index 473a32e..d7fe38f 100644
 +  SetVectorStateDirty(matrix_state);
 +  vector_state->clear_vstart();
    const int elements_to_load = count - start_element;
-@@ -774,18 +1252,6 @@ void RiscVZvtVtle(int eew_bits, const Instruction* inst) {
+@@ -774,18 +1259,6 @@ void RiscVZvtVtle(int eew_bits, const Instruction* inst) {
        StoreTileBits(matrix_state, tss.tile, tss.index, e, eew_bits, val);
      }
    }
@@ -1282,7 +1288,7 @@ index 473a32e..d7fe38f 100644
  }
  
  void RiscVZvtVtse(int eew_bits, const Instruction* inst) {
-@@ -801,17 +1267,21 @@ void RiscVZvtVtse(int eew_bits, const Instruction* inst) {
+@@ -801,17 +1274,21 @@ void RiscVZvtVtse(int eew_bits, const Instruction* inst) {
      return;
    }
    auto* matrix_state = *m_result;
@@ -1312,7 +1318,7 @@ index 473a32e..d7fe38f 100644
    const uint64_t base = GetInstructionSource<uint64_t>(inst, 0);  // rs1
    const int element_size = eew_bits / 8;
    const int tew = eew_bits;
-@@ -820,16 +1290,22 @@ void RiscVZvtVtse(int eew_bits, const Instruction* inst) {
+@@ -820,16 +1297,22 @@ void RiscVZvtVtse(int eew_bits, const Instruction* inst) {
    if (TrapIfTssInvalid(matrix_state, tss, tew, inst)) return;
    const int count = TileSubsetCount(matrix_state, vector_state, tew);
    const int start_element = vector_state->vstart();
@@ -1337,7 +1343,7 @@ index 473a32e..d7fe38f 100644
 +  SetVectorStateDirty(matrix_state);
 +  vector_state->clear_vstart();
    const int elements_to_store = count - start_element;
-@@ -844,8 +1320,6 @@ void RiscVZvtVtse(int eew_bits, const Instruction* inst) {
+@@ -844,8 +1327,6 @@ void RiscVZvtVtse(int eew_bits, const Instruction* inst) {
    }
    state->memory()->Store(base + start_element * element_size, db);
    if (state->branch()) return;
@@ -1346,7 +1352,7 @@ index 473a32e..d7fe38f 100644
  }
  
  // ----------------------------------------------------------------------------
-@@ -858,75 +1332,79 @@ void RiscVZvtMatmul(RiscVZvtMatmulKind kind, const Instruction* inst) {
+@@ -858,75 +1339,79 @@ void RiscVZvtMatmul(RiscVZvtMatmulKind kind, const Instruction* inst) {
      LOG(ERROR) << "No matrix state found while executing Zvt instruction: "
                 << m_result.status().message();
      auto* rv_state = static_cast<RiscVState*>(inst->state());
@@ -1471,7 +1477,7 @@ index 473a32e..d7fe38f 100644
    auto get_span = [](absl::Span<uint8_t>* spans, int reg,
                       RV32VectorSourceOperand* op) {
      if (spans[reg].empty()) {
-@@ -938,212 +1416,104 @@ void RiscVZvtMatmul(RiscVZvtMatmulKind kind, const Instruction* inst) {
+@@ -938,212 +1423,104 @@ void RiscVZvtMatmul(RiscVZvtMatmulKind kind, const Instruction* inst) {
      return spans[reg];
    };
  
@@ -1756,7 +1762,7 @@ index 473a32e..d7fe38f 100644
  }
  
  void RiscVZvtVtmms(const Instruction* inst) {
-@@ -1151,18 +1521,25 @@ void RiscVZvtVtmms(const Instruction* inst) {
+@@ -1151,18 +1528,25 @@ void RiscVZvtVtmms(const Instruction* inst) {
    if (!m_result.ok()) {
      LOG(ERROR) << "No matrix state found while executing Zvt instruction: "
                 << m_result.status().message();
@@ -1790,7 +1796,7 @@ index 473a32e..d7fe38f 100644
      return;
    }
    const uint32_t altfmt = GetVtypeAltfmt(vector_state);
-@@ -1176,18 +1553,25 @@ void RiscVZvtVtmmu(const Instruction* inst) {
+@@ -1176,18 +1560,25 @@ void RiscVZvtVtmmu(const Instruction* inst) {
    if (!m_result.ok()) {
      LOG(ERROR) << "No matrix state found while executing Zvt instruction: "
                 << m_result.status().message();
@@ -1824,7 +1830,7 @@ index 473a32e..d7fe38f 100644
      return;
    }
    const uint32_t altfmt = GetVtypeAltfmt(vector_state);
-@@ -1197,73 +1581,63 @@ void RiscVZvtVtmmu(const Instruction* inst) {
+@@ -1197,73 +1588,63 @@ void RiscVZvtVtmmu(const Instruction* inst) {
  }
  
  void RiscVZvtVtfmm(const Instruction* inst) {
@@ -1929,7 +1935,7 @@ index 473a32e..d7fe38f 100644
  
  }  // namespace mpact::sim::riscv
 diff --git a/riscv/riscv_zvt_state.cc b/riscv/riscv_zvt_state.cc
-index d4a7b0b..eb36393 100644
+index d4a7b0b..1fb3ed0 100644
 --- a/riscv/riscv_zvt_state.cc
 +++ b/riscv/riscv_zvt_state.cc
 @@ -59,6 +59,9 @@ uint64_t RiscVMtypeCsr::AsUint64() {
@@ -1942,6 +1948,28 @@ index d4a7b0b..eb36393 100644
  void RiscVMtypeCsr::Write(uint32_t /*value*/) {
    matrix_state_->riscv_state()->Trap(
        /*is_interrupt=*/false, 0,
+@@ -125,14 +128,17 @@ absl::StatusOr<int> RiscVZvtMatrixState::GetPunningOffset(
+   switch (tile_element_width) {
+     case 8: {
+       ptile = tile;
+-      minor_offset = (row % 4) * 4 + (col % 4);
+-      major_offset = (row / 4) * (kTileElements / 4) + (col / 4);
++      minor_offset =
++          (2 * (row / (kTileElements / 2)) + (row % 2)) * 4 + (col % 4);
++      major_offset =
++          ((row / 2) % (kTileElements / 4)) * (kTileElements / 4) + (col / 4);
+       break;
+     }
+     case 16: {
+-      ptile = tile + ((row & 2) >> 1);
++      ptile = tile + (row / (kTileElements / 2));
+       minor_offset = (row % 2) * 4 + (col % 2) * 2 + ((col / 2) % 2) * 8;
+-      major_offset = (row / 4) * (kTileElements / 4) + (col / 4);
++      major_offset =
++          ((row / 2) % (kTileElements / 4)) * (kTileElements / 4) + (col / 4);
+       break;
+     }
+     case 32: {
 diff --git a/riscv/riscv_zvt_state.h b/riscv/riscv_zvt_state.h
 index af76568..401ef83 100644
 --- a/riscv/riscv_zvt_state.h
@@ -1977,3 +2005,39 @@ index af76568..401ef83 100644
    // Byte offset into tile_buffer_ for element (tile,row,col) at the given tile
    // element width `tile_element_width` (in bits: 8/16/32/64). Transcribed
    // verbatim from the Zvt v0.4 spec ("Tile Punning"). `tile` is the
+diff --git a/riscv/test/riscv_zvt_state_test.cc b/riscv/test/riscv_zvt_state_test.cc
+index ba8f19e..454b734 100644
+--- a/riscv/test/riscv_zvt_state_test.cc
++++ b/riscv/test/riscv_zvt_state_test.cc
+@@ -147,7 +147,7 @@ int EffectiveTileEdge(int tile_elements, int tile_element_width) {
+   return tile_element_width < 64 ? tile_elements : tile_elements / 2;
+ }
+ 
+-// Computes the Zvt v0.4 Section "Tile Punning" decomposition:
++// Computes the Zvt v0.5 Section "Tile Punning" decomposition:
+ //   - `ptile`: physical TEW=8 tile index (0..15) in the 16*TE*TE-byte buffer
+ //   - `minor_offset`: byte offset (0..15) within the 16-byte minor block
+ //   - `major_offset`: index of the 16-byte minor block within `ptile`
+@@ -165,15 +165,16 @@ PunningOffsets ComputeExpectedPunningOffsets(int tile_elements, int tile,
+     case 8:
+       ptile = tile;
+       minor_offset =
+-          (row % kSubblockEdge) * kSubblockEdge + (col % kSubblockEdge);
+-      major_offset =
+-          (row / kSubblockEdge) * kSubblocksPerEdge + (col / kSubblockEdge);
++          (2 * (row / (tile_elements / 2)) + (row % 2)) * kSubblockEdge +
++          (col % kSubblockEdge);
++      major_offset = ((row / 2) % kSubblocksPerEdge) * kSubblocksPerEdge +
++                     (col / kSubblockEdge);
+       break;
+     case 16:
+-      ptile = tile + ((row & 2) >> 1);
++      ptile = tile + (row / (tile_elements / 2));
+       minor_offset = (row % 2) * 4 + (col % 2) * 2 + ((col / 2) % 2) * 8;
+-      major_offset =
+-          (row / kSubblockEdge) * kSubblocksPerEdge + (col / kSubblockEdge);
++      major_offset = ((row / 2) % kSubblocksPerEdge) * kSubblocksPerEdge +
++                     (col / kSubblockEdge);
+       break;
+     case 32:
+       ptile = tile + 2 * (row / (tile_elements / 2)) + ((col & 2) >> 1);

@@ -520,11 +520,14 @@ module RvvFrontEnd#(parameter N = 4,
           if (inst_config_state[i+1].altfmt && (inst_config_state[i+1].sew >= SEW32)) begin
             inst_config_state[i+1].vill = 1'b1;
           end
-          // Zvt §12.1.1.4: vill |= (SEW * TWIDEN > ELEN). With ELEN=32:
-          // SEW16 with mtwiden=3 (TWIDEN=4) -> TEW=64 > 32
-          // SEW32 with mtwiden>=2 (TWIDEN>=2) -> TEW>=64 > 32
+          // Zvt §12.1.1.4: vill |= unsupported (SEW, TWIDEN) pair or
+          // SEW * TWIDEN > ELEN. With ELEN=32 and CoralNPU Zvt extensions:
+          // - SEW8  with mtwiden=2 (TWIDEN=2) -> no implemented extension
+          // - SEW16 with mtwiden=3 (TWIDEN=4) -> TEW=64 > 32
+          // - SEW32 with mtwiden>=2 (TWIDEN>=2) -> TEW>=64 > 32
           if (inst_config_state[i+1].mtwiden != 2'b00) begin
-            if ((inst_config_state[i+1].sew == SEW16 && inst_config_state[i+1].mtwiden == 2'd3) ||
+            if ((inst_config_state[i+1].sew == SEW8 && inst_config_state[i+1].mtwiden == 2'd2) ||
+                (inst_config_state[i+1].sew == SEW16 && inst_config_state[i+1].mtwiden == 2'd3) ||
                 (inst_config_state[i+1].sew == SEW32 && inst_config_state[i+1].mtwiden >= 2'd2) ||
                 (inst_config_state[i+1].sew > SEW32)) begin
               inst_config_state[i+1].vill = 1'b1;
@@ -758,6 +761,9 @@ module RvvFrontEnd#(parameter N = 4,
 
     require_zero_vstart =
         is_vtxmm_op ||
+`ifdef ZVT_ON
+        ((funct3 == OPMVX) && (funct6 == 6'b010000) && ((vs2 == 5'b11110) || (vs2 == 5'b11100))) ||
+`endif
         ((funct3 == OPIVV) && (funct6[5:1] == 5'b11000)) ||
         ((funct3 == OPMVV) && (
             (funct6[5:3] == 3'b000) ||
@@ -884,8 +890,7 @@ module RvvFrontEnd#(parameter N = 4,
               5'b11100: return vm && (vs1 == 5'd0) && (vd == 5'd0);
               5'b11110: begin
                 logic eew_mt_16, eew_mt_32;
-                eew_mt_16 = ((arch_state.sew == SEW8) && (arch_state.mtwiden == 2'd2)) ||
-                            ((arch_state.sew == SEW16) && (arch_state.mtwiden == 2'd1));
+                eew_mt_16 = (arch_state.sew == SEW16) && (arch_state.mtwiden == 2'd1);
                 eew_mt_32 = ((arch_state.sew == SEW8) && (arch_state.mtwiden == 2'd3)) ||
                             ((arch_state.sew == SEW16) && (arch_state.mtwiden == 2'd2)) ||
                             ((arch_state.sew == SEW32) && (arch_state.mtwiden == 2'd1));

@@ -463,6 +463,42 @@ def define_synthesis_internal():
         path = _DEFAULT_SYNTHESIS_INTERNAL_PATH,
     )
 
+def _riscv_isa_sim_repo_impl(rctx):
+    rctx.download_and_extract(
+        sha256 = rctx.attr.sha256,
+        stripPrefix = rctx.attr.strip_prefix,
+        url = rctx.attr.urls,
+    )
+    rctx.delete("berkeley-softfloat-3")
+    rctx.download_and_extract(
+        output = "berkeley-softfloat-3",
+        sha256 = rctx.attr.softfloat_sha256,
+        stripPrefix = rctx.attr.softfloat_strip_prefix,
+        url = rctx.attr.softfloat_urls,
+    )
+    for patch_file in rctx.attr.patches:
+        rctx.patch(patch_file, strip = 1)
+    rctx.delete("BUILD.bazel")
+    rctx.delete("BUILD")
+
+    # Copy build_file contents into a regular file (matching http_archive) so
+    # bazel vendor airgap bundles do not contain a broken symlink into _main.
+    rctx.file("BUILD.bazel", rctx.read(rctx.attr.build_file), executable = False)
+
+riscv_isa_sim_repo = repository_rule(
+    attrs = {
+        "build_file": attr.label(allow_single_file = True, mandatory = True),
+        "patches": attr.label_list(allow_files = True),
+        "sha256": attr.string(mandatory = True),
+        "softfloat_sha256": attr.string(mandatory = True),
+        "softfloat_strip_prefix": attr.string(mandatory = True),
+        "softfloat_urls": attr.string_list(mandatory = True),
+        "strip_prefix": attr.string(mandatory = True),
+        "urls": attr.string_list(mandatory = True),
+    },
+    implementation = _riscv_isa_sim_repo_impl,
+)
+
 def define_sim_repos():
     """Defines simulation, hardware modeling, and shared third-party dependencies."""
     maybe(
@@ -574,11 +610,9 @@ filegroup(
     )
 
     maybe(
-        http_archive,
+        riscv_isa_sim_repo,
         name = "riscv_isa_sim",
         build_file = "@coralnpu_hw//third_party:spike.BUILD",
-        sha256 = "064f4c1f22005899fa5106b822bfdc7034ffc9babc2f5821771589047f028a66",
-        strip_prefix = "riscv-isa-sim-93a10ae685ac85bd3d8a62054f8f180a4f76fc82",
         patches = [
             "@coralnpu_hw//third_party/spike:0001-Add-mpause.patch",
             "@coralnpu_hw//third_party/spike:0002-Coral-Deviations.patch",
@@ -586,13 +620,18 @@ filegroup(
             "@coralnpu_hw//third_party/spike:0004-Add-custom-CoralNPU-CSRs-and-update-MVENDORID-MARCHI.patch",
             "@coralnpu_hw//third_party/spike:0005-Force-logging-in-vcompress.patch",
             "@coralnpu_hw//third_party/spike:0006-Hardwire-misa-as-read-only-WARL.patch",
-            "@coralnpu_hw//third_party/spike:0007-Rename-yield-macro-avoid-boost-std-conflict.patch",
             "@coralnpu_hw//third_party/spike:0008-Link-libstdc-explicitly-in-LIBS.patch",
             "@coralnpu_hw//third_party/spike:0009-Fix-Zvt-and-CoralNPU-mstatus-alignment.patch",
             "@coralnpu_hw//third_party/spike:0010-Add-Zvti16i32mm-support.patch",
         ],
-        patch_args = ["-p1"],
+        sha256 = "1151c4b7835002077515db4d5c3fe62416bed81e8c75afd65f70eced82c7c857",
+        softfloat_sha256 = "fe5b8f89b44a706c16d1b780dbc8ea119f6e341c3b8d3b3e0952e0e98ba5a829",
+        softfloat_strip_prefix = "berkeley-softfloat-3-afdc157e71f0d97508301ac0965defead49c679b",
+        softfloat_urls = [
+            "https://github.com/ucb-bar/berkeley-softfloat-3/archive/afdc157e71f0d97508301ac0965defead49c679b.tar.gz",
+        ],
+        strip_prefix = "riscv-isa-sim-129eaa195093de986dda812ba283f923f6883062",
         urls = [
-            "https://github.com/riscv-software-src/riscv-isa-sim/archive/93a10ae685ac85bd3d8a62054f8f180a4f76fc82.tar.gz",
+            "https://github.com/riscv-software-src/riscv-isa-sim/archive/129eaa195093de986dda812ba283f923f6883062.tar.gz",
         ],
     )

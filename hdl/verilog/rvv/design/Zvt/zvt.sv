@@ -602,7 +602,7 @@ module zvt (
         if(vmeRtCmdD1.isStore)
           vmeRt.mtIdxVld = 'b0;
         else if(vmeRtCmdD1.isMv2Vme && !vmeRtCmdD1.tssPattern)
-          vmeRt.mtIdxVld = vmeRtCmdD1.tssIndex[1] ? 4'b0010 : 4'b0001;
+          vmeRt.mtIdxVld = vmeRtCmdD1.tssIndex[$clog2(`TE/2)] ? 4'b0010 : 4'b0001;
         else 
           vmeRt.mtIdxVld = 4'b0011;
       end

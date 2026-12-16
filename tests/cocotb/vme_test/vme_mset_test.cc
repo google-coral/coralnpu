@@ -127,6 +127,15 @@ struct VmeMsettnMsettypeResult {
   uint32_t derived_vlmul_mtype;
   uint32_t derived_vlmul_vtype;
   uint32_t derived_vlmul_tn;
+
+  // Zvt §12.1.1.4: (SEW=8, TWIDEN=2) is unsupported and sets vill=1,
+  // mtype=0, vl=0 for both msetmtype and msetmtypei.
+  uint32_t sew8_twiden2_mtype;
+  uint32_t sew8_twiden2_vtype;
+  uint32_t sew8_twiden2_vl;
+  uint32_t sew8_twiden2_imm_mtype;
+  uint32_t sew8_twiden2_imm_vtype;
+  uint32_t sew8_twiden2_imm_vl;
 };
 
 volatile uint32_t vme_run_msettn_msettype __attribute__((section(".data")))          = 0;
@@ -227,6 +236,21 @@ static void run_msettn_msettype_checks(void) {
   vme_msettn_msettype_result.derived_vlmul_mtype = vme_read_mtype();
   vme_msettn_msettype_result.derived_vlmul_vtype = vme_read_vtype();
   vme_msettn_msettype_result.derived_vlmul_tn    = vme_msettn(16);
+
+  // 2g. Zvt: msetmtype / msetmtypei with (SEW=8, mtwiden=2 / TWIDEN=2)
+  // sets vill=1, mtype=0, vl=0 (no implemented extension supports SEW=8, TWIDEN=2).
+  vme_msetmtype(MtypeValue(16, 2, 2), 0x00);
+  vme_msettn_msettype_result.sew8_twiden2_mtype = vme_read_mtype();
+  vme_msettn_msettype_result.sew8_twiden2_vtype = vme_read_vtype();
+  vme_msettn_msettype_result.sew8_twiden2_vl    = vme_read_vl();
+
+  // Restore valid configuration first, then execute msetmtypei (mtwiden=2, SEW=8, altfmt=0).
+  vme_msetmtype(MtypeValue(8, 1, 1), 0x00);
+  (void)vme_msettn(8);
+  asm volatile(".insn r 0b1010111, 0b111, 0b1000100, x0, x2, x4" ::: "vl", "vtype");
+  vme_msettn_msettype_result.sew8_twiden2_imm_mtype = vme_read_mtype();
+  vme_msettn_msettype_result.sew8_twiden2_imm_vtype = vme_read_vtype();
+  vme_msettn_msettype_result.sew8_twiden2_imm_vl    = vme_read_vl();
 }
 
 int main(int argc, char **argv) {
