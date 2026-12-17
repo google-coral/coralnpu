@@ -91,6 +91,17 @@ chisel_test(
     ],
 )
 
+chisel_test(
+    name = "tlul_id_remapper_test",
+    srcs = [
+        "TlulIdRemapperTest.scala",
+    ],
+    deps = [
+        ":bus",
+        "//hdl/chisel/src/common:testing",
+    ],
+)
+
 chisel_cc_library(
     name = "axi2tlul_cc_library",
     chisel_lib = ":bus",
