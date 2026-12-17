@@ -24,6 +24,11 @@ struct ConvCase {
 int TestConv(Rng &rng, const ConvCase &c, const TFLMRegistration &optimized, bool expect_faster,
              int tolerance = 0, int extra_persistent_bytes = INT32_MAX);
 
+// Shapes that every CONV_2D kernel runs, tests decide what to expect of each
+using ConvTest = int (*)(Rng &rng, const ConvCase &c);
+int TestConvShapes(Rng &rng, ConvTest test);
+int TestRandomConvs(Rng &rng, int count, ConvTest test);
+
 struct DepthwiseConvCase {
   int batches, in_h, in_w, in_c, multiplier;
   int filter_h, filter_w, stride_h, stride_w, dilation;
@@ -50,7 +55,7 @@ struct FullyConnectedCase {
 int TestFullyConnected(Rng &rng, const FullyConnectedCase &c, const TFLMRegistration &optimized,
                        bool expect_faster);
 
-// Shapes that every FULLY_CONNECTED kernel runs, tests decide what to expect of each
+// Same for FULLY_CONNECTED
 int TestFullyConnectedShapes(Rng &rng, int (*test)(Rng &rng, const FullyConnectedCase &c));
 
 #endif  // SW_OPT_TEST_KERNEL_CASES_H_

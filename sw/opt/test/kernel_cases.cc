@@ -187,6 +187,89 @@ int TestConv(Rng &rng, const ConvCase &c, const TFLMRegistration &optimized, boo
   return Compare(rng, data, tflite::Register_CONV_2D(), optimized, &params);
 }
 
+int TestConvShapes(Rng &rng, ConvTest test) {
+  // ResNet-8, DS-CNN and MobileNet-like layers, odd shapes and tails
+  const ConvCase cases[] = {
+      {1, 32, 32, 3, 16, 3, 3, 1, 1, 1, 1, kTfLitePaddingSame, kTfLiteActRelu},
+      {1, 32, 32, 16, 32, 3, 3, 2, 2, 1, 1, kTfLitePaddingSame, kTfLiteActRelu},
+      {1, 32, 32, 16, 32, 1, 1, 2, 2, 1, 1, kTfLitePaddingSame, kTfLiteActNone},
+      {1, 8, 8, 64, 64, 3, 3, 1, 1, 1, 1, kTfLitePaddingSame, kTfLiteActNone},
+      {1, 49, 10, 1, 64, 10, 4, 2, 2, 1, 1, kTfLitePaddingSame, kTfLiteActRelu},
+      {1, 8, 8, 16, 32, 1, 1, 1, 1, 1, 1, kTfLitePaddingValid, kTfLiteActRelu6},
+      {1, 12, 12, 8, 8, 5, 5, 1, 1, 2, 2, kTfLitePaddingValid, kTfLiteActReluN1To1},
+      {2, 6, 5, 9, 20, 3, 3, 1, 1, 1, 1, kTfLitePaddingValid, kTfLiteActNone},
+      {1, 8, 8, 16, 32, 3, 3, 1, 1, 1, 1, kTfLitePaddingSame, kTfLiteActNone, false},
+      {1, 7, 7, 10, 48, 1, 1, 1, 1, 1, 1, kTfLitePaddingSame, kTfLiteActNone},
+      {1, 9, 9, 7, 33, 5, 5, 3, 2, 1, 1, kTfLitePaddingSame, kTfLiteActReluN1To1},
+      {2, 1, 1, 100, 10, 1, 1, 1, 1, 1, 1, kTfLitePaddingValid, kTfLiteActNone},
+      // Groups are left to the reference
+      {1, 8, 8, 8, 12, 3, 3, 1, 1, 1, 1, kTfLitePaddingSame, kTfLiteActNone, true, true, true,
+       false, 4},
+      // VME, more output rows than a padded band: blocks of up to 64 pixels, several output rows
+      // per block, strides below and above the filter size, dilation, batches
+      {1, 40, 18, 8, 8, 3, 3, 1, 1, 1, 1, kTfLitePaddingSame, kTfLiteActNone},
+      {2, 60, 1, 3, 20, 3, 1, 1, 1, 1, 1, kTfLitePaddingSame, kTfLiteActNone},
+      {2, 45, 5, 8, 33, 5, 3, 2, 1, 1, 1, kTfLitePaddingSame, kTfLiteActNone},
+      {1, 50, 17, 4, 17, 2, 2, 3, 3, 1, 1, kTfLitePaddingSame, kTfLiteActRelu},
+      {2, 41, 7, 5, 18, 3, 3, 1, 1, 3, 2, kTfLitePaddingSame, kTfLiteActNone},
+      // Same for images only copied because im2col reads past them
+      {2, 30, 9, 3, 24, 3, 3, 1, 1, 1, 1, kTfLitePaddingValid, kTfLiteActNone},
+      {2, 25, 7, 12, 20, 1, 1, 1, 1, 1, 1, kTfLitePaddingSame, kTfLiteActNone},
+      {1, 70, 1, 1, 16, 1, 1, 1, 1, 1, 1, kTfLitePaddingSame, kTfLiteActNone},
+      // Blocks alternating between in-place windows and im2col, in-place windows without padding
+      {1, 24, 24, 8, 24, 3, 3, 1, 1, 1, 1, kTfLitePaddingSame, kTfLiteActRelu},
+      {1, 33, 33, 8, 16, 3, 3, 2, 2, 1, 1, kTfLitePaddingValid, kTfLiteActNone},
+      // Dilation on one axis, in-place windows with dilated rows and im2col of dilated columns
+      {1, 12, 32, 8, 8, 3, 3, 1, 1, 2, 1, kTfLitePaddingSame, kTfLiteActNone},
+      {1, 10, 12, 8, 16, 3, 3, 1, 1, 1, 2, kTfLitePaddingValid, kTfLiteActNone},
+      // One short block reading its windows in place
+      {1, 3, 7, 8, 40, 3, 3, 1, 1, 1, 1, kTfLitePaddingValid, kTfLiteActNone},
+      // Fewer pixels than a block with and without im2col, or a partial group of 16 in the last one
+      {1, 1, 1, 64, 40, 1, 1, 1, 1, 1, 1, kTfLitePaddingValid, kTfLiteActNone},
+      {2, 1, 5, 12, 40, 1, 1, 1, 1, 1, 1, kTfLitePaddingValid, kTfLiteActNone},
+      {2, 5, 5, 8, 24, 3, 3, 1, 1, 1, 1, kTfLitePaddingSame, kTfLiteActNone},
+      {2, 5, 10, 16, 24, 1, 1, 1, 1, 1, 1, kTfLitePaddingValid, kTfLiteActNone},
+      {2, 6, 14, 16, 8, 1, 1, 1, 1, 1, 1, kTfLitePaddingValid, kTfLiteActNone},
+      // Batches on in-place 1x1 rows with whole and partial blocks, no bias, per-tensor scales
+      {2, 8, 8, 16, 40, 1, 1, 1, 1, 1, 1, kTfLitePaddingValid, kTfLiteActNone},
+      {3, 6, 6, 16, 40, 1, 1, 1, 1, 1, 1, kTfLitePaddingSame, kTfLiteActRelu},
+      {1, 8, 8, 16, 32, 3, 3, 1, 1, 1, 1, kTfLitePaddingSame, kTfLiteActRelu, true, false},
+      {1, 8, 8, 16, 32, 3, 3, 1, 1, 1, 1, kTfLitePaddingSame, kTfLiteActNone, true, true, false},
+  };
+  int failures = 0;
+  for (const ConvCase &c : cases) {
+    failures += test(rng, c);
+  }
+  return failures;
+}
+
+int TestRandomConvs(Rng &rng, int count, ConvTest test) {
+  int failures = 0;
+  for (int i = 0; i < count; ++i) {
+    const ConvCase c = {
+        rng.Uniform(1, 2),
+        rng.Uniform(1, 12),
+        rng.Uniform(1, 12),
+        rng.Uniform(1, 24),
+        rng.Uniform(1, 48),
+        rng.Uniform(1, 5),
+        rng.Uniform(1, 5),
+        rng.Uniform(1, 3),
+        rng.Uniform(1, 3),
+        rng.Uniform(1, 2),
+        rng.Uniform(1, 2),
+        kPaddings[rng.Next() % 2],
+        kActivations[rng.Next() % 4],
+        /*constant_weights=*/true,
+        /*has_bias=*/rng.Next() % 2 == 0,
+        /*per_channel=*/true,
+        /*left_shift=*/rng.Next() % 2 == 0,
+    };
+    failures += test(rng, c);
+  }
+  return failures;
+}
+
 int TestDepthwiseConv(Rng &rng, const DepthwiseConvCase &c, const TFLMRegistration &optimized,
                       bool expect_faster, int tolerance) {
   const int out_h = tflite::ComputeOutSize(c.padding, c.in_h, c.filter_h, c.stride_h, c.dilation);

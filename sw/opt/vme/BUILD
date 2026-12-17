@@ -37,6 +37,20 @@ cc_library(
 )
 
 cc_library(
+    name = "conv",
+    srcs = ["conv.cc"],
+    hdrs = ["conv.h"],
+    copts = ["-O3"],
+    target_compatible_with = ["//platforms/cpu:coralnpu_v2"],
+    deps = [
+        ":gemm",
+        ":kernel_util",
+        "//sw/opt:rvv_opt",
+        "@tflite_micro//tensorflow/lite/micro:op_resolvers",
+    ],
+)
+
+cc_library(
     name = "fully_connected",
     srcs = ["fully_connected.cc"],
     hdrs = ["fully_connected.h"],
