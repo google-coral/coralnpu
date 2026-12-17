@@ -266,11 +266,16 @@ module rvv_backend_dispatch_opr_byte_type
               VEU_FRDT,
             `endif
               VEU_RDT:begin
-                case(uop_info.vd_eew)
-                  EEW32:vd[i] = i<4 ? BODY_ACTIVE : TAIL;
-                  EEW16:vd[i] = i<2 ? BODY_ACTIVE : TAIL;
-                  default:vd[i] = i<1 ? BODY_ACTIVE : TAIL;
-                endcase
+                // A reduction with vl=0 does not update vd (RVV 1.0 14).
+                if (uop_info.vl == 'b0)
+                  vd[i] = NOT_CHANGE;
+                else begin
+                  case(uop_info.vd_eew)
+                    EEW32:vd[i] = i<4 ? BODY_ACTIVE : TAIL;
+                    EEW16:vd[i] = i<2 ? BODY_ACTIVE : TAIL;
+                    default:vd[i] = i<1 ? BODY_ACTIVE : TAIL;
+                  endcase
+                end
               end
               default:begin
                 if (uop_info.ignore_vta&uop_info.ignore_vma)
