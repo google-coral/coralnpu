@@ -13,12 +13,28 @@ cc_library(
     target_compatible_with = ["//platforms/cpu:coralnpu_v2"],
 )
 
+cc_library(
+    name = "kernel_runner",
+    srcs = ["kernel_runner.cc"],
+    hdrs = ["kernel_runner.h"],
+    target_compatible_with = ["//platforms/cpu:coralnpu_v2"],
+    deps = ["@tflite_micro//tensorflow/lite/micro/kernels:kernel_runner"],
+)
+
+KERNEL_TEST_DEPS = [
+    ":kernel_runner",
+    "@tflite_micro//tensorflow/lite/kernels:padding",
+    "@tflite_micro//tensorflow/lite/micro:op_resolvers",
+    "@tflite_micro//tensorflow/lite/micro:test_helpers",
+]
+
 # Each test is a device ELF that returns its failure count, run on Spike by a host cc_test
 TESTS = {
     "gemm_test": [
         "//sw/opt/vme:gemm",
         "@tflite_micro//tensorflow/lite/kernels/internal:common",
     ],
+    "fully_connected_test": ["//sw/opt/vme:fully_connected"] + KERNEL_TEST_DEPS,
 }
 
 [
