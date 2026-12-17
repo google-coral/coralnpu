@@ -1,20 +1,23 @@
 # VME kernels for LiteRT Micro
 
-Int8 `FULLY_CONNECTED` kernel that runs on the CoralNPU matrix unit (VME), bit-exact with TFLM's
-reference kernel. It only runs on cores built with the VME (`VmeCoreMini`).
+Int8 `CONV_2D` and `FULLY_CONNECTED` kernels that run on the CoralNPU matrix unit (VME), bit-exact
+with TFLM's reference kernels. They only run on cores built with the VME (`VmeCoreMini`).
 
 ## Usage
 
-Register the kernel in place of TFLM's and depend on `//sw/opt/vme:fully_connected`:
+Register the kernels in place of TFLM's and depend on `//sw/opt/vme:conv` and
+`//sw/opt/vme:fully_connected`:
 
 ```cpp
+#include "sw/opt/vme/conv.h"
 #include "sw/opt/vme/fully_connected.h"
 
-tflite::MicroMutableOpResolver<1> ops;
+tflite::MicroMutableOpResolver<2> ops;
+ops.AddConv2D(coralnpu_v2::opt::vme::Register_CONV_2D());
 ops.AddFullyConnected(coralnpu_v2::opt::vme::Register_FULLY_CONNECTED());
 ```
 
-Ops the kernel does not cover fall back to TFLM's reference kernel.
+Ops the kernels do not cover fall back to TFLM's reference kernels.
 
 ## Tests
 
