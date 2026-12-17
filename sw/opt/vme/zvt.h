@@ -20,8 +20,9 @@ constexpr uint32_t Mtype(uint32_t tm, uint32_t tk, uint32_t mtwiden) {
   return tm << 10 | tk << 5 | mtwiden;
 }
 
-// int8 operands accumulating into int32 tiles, 16x16x4 per instruction
-constexpr uint32_t kMtypeInt8 = Mtype(16, 4, 3);
+// int8 operands accumulating into int32 tiles, up to 16x16x4 per instruction
+// rows sets tm, vtmms takes ceil(tm / 2) cycles up to 4, so pass only the rows present
+constexpr uint32_t MtypeInt8(uint32_t rows) { return Mtype(rows, 4, 3); }
 // int32 tile view for outputting tile rows to vectors
 constexpr uint32_t kMtypeInt32 = Mtype(16, 1, 1);
 
@@ -53,7 +54,8 @@ inline void ZeroTiles() {
 }
 
 // set Zvt mtype, tm, tn and RVV vtype, vl
-// reset by vsetvl, run again after RVV code
+// reset by vsetvl, run again after RVV code and next to Zvt instructions, as unoptimized builds
+// copy structs with RVV
 // test compiler output to ensure no vsetvl is inserted between Configure and Zvt instructions
 inline void Configure(uint32_t mtype, uint32_t vtype) {
   asm volatile(

@@ -43,6 +43,7 @@ struct Rhs {
   const int8_t *tail;  // block at full_cols
   int stride;
   int full_cols;
+  bool packed = false;  // see PackedRhs
 
   // Rows from n0 on, a multiple of 16
   const int8_t *Block(int n0) const {
@@ -55,6 +56,13 @@ size_t RhsCopyBytes(int cols, int depth);
 // Copies all rows with zero padding when depth is not a multiple of kDepthAlign
 // Rows read in place when depth is a multiple, only last partial block is copied and padded
 Rhs PrepareRhs(const int8_t *weights, int cols, int depth, int8_t *copy);
+
+// Weights packed as groups[ceil(cols / 16)][depth][16], missing rows of the last group are zero
+// Half the bus transfers of row-major weights, whose 8-byte row pieces only fill half of each
+// depth must be a multiple of kDepthAlign and groups 16-byte aligned
+inline Rhs PackedRhs(const int8_t *groups, int cols, int depth) {
+  return {groups, nullptr, depth, cols, true};
+}
 
 // Activation rows (output positions) for GemmBlock: rows [16 * g, 16 * g + 16)
 struct Lhs {
@@ -75,6 +83,7 @@ inline Lhs ContiguousLhs(const int8_t *rows, int count, int stride, int run_step
 }
 
 // lhs rows x rhs columns [n0, n0 + cols)^T into int32 matrix tiles
+// Reads whole 16-row groups of lhs, only `rows` rows when at most 16
 void GemmBlock(Layout layout, const Lhs &lhs, int rows, const Rhs &rhs, int n0, int cols);
 
 // out[r][c] = block[r][c] for the block GemmBlock left in the tiles, r < rows and c < cols

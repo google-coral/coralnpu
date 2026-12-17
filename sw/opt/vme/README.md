@@ -9,5 +9,5 @@ They only run on cores built with the VME (`VmeCoreMini`).
 bazel test //sw/opt/vme/test:all
 ```
 
-Tests run on Spike with the Zvt extensions, building Spike needs `dtc` (device-tree-compiler) on
-the PATH.
+Tests run with CoralFlow on `npusim`. Their `nexus_fpga` targets are manual as they need the board,
+and their `verilator` targets as they take tens of minutes.
