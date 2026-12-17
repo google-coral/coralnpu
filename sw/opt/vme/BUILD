@@ -16,3 +16,27 @@ cc_library(
     ],
     target_compatible_with = ["//platforms/cpu:coralnpu_v2"],
 )
+
+cc_library(
+    name = "kernel_util",
+    srcs = ["kernel_util.cc"],
+    hdrs = ["kernel_util.h"],
+    target_compatible_with = ["//platforms/cpu:coralnpu_v2"],
+    deps = [
+        ":gemm",
+        "@tflite_micro//tensorflow/lite/micro:op_resolvers",
+    ],
+)
+
+cc_library(
+    name = "fully_connected",
+    srcs = ["fully_connected.cc"],
+    hdrs = ["fully_connected.h"],
+    target_compatible_with = ["//platforms/cpu:coralnpu_v2"],
+    deps = [
+        ":gemm",
+        ":kernel_util",
+        "//sw/opt:rvv_opt",
+        "@tflite_micro//tensorflow/lite/micro:op_resolvers",
+    ],
+)
