@@ -34,6 +34,7 @@ TESTS = {
         "//sw/opt/vme:gemm",
         "@tflite_micro//tensorflow/lite/kernels/internal:common",
     ],
+    "conv_test": ["//sw/opt/vme:conv"] + KERNEL_TEST_DEPS,
     "fully_connected_test": ["//sw/opt/vme:fully_connected"] + KERNEL_TEST_DEPS,
 }
 
