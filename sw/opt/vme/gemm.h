@@ -32,6 +32,8 @@ constexpr int RowGroups(Layout layout) {
 constexpr int LayoutRows(Layout layout) { return 16 * RowGroups(layout); }
 constexpr int LayoutCols(Layout layout) { return 64 / RowGroups(layout); }
 
+// lhs rows GemmBlock reads, whole groups of 16 unless there is only one
+constexpr int PaddedRows(int rows) { return rows <= 16 ? rows : (rows + 15) / 16 * 16; }
 constexpr int PaddedDepth(int depth) {
   return (depth + kDepthAlign - 1) / kDepthAlign * kDepthAlign;
 }
@@ -83,7 +85,7 @@ inline Lhs ContiguousLhs(const int8_t *rows, int count, int stride, int run_step
 }
 
 // lhs rows x rhs columns [n0, n0 + cols)^T into int32 matrix tiles
-// Reads whole 16-row groups of lhs, only `rows` rows when at most 16
+// Reads PaddedRows(rows) rows of lhs
 void GemmBlock(Layout layout, const Lhs &lhs, int rows, const Rhs &rhs, int n0, int cols);
 
 // out[r][c] = block[r][c] for the block GemmBlock left in the tiles, r < rows and c < cols

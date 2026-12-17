@@ -11,6 +11,13 @@ TESTS = {
         "//sw/opt/vme:gemm_unoptimized",
         "@tflite_micro//tensorflow/lite/kernels/internal:common",
     ],
+    "fully_connected_test": [
+        "//sw/opt/test:kernel_cases",
+        "//sw/opt/test:kernel_runner",
+        "//sw/opt/vme:fully_connected",
+        "@tflite_micro//tensorflow/lite/micro:op_resolvers",
+        "@tflite_micro//tensorflow/lite/micro:test_helpers",
+    ],
 }
 
 [
