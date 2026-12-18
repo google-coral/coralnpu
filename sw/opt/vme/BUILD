@@ -6,6 +6,7 @@ cc_library(
     name = "gemm",
     srcs = [
         "gemm.cc",
+        "requantize.cc",
         "tile_rows.h",
     ],
     hdrs = [
