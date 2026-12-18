@@ -1,4 +1,4 @@
-// VME int8->int32 GEMM, requantized on RVV
+// VME int8->int32 GEMM, requantized or dequantized on RVV
 #ifndef SW_OPT_VME_GEMM_H_
 #define SW_OPT_VME_GEMM_H_
 
@@ -96,6 +96,16 @@ struct OutputStage {
 
 void Requantize(Layout layout, int rows, int cols, const ChannelParams &params, int first_channel,
                 const OutputStage &stage, int8_t *out, int out_stride);
+
+// Per output channel dequantization to float
+struct FloatChannelParams {
+  const float *scale;
+  const float *bias;  // may be null
+};
+
+// out[r][c] = block[r][c] * row_scales[r] * scale[c] + bias[c], for symmetric int8 operands
+void Dequantize(Layout layout, int rows, int cols, const float *row_scales,
+                const FloatChannelParams &params, int first_channel, float *out, int out_stride);
 
 }  // namespace coralnpu_v2::opt::vme
 

@@ -5,6 +5,7 @@ package(default_visibility = ["//visibility:public"])
 cc_library(
     name = "gemm",
     srcs = [
+        "dequantize.cc",
         "gemm.cc",
         "requantize.cc",
         "tile_rows.h",

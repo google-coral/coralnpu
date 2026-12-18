@@ -1,6 +1,7 @@
 #include "sw/opt/vme/gemm.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 
 #include "sw/opt/vme/test/test_util.h"
@@ -188,6 +189,50 @@ int TestRoundingTies(vme::Layout layout, bool with_zero_shift) {
   return CheckRequantize(layout, rows, cols, {0, -128, 127});
 }
 
+alignas(16) float row_scales[kMaxRows];
+alignas(16) float channel_scales[kMaxCols];
+alignas(16) float float_biases[kMaxCols];
+alignas(16) float float_out[kBlockSize];
+
+// Dequantizes acc with channels from first_channel on
+int CheckDequantize(vme::Layout layout, int rows, int cols, int first_channel, bool with_bias) {
+  const int block_cols                 = vme::LayoutCols(layout);
+  const vme::FloatChannelParams params = {channel_scales, with_bias ? float_biases : nullptr};
+  constexpr float kUntouched           = 1234.5f;
+  std::fill_n(float_out, kBlockSize, kUntouched);
+  LoadBlock(layout, acc);
+  vme::Dequantize(layout, rows, cols, row_scales, params, first_channel, float_out, block_cols);
+  const auto expected = [&](int r, int c) {
+    const int channel = first_channel + c;
+    return std::fma(static_cast<float>(acc[r * block_cols + c]),
+                    channel_scales[channel] * row_scales[r],
+                    with_bias ? float_biases[channel] : 0.0f);
+  };
+  const auto log_mismatch = [&](int r, int c, float actual, float want) {
+    Log("dequantize acc %ld row %d channel %d: %e, expected %e\n",
+        static_cast<long>(acc[r * block_cols + c]), r, first_channel + c,
+        static_cast<double>(actual), static_cast<double>(want));
+  };
+  return CheckBlock(layout, rows, cols, float_out, kUntouched, expected, log_mismatch);
+}
+
+// Accumulators of every magnitude, those past 2^24 round in the conversion
+// Row scales include 0
+int TestDequantize(Rng &rng, vme::Layout layout, int rows, int cols, bool with_bias) {
+  const int first_channel = rng.Uniform(0, kMaxCols - cols);
+  for (int c = 0; c < kMaxCols; ++c) {
+    channel_scales[c] = static_cast<float>(rng.Uniform(1, 1 << 20)) * 1e-9f;
+    float_biases[c]   = static_cast<float>(rng.Uniform(-1000, 1000)) * 1e-3f;
+  }
+  for (int r = 0; r < kMaxRows; ++r) {
+    row_scales[r] = static_cast<float>(rng.Uniform(0, 1 << 20)) * 1e-7f;
+  }
+  for (int i = 0; i < kBlockSize; ++i) {
+    acc[i] = static_cast<int32_t>(rng.Next()) >> rng.Uniform(0, 31);
+  }
+  return CheckDequantize(layout, rows, cols, first_channel, with_bias);
+}
+
 }  // namespace
 
 int main() {
@@ -217,6 +262,10 @@ int main() {
     }
     failures += TestRoundingTies(layout, false);
     failures += TestRoundingTies(layout, true);
+    for (int i = 0; i < 50; ++i) {
+      failures += TestDequantize(rng, layout, rng.Uniform(1, rows),
+                                 rng.Uniform(1, vme::LayoutCols(layout)), i % 2 == 0);
+    }
   }
   Log("gemm_test: %d failing cases\n", failures);
   return failures;
