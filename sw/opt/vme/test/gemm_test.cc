@@ -4,8 +4,11 @@
 #include <cstdint>
 
 #include "sw/opt/vme/test/test_util.h"
+#include "sw/opt/vme/zvt.h"
+#include "tensorflow/lite/kernels/internal/common.h"
 
 namespace vme = coralnpu_v2::opt::vme;
+namespace zvt = coralnpu_v2::opt::vme::zvt;
 
 namespace {
 
@@ -21,6 +24,22 @@ alignas(16) int8_t lhs[kMaxRows * (kMaxDepth + 64)];
 alignas(16) int8_t rhs[kMaxCols * kMaxDepth];
 alignas(16) int8_t rhs_copy[vme::PaddedCols(kMaxCols) * vme::PaddedDepth(kMaxDepth)];
 alignas(16) int32_t acc[kBlockSize];
+
+// acc[LayoutRows][LayoutCols] into the tiles, one int32 tile row load (vtle32, funct3 7 under
+// opcode 0x07) per 16 values
+void LoadBlock(vme::Layout layout, const int32_t *acc) {
+  zvt::Configure(zvt::kMtypeInt8, zvt::kVtypeE8Altfmt);
+  const int col_groups = vme::LayoutCols(layout) / 16;
+  for (int r = 0; r < vme::LayoutRows(layout); ++r) {
+    for (int g = 0; g < col_groups; ++g) {
+      asm volatile(".insn r 0x07, 7, 0x29, x0, %0, %1"
+                   :
+                   : "r"(acc + r * vme::LayoutCols(layout) + 16 * g),
+                     "r"(zvt::RowSelector(zvt::Tile(r / 16, g, col_groups), r % 16))
+                   : "memory");
+    }
+  }
+}
 
 // out[LayoutRows][LayoutCols] is expected(r, c) for r < rows and c < cols, untouched elsewhere
 // First mismatches go to log_mismatch(r, c, actual, expected)
@@ -89,6 +108,86 @@ int TestGemm(Rng &rng, vme::Layout layout, int depth, int lhs_stride, int cols, 
   return failures != 0;
 }
 
+alignas(16) int32_t multipliers[kMaxCols];
+alignas(16) int32_t shifts[kMaxCols];
+alignas(16) int32_t biases[kMaxCols];
+alignas(16) int8_t out[kBlockSize];
+
+// Requantizes acc and compares against TFLM. Output past rows and cols must stay untouched
+int CheckRequantize(vme::Layout layout, int rows, int cols, const vme::OutputStage &stage) {
+  const int block_cols            = vme::LayoutCols(layout);
+  const vme::ChannelParams params = {biases, multipliers, shifts};
+  constexpr int8_t kUntouched     = 0x5a;
+  std::fill_n(out, kBlockSize, kUntouched);
+  LoadBlock(layout, acc);
+  vme::Requantize(layout, rows, cols, params, 0, stage, out, block_cols);
+  const auto expected = [&](int r, int c) {
+    const int32_t scaled = tflite::MultiplyByQuantizedMultiplier(
+        acc[r * block_cols + c] + biases[c], multipliers[c], shifts[c]);
+    return static_cast<int8_t>(
+        std::clamp(scaled + stage.offset, stage.activation_min, stage.activation_max));
+  };
+  const auto log_mismatch = [&](int r, int c, int8_t actual, int8_t want) {
+    Log("requantize acc %ld bias %ld multiplier %ld shift %ld: %d, expected %d\n",
+        static_cast<long>(acc[r * block_cols + c]), static_cast<long>(biases[c]),
+        static_cast<long>(multipliers[c]), static_cast<long>(shifts[c]), actual, want);
+  };
+  return CheckBlock(layout, rows, cols, out, kUntouched, expected, log_mismatch);
+}
+
+// Random multipliers and shifts, plus a multiplier of exactly 0.5 and small values to hit the
+// rounding ties of both rounding steps
+int TestRequantize(Rng &rng, vme::Layout layout, int rows, int cols) {
+  for (int c = 0; c < cols; ++c) {
+    switch (rng.Uniform(0, 3)) {
+      case 0:
+        multipliers[c] = 1 << 30;
+        break;
+      case 1:
+        multipliers[c] = 0;
+        break;
+      default:
+        multipliers[c] = (1 << 30) + static_cast<int32_t>(rng.Next() >> 2);
+        break;
+    }
+    shifts[c] = rng.Uniform(-31, 7);
+    biases[c] = static_cast<int32_t>(rng.Next()) >> rng.Uniform(0, 31);
+  }
+  for (int i = 0; i < kBlockSize; ++i) {
+    acc[i] = static_cast<int32_t>(rng.Next()) >> rng.Uniform(0, 31);
+  }
+  const vme::OutputStage stage = {rng.Uniform(-128, 127), rng.Uniform(-128, 0),
+                                  rng.Uniform(0, 127)};
+  return CheckRequantize(layout, rows, cols, stage);
+}
+
+// Right shift inputs that are exact multiples, ties and ties +- 1, of both signs. Multiplier 0.5
+// halves the even accumulators exactly, so the right shift sees q * 2^s + remainder. A shift 0
+// channel covers the round_down mask
+int TestRoundingTies(vme::Layout layout, bool with_zero_shift) {
+  constexpr int kShifts[] = {1, 2, 3, 8, 16, 28};
+  const int rows          = vme::LayoutRows(layout);
+  const int cols          = vme::LayoutCols(layout);
+  for (int c = 0; c < cols; ++c) {
+    multipliers[c] = 1 << 30;
+    shifts[c]      = -kShifts[c % std::size(kShifts)];
+    biases[c]      = 0;
+  }
+  if (with_zero_shift) {
+    shifts[0] = 0;
+  }
+  for (int r = 0; r < rows; ++r) {
+    for (int c = 0; c < cols; ++c) {
+      const int s               = -shifts[c];
+      const int32_t half        = s > 0 ? 1 << (s - 1) : 0;
+      const int32_t remainder[] = {0, half - 1, half, half + 1};
+      const int32_t q           = r % 16 / 4 - 2;
+      acc[r * cols + c]         = 2 * (q * (1 << s) + remainder[r % 4]);
+    }
+  }
+  return CheckRequantize(layout, rows, cols, {0, -128, 127});
+}
+
 }  // namespace
 
 int main() {
@@ -112,6 +211,12 @@ int main() {
       failures += TestGemm(rng, layout, 144, 3 * (48 + 8), cols, rows, false, 3);
       failures += TestGemm(rng, layout, 144, 3 * (48 + 8), cols, 16, false, 3);
     }
+    for (int i = 0; i < 100; ++i) {
+      failures += TestRequantize(rng, layout, rng.Uniform(1, rows),
+                                 rng.Uniform(1, vme::LayoutCols(layout)));
+    }
+    failures += TestRoundingTies(layout, false);
+    failures += TestRoundingTies(layout, true);
   }
   Log("gemm_test: %d failing cases\n", failures);
   return failures;

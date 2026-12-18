@@ -15,7 +15,10 @@ cc_library(
 
 # Each test is a device ELF that returns its failure count, run on Spike by a host cc_test
 TESTS = {
-    "gemm_test": ["//sw/opt/vme:gemm"],
+    "gemm_test": [
+        "//sw/opt/vme:gemm",
+        "@tflite_micro//tensorflow/lite/kernels/internal:common",
+    ],
 }
 
 [
