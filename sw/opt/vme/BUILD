@@ -8,6 +8,7 @@ package(default_visibility = ["//visibility:public"])
         name = name,
         srcs = [
             "gemm.cc",
+            "requantize.cc",
             "tile_rows.h",
         ],
         hdrs = [

@@ -1,4 +1,4 @@
-// VME int8->int32 GEMM
+// VME int8->int32 GEMM, requantized on RVV
 #ifndef SW_OPT_VME_GEMM_H_
 #define SW_OPT_VME_GEMM_H_
 
@@ -88,6 +88,23 @@ void GemmBlock(Layout layout, const Lhs &lhs, int rows, const Rhs &rhs, int n0, 
 
 // out[r][c] = block[r][c] for the block GemmBlock left in the tiles, r < rows and c < cols
 void StoreBlock(Layout layout, int rows, int cols, int32_t *out, int out_stride);
+
+// Per output channel requantization. multiplier and shift per TFLM's per-channel arrays, shift >
+// 0 shifts left
+struct ChannelParams {
+  const int32_t *bias;
+  const int32_t *multiplier;
+  const int32_t *shift;
+};
+
+struct OutputStage {
+  int32_t offset;
+  int32_t activation_min;
+  int32_t activation_max;
+};
+
+void Requantize(Layout layout, int rows, int cols, const ChannelParams &params, int first_channel,
+                const OutputStage &stage, int8_t *out, int out_stride);
 
 }  // namespace coralnpu_v2::opt::vme
 
