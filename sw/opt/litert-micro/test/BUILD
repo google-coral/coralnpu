@@ -15,6 +15,7 @@
 load("@coralnpu_hw//rules:coralflow_test.bzl", "coralflow_test")
 load("@coralnpu_hw//rules:coralnpu_v2.bzl", "coralnpu_v2_binary")
 load("@coralnpu_hw//third_party/python:requirements.bzl", "requirement")
+load("//sw/opt/test:kernel_test.bzl", "kernel_test")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -71,5 +72,16 @@ coralflow_test(
     deps = [
         "@bazel_tools//tools/python/runfiles",
         requirement("numpy"),
+    ],
+)
+
+kernel_test(
+    name = "add_test",
+    srcs = ["add_test.cc"],
+    deps = [
+        "//sw/opt/litert-micro:add",
+        "//sw/opt/test:kernel_runner",
+        "@tflite_micro//tensorflow/lite/micro:op_resolvers",
+        "@tflite_micro//tensorflow/lite/micro:test_helpers",
     ],
 )
