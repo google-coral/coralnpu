@@ -18,8 +18,12 @@ from collections import deque
 import unittest
 from unittest import mock
 
+import numpy as np
+
 import coralnpu_test_utils.core_mini_axi_interface as cmai
 from coralnpu_test_utils.core_mini_axi_interface import (
+    AxiBurst,
+    AxiResp,
     CoreMiniAxiInterface,
     _AxiHazardTracker,
     _AxiInFlightTracker,
@@ -735,6 +739,162 @@ class MonitorIdleParkingAndWaitTest(unittest.TestCase):
             sim_time[0] += 5 * period
             with self.assertRaises(AssertionError):
                 coro.send(None)
+
+
+class ReadBurstAddressingTest(unittest.TestCase):
+    """Tests multi-beat AXI read burst addressing in read_memory / _emit_read_beat."""
+
+    def _make_mem_iface(self, size_bytes=256):
+        iface = _make_stub_interface()
+        iface.memory_base_addr = 0x20000000
+        iface.memory = np.arange(size_bytes, dtype=np.uint8)
+        # Restore real _emit_read_beat instead of the stub recorder.
+        del iface._emit_read_beat
+        return iface
+
+    def _collect_beats(self, iface, ardata):
+        sched = _HalfDuplexBusScheduler(read_delay_cycles=0)
+        sched.enqueue_read(ardata)
+        for cyc in range(ardata["len"] + 2):
+            reads, _ = sched.step(cyc)
+            for req, beat_idx in reads:
+                iface._emit_read_beat(req, beat_idx)
+        return list(iface.master_rfifo.items)
+
+    def test_incr_full_width_burst_reads_distinct_beats(self):
+        iface = self._make_mem_iface(256)
+        ardata = {
+            "id": 2,
+            "addr": 0x20000010,
+            "size": 4,
+            "len": 3,
+            "burst": AxiBurst.INCR,
+            "accept_cycle": 0,
+        }
+        beats = self._collect_beats(iface, ardata)
+        self.assertEqual(len(beats), 4)
+        self.assertEqual([b["last"] for b in beats], [0, 0, 0, 1])
+        self.assertTrue(all(b["resp"] == AxiResp.OKAY for b in beats))
+        self.assertTrue(all(b["id"] == 2 for b in beats))
+        for beat_idx, beat in enumerate(beats):
+            expected = bytes(range(16 * (beat_idx + 1), 16 * (beat_idx + 2)))
+            self.assertEqual(
+                beat["data"].to_bytes(byteorder="little"), expected
+            )
+
+    def test_incr_narrow_burst_places_lanes_across_bus(self):
+        iface = self._make_mem_iface(64)
+        ardata = {
+            "id": 1,
+            "addr": 0x20000000,
+            "size": 2,
+            "len": 3,
+            "burst": AxiBurst.INCR,
+            "accept_cycle": 0,
+        }
+        beats = self._collect_beats(iface, ardata)
+        self.assertEqual(len(beats), 4)
+        for beat_idx, beat in enumerate(beats):
+            raw = beat["data"].to_bytes(byteorder="little")
+            lane_start = 4 * beat_idx
+            self.assertEqual(
+                raw[lane_start:lane_start + 4],
+                bytes(range(lane_start, lane_start + 4)),
+            )
+
+    def test_incr_unaligned_first_beat_stays_within_first_container(self):
+        iface = self._make_mem_iface(64)
+        ardata = {
+            "id": 0,
+            "addr": 0x20000004,
+            "size": 3,
+            "len": 1,
+            "burst": AxiBurst.INCR,
+            "accept_cycle": 0,
+        }
+        beats = self._collect_beats(iface, ardata)
+        self.assertEqual(len(beats), 2)
+        raw0 = beats[0]["data"].to_bytes(byteorder="little")
+        raw1 = beats[1]["data"].to_bytes(byteorder="little")
+        self.assertEqual(raw0[:4], bytes(4))
+        self.assertEqual(raw0[4:8], bytes(range(4, 8)))
+        self.assertEqual(raw0[8:], bytes(8))
+        self.assertEqual(raw1[:8], bytes(8))
+        self.assertEqual(raw1[8:16], bytes(range(8, 16)))
+
+    def test_fixed_burst_repeats_start_beat(self):
+        iface = self._make_mem_iface(64)
+        ardata = {
+            "id": 4,
+            "addr": 0x20000010,
+            "size": 4,
+            "len": 2,
+            "burst": AxiBurst.FIXED,
+            "accept_cycle": 0,
+        }
+        beats = self._collect_beats(iface, ardata)
+        self.assertEqual(len(beats), 3)
+        self.assertEqual([b["last"] for b in beats], [0, 0, 1])
+        expected = bytes(range(16, 32))
+        for beat in beats:
+            self.assertEqual(
+                beat["data"].to_bytes(byteorder="little"), expected
+            )
+
+    def test_wrap_burst_wraps_within_burst_boundary(self):
+        iface = self._make_mem_iface(128)
+        ardata = {
+            "id": 5,
+            "addr": 0x20000020,
+            "size": 4,
+            "len": 3,
+            "burst": AxiBurst.WRAP,
+            "accept_cycle": 0,
+        }
+        beats = self._collect_beats(iface, ardata)
+        self.assertEqual(len(beats), 4)
+        expected_offsets = [0x20, 0x30, 0x00, 0x10]
+        for beat, off in zip(beats, expected_offsets):
+            self.assertEqual(
+                beat["data"].to_bytes(byteorder="little"),
+                bytes(range(off, off + 16)),
+            )
+
+    def test_out_of_bounds_subsequent_beat_returns_slverr(self):
+        iface = self._make_mem_iface(32)
+        ardata = {
+            "id": 6,
+            "addr": 0x20000010,
+            "size": 4,
+            "len": 1,
+            "burst": AxiBurst.INCR,
+            "accept_cycle": 0,
+        }
+        beats = self._collect_beats(iface, ardata)
+        self.assertEqual(len(beats), 2)
+        self.assertEqual(beats[0]["resp"], AxiResp.OKAY)
+        self.assertEqual(
+            beats[0]["data"].to_bytes(byteorder="little"),
+            bytes(range(16, 32)),
+        )
+        self.assertEqual(beats[1]["resp"], AxiResp.SLVERR)
+        self.assertEqual(beats[1]["data"], 0)
+        self.assertEqual(beats[1]["last"], 1)
+
+    def test_reserved_burst_type_returns_slverr(self):
+        iface = self._make_mem_iface(64)
+        ardata = {
+            "id": 7,
+            "addr": 0x20000000,
+            "size": 4,
+            "len": 0,
+            "burst": 3,
+            "accept_cycle": 0,
+        }
+        beats = self._collect_beats(iface, ardata)
+        self.assertEqual(len(beats), 1)
+        self.assertEqual(beats[0]["resp"], AxiResp.SLVERR)
+        self.assertEqual(beats[0]["data"], 0)
 
 
 if __name__ == "__main__":
