@@ -146,15 +146,17 @@ verilator_cocotb_model(
     ],
 )
 
-# VME (Zvt) variant. Adds -DZVT_ON so the SystemVerilog `RVVConfigState`
+# VME (Zvt) variants. Adds -DZVT_ON so the SystemVerilog `RVVConfigState`
 # struct gets the matrix-extension fields it needs.
+VME_VERILATOR_BUILD_ARGS = VERILATOR_BUILD_ARGS + [
+    "-DZVT_ON",
+    "-DZVTBF16FMM_ON",
+    "-DZVTI16I32MM_ON",
+]
+
 verilator_cocotb_model(
     name = "vme_core_mini_axi_model",
-    cflags = VERILATOR_BUILD_ARGS + [
-        "-DZVT_ON",
-        "-DZVTBF16FMM_ON",
-        "-DZVTI16I32MM_ON",
-    ],
+    cflags = VME_VERILATOR_BUILD_ARGS,
     hdl_toplevel = "VmeCoreMiniAxi",
     trace = False,
     verilog_source = "//hdl/chisel/src/coralnpu:VmeCoreMiniAxi.sv",
@@ -174,6 +176,17 @@ verilator_cocotb_model(
     trace = False,
     verilog_source = "//hdl/chisel/src/coralnpu:VmeCoreMiniICacheAxi.sv",
     vlt_tpl = "//coralnpu_test_utils:dispatch.vlt.tpl",
+    deps = [
+        "//hdl/verilog:sram_backdoor",
+    ],
+)
+
+verilator_cocotb_model(
+    name = "vme_core_mini_highmem_axi_model",
+    cflags = VME_VERILATOR_BUILD_ARGS,
+    hdl_toplevel = "VmeCoreMiniHighmemAxi",
+    trace = False,
+    verilog_source = "//hdl/chisel/src/coralnpu:VmeCoreMiniHighmemAxi.sv",
     deps = [
         "//hdl/verilog:sram_backdoor",
     ],
@@ -235,16 +248,18 @@ vcs_cocotb_model(
     verilog_sources = ["//hdl/chisel/src/coralnpu:rvv_core_mini_itcm512kb_dtcm512kb_axi_cc_library_verilog"],
 )
 
+VME_VCS_DEFINES = dict(
+    VCS_DEFINES,
+    ZVTBF16FMM_ON = "",
+    ZVTI16I32MM_ON = "",
+    ZVT_ON = "",
+)
+
 vcs_cocotb_model(
     name = "vme_core_mini_axi_vcs_model",
     build_args = VCS_BUILD_ARGS,
     data = VCS_COMMON_DATA,
-    defines = dict(
-        VCS_DEFINES,
-        ZVTBF16FMM_ON = "",
-        ZVTI16I32MM_ON = "",
-        ZVT_ON = "",
-    ),
+    defines = VME_VCS_DEFINES,
     hdl_toplevel = "VmeCoreMiniAxi",
     tags = [
         "manual",
@@ -271,6 +286,20 @@ vcs_cocotb_model(
         "vcs",
     ],
     verilog_sources = ["//hdl/chisel/src/coralnpu:vme_core_mini_icache_axi_cc_library_verilog"],
+)
+
+vcs_cocotb_model(
+    name = "vme_core_mini_highmem_axi_vcs_model",
+    build_args = VCS_BUILD_ARGS,
+    data = VCS_COMMON_DATA,
+    defines = VME_VCS_DEFINES,
+    hdl_toplevel = "VmeCoreMiniHighmemAxi",
+    tags = [
+        "manual",
+        "rtl",
+        "vcs",
+    ],
+    verilog_sources = ["//hdl/chisel/src/coralnpu:vme_core_mini_highmem_axi_cc_library_verilog"],
 )
 
 # BEGIN_TESTCASES_FOR_core_mini_axi_sim_cocotb
