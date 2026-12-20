@@ -161,7 +161,8 @@ def _impl(ctx):
         ],
     )
 
-    arch = "rv64imf_zve32f_zicsr_zifencei_zbb_zfbfmin_zvfbfmin_zvfbfwma" if ctx.attr.is_rv64 else "rv32imf_zve32f_zicsr_zifencei_zbb_zfbfmin_zvfbfmin_zvfbfwma"
+    # use zvl128b once GCC PR126803 fixed, zvl64b rejects overloaded intrinsics on e8m8 & vbool1
+    arch = "rv64imf_zve32f_zvl64b_zicsr_zifencei_zbb_zfbfmin_zvfbfmin_zvfbfwma" if ctx.attr.is_rv64 else "rv32imf_zve32f_zvl64b_zicsr_zifencei_zbb_zfbfmin_zvfbfmin_zvfbfwma"
     abi = "lp64" if ctx.attr.is_rv64 else "ilp32"
     architecture_flag_set = flag_set(
         actions = all_compile_actions + all_link_actions,
