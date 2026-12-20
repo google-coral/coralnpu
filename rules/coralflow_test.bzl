@@ -55,6 +55,16 @@ _TOPLEVEL_MODELS = {
         "//tests/cocotb:vme_core_mini_icache_axi_model",
         "//tests/cocotb:vme_core_mini_icache_axi_vcs_model",
     ),
+    "VmeCoreMiniHighmemAxi": (
+        "//tests/cocotb:vme_core_mini_highmem_axi_model",
+        "//tests/cocotb:vme_core_mini_highmem_axi_vcs_model",
+    ),
+}
+
+# Toplevel used for `highmem = True`
+_HIGHMEM_TOPLEVELS = {
+    "RvvCoreMiniAxi": "RvvCoreMiniHighmemAxi",
+    "VmeCoreMiniAxi": "VmeCoreMiniHighmemAxi",
 }
 
 _NOITCM_TOPLEVELS = (
@@ -114,6 +124,14 @@ def _effective_shard_count(shard_count, testcases):
         return min(shard_count, len(testcases))
     return shard_count
 
+def _elf_env(elf):
+    """CORALFLOW_ELF, the runfiles path of the test's `elf`, cocotb ignores test args"""
+    if not elf:
+        return {}
+    label = native.package_relative_label(elf)
+    repo = label.repo_name or native.module_name()
+    return {"CORALFLOW_ELF": "{}/{}/{}".format(repo, label.package, label.name)}
+
 def _emit_rtl_target(
         name,
         sim,
@@ -130,6 +148,7 @@ def _emit_rtl_target(
         test_tags,
         extra_env,
         kwargs,
+        elf = None,
         clamp_shards = True):
     if testcases != None and not testcases:
         return
@@ -142,7 +161,7 @@ def _emit_rtl_target(
     env = [
         "CORALFLOW_SUITE=" + name,
         "CORALFLOW_HDL_TOPLEVEL=" + hdl_toplevel,
-    ] + list(extra_env)
+    ] + ["{}={}".format(k, v) for k, v in _elf_env(elf).items()] + list(extra_env)
     if testcases:
         env.append("CORALFLOW_TESTCASE=" + ",".join([
             _parse_testcase(tc, size)[0]
@@ -188,6 +207,7 @@ def _emit_py_test_target(
         base_tags,
         tags,
         kwargs,
+        elf = None,
         extra_env = {}):
     if testcases != None and not testcases:
         return
@@ -204,6 +224,7 @@ def _emit_py_test_target(
         "CORALFLOW_TARGET": backend,
         "CORALFLOW_HIGHMEM": highmem_env,
     }
+    py_env.update(_elf_env(elf))
     if testcases:
         py_env["CORALFLOW_TESTCASE"] = ",".join([
             _parse_testcase(tc, size)[0]
@@ -247,7 +268,8 @@ def _emit_fpga_target(
         size,
         tags,
         kwargs,
-        extra_env = {}):
+        extra_env = {},
+        elf = None):
     if testcases != None and not testcases:
         return
     fpga_kwargs = dict(kwargs)
@@ -261,6 +283,7 @@ def _emit_fpga_target(
         # Physical Nexus FPGA bitstream (chip_nexus.bin) is Highmem by default.
         "CORALFLOW_HIGHMEM": "1",
     }
+    fpga_env.update(_elf_env(elf))
     if testcases:
         fpga_env["CORALFLOW_TESTCASE"] = ",".join([
             _parse_testcase(tc, size)[0]
@@ -419,9 +442,7 @@ def coralflow_test(
             targets,
         ))
 
-    resolved_toplevel = (
-        "RvvCoreMiniHighmemAxi" if (highmem and hdl_toplevel == "RvvCoreMiniAxi") else hdl_toplevel
-    )
+    resolved_toplevel = _HIGHMEM_TOPLEVELS.get(hdl_toplevel, hdl_toplevel) if highmem else hdl_toplevel
     if resolved_toplevel in _TOPLEVEL_MODELS:
         default_verilator_model, default_vcs_model = _TOPLEVEL_MODELS[resolved_toplevel]
     else:
@@ -445,10 +466,9 @@ def coralflow_test(
     base_deps = _unique(list(deps) + [
         "//coralnpu_test_utils/coralflow",
     ])
-    is_highmem_map = highmem or resolved_toplevel in (
-        "RvvCoreMiniHighmemAxi",
+    is_highmem_map = highmem or resolved_toplevel in _HIGHMEM_TOPLEVELS.values() + [
         "RvvCoreMini_ITCM512KB_DTCM512KBAxi",
-    )
+    ]
     highmem_env = "1" if is_highmem_map else "0"
     main_src = main if main else (srcs[0] if len(srcs) == 1 else None)
     test_module_names = [s if s.endswith(".py") else s + ".py" for s in srcs]
@@ -477,6 +497,7 @@ def coralflow_test(
             tags = [t for t in tags if not t.startswith("cpu:")],
             kwargs = kwargs,
             extra_env = dict(env),
+            elf = elf,
         )
 
     if emit_normal and "nexus_fpga" in targets:
@@ -492,6 +513,7 @@ def coralflow_test(
             tags = tags,
             kwargs = kwargs,
             extra_env = env,
+            elf = elf,
         )
 
     is_noitcm = resolved_toplevel in _NOITCM_TOPLEVELS
@@ -534,6 +556,7 @@ def coralflow_test(
                 "CORALFLOW_HIGHMEM=" + highmem_env,
             ] + user_env_list,
             kwargs = kwargs,
+            elf = elf,
         )
 
     if emit_normal and "vcs" in targets:
@@ -559,6 +582,7 @@ def coralflow_test(
                 "CORALFLOW_HIGHMEM=" + highmem_env,
             ] + user_env_list,
             kwargs = kwargs,
+            elf = elf,
         )
 
     if emit_normal and "uvm" in targets:
@@ -603,6 +627,7 @@ def coralflow_test(
             base_tags = uvm_base_tags,
             tags = tags,
             kwargs = kwargs,
+            elf = elf,
             extra_env = uvm_extra_env,
         )
 
@@ -635,6 +660,7 @@ def coralflow_test(
                     "CORALFLOW_AXI_SWEEP=1",
                 ] + user_env_list,
                 kwargs = sweep_kwargs,
+                elf = elf,
                 clamp_shards = False,
             )
 
@@ -662,5 +688,6 @@ def coralflow_test(
                     "CORALFLOW_AXI_SWEEP=1",
                 ] + user_env_list,
                 kwargs = sweep_kwargs,
+                elf = elf,
                 clamp_shards = False,
             )
