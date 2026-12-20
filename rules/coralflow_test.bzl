@@ -55,6 +55,16 @@ _TOPLEVEL_MODELS = {
         "//tests/cocotb:vme_core_mini_icache_axi_model",
         "//tests/cocotb:vme_core_mini_icache_axi_vcs_model",
     ),
+    "VmeCoreMiniHighmemAxi": (
+        "//tests/cocotb:vme_core_mini_highmem_axi_model",
+        "//tests/cocotb:vme_core_mini_highmem_axi_vcs_model",
+    ),
+}
+
+# Toplevel used for `highmem = True`
+_HIGHMEM_TOPLEVELS = {
+    "RvvCoreMiniAxi": "RvvCoreMiniHighmemAxi",
+    "VmeCoreMiniAxi": "VmeCoreMiniHighmemAxi",
 }
 
 _NOITCM_TOPLEVELS = (
@@ -113,6 +123,14 @@ def _effective_shard_count(shard_count, testcases):
             return None
         return min(shard_count, len(testcases))
     return shard_count
+
+def _elf_env(elf):
+    """CORALFLOW_ELF, the runfiles path of the test's `elf`, cocotb ignores test args"""
+    if not elf:
+        return {}
+    label = native.package_relative_label(elf)
+    repo = label.repo_name or native.module_name()
+    return {"CORALFLOW_ELF": "{}/{}/{}".format(repo, label.package, label.name)}
 
 def _emit_rtl_target(
         name,
@@ -419,9 +437,7 @@ def coralflow_test(
             targets,
         ))
 
-    resolved_toplevel = (
-        "RvvCoreMiniHighmemAxi" if (highmem and hdl_toplevel == "RvvCoreMiniAxi") else hdl_toplevel
-    )
+    resolved_toplevel = _HIGHMEM_TOPLEVELS.get(hdl_toplevel, hdl_toplevel) if highmem else hdl_toplevel
     if resolved_toplevel in _TOPLEVEL_MODELS:
         default_verilator_model, default_vcs_model = _TOPLEVEL_MODELS[resolved_toplevel]
     else:
@@ -442,13 +458,13 @@ def coralflow_test(
         ))
 
     common_data = _unique(list(data) + ([elf] if elf else []))
+    env = _elf_env(elf) | env
     base_deps = _unique(list(deps) + [
         "//coralnpu_test_utils/coralflow",
     ])
-    is_highmem_map = highmem or resolved_toplevel in (
-        "RvvCoreMiniHighmemAxi",
+    is_highmem_map = highmem or resolved_toplevel in _HIGHMEM_TOPLEVELS.values() + [
         "RvvCoreMini_ITCM512KB_DTCM512KBAxi",
-    )
+    ]
     highmem_env = "1" if is_highmem_map else "0"
     main_src = main if main else (srcs[0] if len(srcs) == 1 else None)
     test_module_names = [s if s.endswith(".py") else s + ".py" for s in srcs]
