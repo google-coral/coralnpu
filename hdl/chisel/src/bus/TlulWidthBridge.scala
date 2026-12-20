@@ -49,7 +49,7 @@ class TlulWidthBridge(val host_p: TLULParameters, val device_p: TLULParameters) 
       new Queue(
         new Bundle {
           val source = UInt(host_p.o.W)
-          val beats  = UInt(log2Ceil(ratio + 1).W)
+          val beats  = UInt(unsignedBitLength(ratio).W)
           val size   = UInt(host_p.z.W)
         },
         8

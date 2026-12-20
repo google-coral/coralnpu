@@ -716,7 +716,7 @@ class RvvCoreWrapper(p: Parameters)
     val frm                 = Input(UInt(3.W))
     val flush               = Input(Bool())
     val lsu_vl_update_valid = Input(Bool())
-    val lsu_vl_update_data  = Input(UInt(log2Ceil(p.rvvVlen + 1).W))
+    val lsu_vl_update_data  = Input(UInt(unsignedBitLength(p.rvvVlen).W))
 
     val inst = Vec(p.instructionLanes, Flipped(Decoupled(new RvvCompressedInstruction(p))))
 
@@ -753,7 +753,7 @@ class RvvCoreWrapper(p: Parameters)
 
     // Config state
     val configStateValid = Output(Bool())
-    val configVl         = Output(UInt(log2Ceil(p.rvvVlen + 1).W))
+    val configVl         = Output(UInt(unsignedBitLength(p.rvvVlen).W))
     val configVstart     = Output(UInt(log2Ceil(p.rvvVlen).W))
     val configMa         = Output(Bool())
     val configTa         = Output(Bool())
