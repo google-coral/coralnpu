@@ -51,7 +51,9 @@ class SCore(p: Parameters) extends Module {
   val regfile = Regfile(p)
   val fetch   = Module(new UncachedFetch(p))
 
-  val csr      = Csr(p)
+  val csr = Csr(p)
+  val pmu = Module(new HartPmu(p))
+  csr.pmu <> pmu.io.csr
   val dispatch = Module(new DispatchV2(p))
 
   val lsu               = Lsu(p)
@@ -228,7 +230,7 @@ class SCore(p: Parameters) extends Module {
   bru(0).io.interrupt.get := dispatch.io.interruptReq
 
   // Instruction counters
-  csr.io.counters.nRetired := rob_io.nRetired
+  pmu.io.events.nRetired := rob_io.nRetired
 
   // ---------------------------------------------------------------------------
   // Control Status Unit

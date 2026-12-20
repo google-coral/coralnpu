@@ -80,6 +80,51 @@ class DispatchSpec extends AnyFreeSpec with ChiselSim {
     dut.reset.poke(false.B)
   }
 
+  private def checkPmuCsrs(dut: DispatchV2, p: Parameters): Unit = {
+    resetDut(dut, p)
+    dut.io.inst(0).valid.poke(true.B)
+
+    def check(address: Int, funct3: Int, source: Int, supported: Boolean): Unit = {
+      dut.io.inst(0).bits.inst.poke(csrInst(address, source, funct3, 1).U(32.W))
+      dut.io.csr.valid.expect(supported.B)
+      dut.io.csrFault(0).expect((!supported).B)
+    }
+
+    // Check range boundaries, alias permissions and XLEN-dependent high halves
+    val registers = Seq(
+      (CsrAddress.MCYCLE, false, false),
+      (CsrAddress.MINSTRET, false, false),
+      (CsrAddress.CYCLE, true, false),
+      (CsrAddress.INSTRET, true, false),
+      (CsrAddress.MCYCLEH, false, true),
+      (CsrAddress.MINSTRETH, false, true),
+      (CsrAddress.CYCLEH, true, true),
+      (CsrAddress.INSTRETH, true, true),
+      (CsrAddress.MCOUNTINHIBIT, false, false)
+    )
+    for {
+      (address, readOnly, high) <- registers
+      funct3                    <- Seq(1, 2)
+    } {
+      val supported = (!high || p.xlen == 32) && (!readOnly || funct3 == 2)
+      check(address.litValue.toInt, funct3, 0, supported)
+    }
+
+    // Source-zero suppression depends on instruction form, not CSR address
+    for {
+      funct3 <- Seq(1, 2, 3, 5, 6, 7)
+      source <- Seq(0, 5)
+    } {
+      val writes = funct3 == 1 || funct3 == 5 || source != 0
+      check(CsrAddress.CYCLE.litValue.toInt, funct3, source, !writes)
+    }
+
+    // Reserved time slots and holes between PMU register banks remain illegal
+    for (address <- Seq(0xb01, 0xb81, 0xc01, 0xc81, 0xb20, 0xb7f, 0xc7f, 0x321, 0x322)) {
+      check(address, 2, 0, false)
+    }
+  }
+
   "DispatchV2 Default Operations" in {
     val p = new Parameters()
     simulate(new DispatchV2(p)) { dut =>
@@ -341,6 +386,9 @@ class DispatchSpec extends AnyFreeSpec with ChiselSim {
         dut.io.csr.valid.expect(true.B)
         dut.io.inst(0).ready.expect(true.B)
       }
+
+      // PMU CSR permissions
+      checkPmuCsrs(dut, p)
     }
   }
 
@@ -375,6 +423,9 @@ class DispatchSpec extends AnyFreeSpec with ChiselSim {
           )
         }
       }
+
+      // PMU CSR permissions
+      checkPmuCsrs(dut, p64)
     }
   }
 
