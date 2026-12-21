@@ -40,7 +40,7 @@ extern "C" void MatMul(size_t lhs_rows, size_t inner, size_t rhs_cols, const int
         vint16m4_t vlhs16 = __riscv_vwadd_vx_i16m4(vlhs, 0, vl);
         lhs_row += vl;
 
-        vacc = __riscv_vwmacc_vv_i32m8(vacc, vlhs16, vrhs16, vl);
+        vacc = __riscv_vwmacc_vv_i32m8_tu(vacc, vlhs16, vrhs16, vl);
         k -= vl;
       }
 
