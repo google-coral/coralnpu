@@ -181,7 +181,12 @@ Write bit 2 of CTRL to abort an in-progress transfer:
 REG32(DMA_CTRL) = 0x4;  // abort
 ```
 
-After abort, STATUS will show `done=1, error=1, error_code=5`.
+After abort, STATUS will show `done=1, error=1, error_code=5`. `busy` stays set
+until the outstanding request has completed.
+
+A start may be written right after the abort, or together with it. It stays
+pending until the aborted transfer has stopped, and STATUS shows `busy=1`
+without `done` or `error` meanwhile. An abort cancels a pending start.
 
 ## Constraints
 

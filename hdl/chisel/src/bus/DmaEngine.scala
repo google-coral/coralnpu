@@ -50,7 +50,7 @@ class DmaEngine(hostParams: TLULParameters, deviceParams: TLULParameters) extend
   // --- FSM States ---
   object State extends ChiselEnum {
     val sIdle, sFetchDesc0, sFetchDesc0Resp, sFetchDesc1, sFetchDesc1Resp, sPollCheck, sPollReq,
-      sPollResp, sXferReadReq, sXferReadResp, sXferWriteReq, sXferWriteResp, sDone = Value
+      sPollResp, sXferReadReq, sXferReadResp, sXferWriteReq, sXferWriteResp, sDrain, sDone = Value
   }
   import State._
 
@@ -151,6 +151,8 @@ class DmaEngine(hostParams: TLULParameters, deviceParams: TLULParameters) extend
   val host_d_err      = host_d_internal.bits.error
   val beat_bytes      = 1.U << desc.xfer_width
   val new_remaining   = xfer.remaining - beat_bytes
+  // Request issued this cycle, or still waiting for a response
+  val host_outstanding = host_a_fire || (host_d_internal.ready && !host_d_fire)
 
   // Helper: compute mask for a given size (log2 bytes)
   def sizeMask(size: UInt): UInt = {
@@ -164,7 +166,8 @@ class DmaEngine(hostParams: TLULParameters, deviceParams: TLULParameters) extend
   state := MuxCase(
     state,
     Seq(
-      abort_condition                            -> sIdle,
+      abort_condition                            -> Mux(host_outstanding, sDrain, sDone),
+      (state === sDrain && host_d_fire)          -> sDone,
       (state === sIdle && start_condition)       -> sFetchDesc0,
       (state === sFetchDesc0 && host_a_fire)     -> sFetchDesc0Resp,
       (state === sFetchDesc0Resp && host_d_fire) -> Mux(host_d_err, sDone, sFetchDesc1),
@@ -226,8 +229,7 @@ class DmaEngine(hostParams: TLULParameters, deviceParams: TLULParameters) extend
     status,
     Seq(
       abort_condition -> {
-        val b = Wire(new DmaStatus)
-        b.busy       := false.B
+        val b = WireInit(status)
         b.done       := false.B
         b.error      := true.B
         b.error_code := 5.U
@@ -256,7 +258,8 @@ class DmaEngine(hostParams: TLULParameters, deviceParams: TLULParameters) extend
             sFetchDesc1Resp -> 1.U,
             sPollResp       -> 2.U,
             sXferReadResp   -> 3.U,
-            sXferWriteResp  -> 4.U
+            sXferWriteResp  -> 4.U,
+            sDrain          -> 5.U
           )
         )
         b
@@ -336,9 +339,13 @@ class DmaEngine(hostParams: TLULParameters, deviceParams: TLULParameters) extend
   // CSR Result Latches
   val is_ro_reg = dev_addr_reg.isOneOf(STATUS, CUR_DESC, XFER_REMAIN)
 
-  val ctrl_reg_val   = Cat(0.U(29.W), 0.U(2.W), ctrl.enable)
-  val status_reg_val =
+  val ctrl_reg_val = Cat(0.U(29.W), 0.U(2.W), ctrl.enable)
+  // Poll must not mistake a pending start for the new transfer
+  val status_reg_val = Mux(
+    start_condition,
+    1.U(32.W),
     Cat(0.U(24.W), status.error_code, 0.U(1.W), status.error, status.done, status.busy)
+  )
   val xfer_remain_val = Cat(0.U(8.W), xfer.remaining)
 
   dev_d_reg := Mux(
@@ -439,7 +446,8 @@ class DmaEngine(hostParams: TLULParameters, deviceParams: TLULParameters) extend
     sFetchDesc1Resp,
     sPollResp,
     sXferReadResp,
-    sXferWriteResp
+    sXferWriteResp,
+    sDrain
   )
 
   // Device A Queue
