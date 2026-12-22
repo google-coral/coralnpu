@@ -140,6 +140,7 @@ class DmaEngine(hostParams: TLULParameters, deviceParams: TLULParameters) extend
       TLULOpcodesA.PutFullData,
       TLULOpcodesA.PutPartialData
     )
+  val dev_bit_mask = FillInterleaved(8, dev_a_internal.bits.mask)
 
   // --- Host Port Logic (Sinks) ---
 
@@ -205,7 +206,8 @@ class DmaEngine(hostParams: TLULParameters, deviceParams: TLULParameters) extend
     ctrl,
     Seq(
       // Write wins over self-clearing, a pending start can be consumed in the same cycle
-      (dev_a_internal.fire && dev_is_write && dev_addr_reg === CTRL) -> {
+      (dev_a_internal.fire && dev_is_write && dev_addr_reg === CTRL &&
+        dev_a_internal.bits.mask(0)) -> {
         val b = Wire(new DmaCtrl)
         b.enable := dev_a_internal.bits.data(0)
         b.start  := dev_a_internal.bits.data(1)
@@ -269,7 +271,7 @@ class DmaEngine(hostParams: TLULParameters, deviceParams: TLULParameters) extend
 
   desc_addr_reg := Mux(
     dev_a_internal.fire && dev_is_write && dev_addr_reg === DESC_ADDR,
-    dev_a_internal.bits.data,
+    (dev_a_internal.bits.data & dev_bit_mask) | (desc_addr_reg & ~dev_bit_mask),
     desc_addr_reg
   )
 

@@ -37,13 +37,16 @@ class DmaEngineSpec extends AnyFreeSpec with ChiselSim {
     clock: Clock,
     addr: UInt,
     data: UInt,
+    mask: Int = 0xf,
     inFlight: () => Unit = () => ()
   ): Unit = {
     tl.a.valid.poke(true.B)
-    tl.a.bits.opcode.poke(TLULOpcodesA.PutFullData.asUInt)
+    tl.a.bits.opcode.poke(
+      if (mask == 0xf) TLULOpcodesA.PutFullData.asUInt else TLULOpcodesA.PutPartialData.asUInt
+    )
     tl.a.bits.address.poke(addr)
     tl.a.bits.data.poke(data)
-    tl.a.bits.mask.poke(0xf.U)
+    tl.a.bits.mask.poke(mask.U)
     while (tl.a.ready.peek().litValue == 0) clock.step()
     clock.step()
     tl.a.valid.poke(false.B)
@@ -212,6 +215,46 @@ class DmaEngineSpec extends AnyFreeSpec with ChiselSim {
 
         val status = csrReadData(dut.io.tl_device, dut.clock, 0x04.U)
         assert(status == 0)
+      }
+
+      // Partial CSR writes only change enabled bytes
+      {
+        dut.reset.poke(true.B)
+        dut.clock.step()
+        dut.reset.poke(false.B)
+
+        def write(addr: UInt, data: UInt, mask: Int): Unit =
+          csrWrite(dut.io.tl_device, dut.clock, addr, data, mask)
+        def read(addr: UInt): BigInt = csrReadData(dut.io.tl_device, dut.clock, addr)
+
+        write(0x08.U, 0x11223344L.U, mask = 0xf)
+        for (
+          (mask, expected) <- Seq(
+            0x0 -> 0x11223344L,
+            0x1 -> 0x112233ddL,
+            0x4 -> 0x11bb33ddL,
+            0xa -> 0xaabbccddL
+          )
+        ) {
+          write(0x08.U, 0xaabbccddL.U, mask)
+          assert(read(0x08.U) == expected, s"DESC_ADDR after write with mask $mask")
+        }
+
+        // Without byte 0, CTRL neither changes enable nor starts or aborts
+        dut.io.tl_host.a.ready.poke(false.B)
+        write(0x00.U, 0x01.U, mask = 0x1)
+        for (mask <- Seq(0x0, 0x2, 0xe)) {
+          write(0x00.U, "hffffffff".U, mask)
+          write(0x00.U, 0x00.U, mask)
+          assert(read(0x00.U) == 0x1, s"CTRL after write with mask $mask")
+          assert(read(0x04.U) == 0x0, s"STATUS after write with mask $mask")
+        }
+        write(0x00.U, 0x03.U, mask = 0x1)
+        assert(read(0x04.U) == 0x1, "Byte 0 starts a transfer")
+        write(0x00.U, "hffffffff".U, mask = 0xe)
+        assert(read(0x04.U) == 0x1, "Running transfer is not aborted")
+        write(0x00.U, 0x05.U, mask = 0x1)
+        assert(read(0x04.U) == 0x55, "Byte 0 aborts a transfer")
       }
 
       // CSR Error on Invalid Address

@@ -51,6 +51,9 @@ Base address: `0x40050000` (4 KB region, after I2C at `0x40040000`)
 | `0x0C` | CUR_DESC | RO | [31:0] | Address of currently executing descriptor |
 | `0x10` | XFER_REMAIN | RO | [23:0] | Bytes remaining in current transfer |
 
+Partial writes only change the enabled bytes, a CTRL write without byte 0 has
+no effect.
+
 ### Programming Sequence
 
 ```text
