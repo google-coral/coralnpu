@@ -393,11 +393,13 @@ void DepthwiseConvPerChannel(const DepthwiseParams &params, const int32_t *outpu
   TFLITE_DCHECK_NE(shift_right, nullptr);
   PrepareShiftParams(shift_left.get(), shift_right.get(), output_shift, out_d);
 
-  // Cut down into sections
-  const int out_y_top    = idiv_ceil(pad_h, stride_h);
-  const int out_y_bottom = idiv_ceil(out_h + pad_h - f_h * dilation_h, stride_h);
-  const int out_x_left   = idiv_ceil(pad_w, stride_w);
-  const int out_x_right  = idiv_ceil(out_w + pad_w - f_w * dilation_w, stride_w);
+  // Cut down into sections, clamped as filters can be larger than the output
+  const int out_y_top = std::min(out_h, idiv_ceil(pad_h, stride_h));
+  const int out_y_bottom =
+      std::max(out_y_top, idiv_ceil(out_h + pad_h - f_h * dilation_h, stride_h));
+  const int out_x_left = std::min(out_w, idiv_ceil(pad_w, stride_w));
+  const int out_x_right =
+      std::max(out_x_left, idiv_ceil(out_w + pad_w - f_w * dilation_w, stride_w));
 
   // Top
   DepthwiseConvPerChannelPatch(params, output_multiplier, shift_left.get(), shift_right.get(),
