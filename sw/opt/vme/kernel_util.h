@@ -38,9 +38,9 @@ OutputStage MakeOutputStage(const Reference &reference) {
 
 // Packs weights into the persistent arena, see PackedRhs, fails if they do not fit
 // Unless pack is set, which transposed weights need, only copies the part PrepareRhs has to pad and
-// reads the rest in place Folds zero point into bias, repeats per-tensor multiplier and shift
-// weights are [channels][depth], or [depth][channels] if transposed bias may be null multiplier and
-// shift hold one entry per channel, or just one if !per_channel
+// reads the rest in place. Folds zero point into bias
+// weights are [channels][depth], or [depth][channels] if transposed, bias may be null
+// multiplier and shift are read by Requantize, one entry per channel, or just one if !per_channel
 TfLiteStatus PrepareWeights(TfLiteContext *context, const int8_t *weights, bool transposed,
                             const int32_t *bias, int channels, int depth, int32_t input_zero_point,
                             const int32_t *multiplier, const int32_t *shift, bool per_channel,

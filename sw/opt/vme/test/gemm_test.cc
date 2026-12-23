@@ -134,30 +134,35 @@ alignas(16) int32_t biases[kMaxCols];
 alignas(16) int8_t out[kBlockSize];
 
 // Requantizes acc and compares against TFLM. Output past rows and cols must stay untouched
-int CheckRequantize(vme::Layout layout, int rows, int cols, const vme::OutputStage &stage) {
-  const int block_cols            = vme::LayoutCols(layout);
-  const vme::ChannelParams params = {biases, multipliers, shifts};
+int CheckRequantize(vme::Layout layout, int rows, int cols, const vme::OutputStage &stage,
+                    bool per_channel = true) {
+  const int block_cols    = vme::LayoutCols(layout);
+  const int scales        = per_channel ? cols : 1;
+  const bool right_shifts = std::all_of(shifts, shifts + scales, [](int s) { return s < 0; });
+  const vme::ChannelParams params = {biases, multipliers, shifts, right_shifts, per_channel};
   constexpr int8_t kUntouched     = 0x5a;
   std::fill_n(out, kBlockSize, kUntouched);
   LoadBlock(layout, acc);
   vme::Requantize(layout, rows, cols, params, 0, stage, out, block_cols);
   const auto expected = [&](int r, int c) {
     const int32_t scaled = tflite::MultiplyByQuantizedMultiplier(
-        acc[r * block_cols + c] + biases[c], multipliers[c], shifts[c]);
+        acc[r * block_cols + c] + biases[c], multipliers[c % scales], shifts[c % scales]);
     return static_cast<int8_t>(
         std::clamp(scaled + stage.offset, stage.activation_min, stage.activation_max));
   };
   const auto log_mismatch = [&](int r, int c, int8_t actual, int8_t want) {
     Log("requantize acc %ld bias %ld multiplier %ld shift %ld: %d, expected %d\n",
         static_cast<long>(acc[r * block_cols + c]), static_cast<long>(biases[c]),
-        static_cast<long>(multipliers[c]), static_cast<long>(shifts[c]), actual, want);
+        static_cast<long>(multipliers[c % scales]), static_cast<long>(shifts[c % scales]), actual,
+        want);
   };
   return CheckBlock(layout, rows, cols, out, kUntouched, expected, log_mismatch);
 }
 
 // Random multipliers and shifts, plus a multiplier of exactly 0.5 and small values to hit the
 // rounding ties of both rounding steps
-int TestRequantize(Rng &rng, vme::Layout layout, int rows, int cols) {
+int TestRequantize(Rng &rng, vme::Layout layout, int rows, int cols, int max_shift,
+                   const vme::OutputStage &stage, bool per_channel) {
   for (int c = 0; c < cols; ++c) {
     switch (rng.Uniform(0, 3)) {
       case 0:
@@ -170,21 +175,19 @@ int TestRequantize(Rng &rng, vme::Layout layout, int rows, int cols) {
         multipliers[c] = (1 << 30) + static_cast<int32_t>(rng.Next() >> 2);
         break;
     }
-    shifts[c] = rng.Uniform(-31, 7);
+    shifts[c] = rng.Uniform(-31, max_shift);
     biases[c] = static_cast<int32_t>(rng.Next()) >> rng.Uniform(0, 31);
   }
   for (int i = 0; i < kBlockSize; ++i) {
     acc[i] = static_cast<int32_t>(rng.Next()) >> rng.Uniform(0, 31);
   }
-  const vme::OutputStage stage = {rng.Uniform(-128, 127), rng.Uniform(-128, 0),
-                                  rng.Uniform(0, 127)};
-  return CheckRequantize(layout, rows, cols, stage);
+  return CheckRequantize(layout, rows, cols, stage, per_channel);
 }
 
 // Right shift inputs that are exact multiples, ties and ties +- 1, of both signs. Multiplier 0.5
 // halves the even accumulators exactly, so the right shift sees q * 2^s + remainder. A shift 0
-// channel covers the round_down mask
-int TestRoundingTies(vme::Layout layout, bool with_zero_shift) {
+// channel must not round down
+int TestRoundingTies(vme::Layout layout, bool with_zero_shift, const vme::OutputStage &stage) {
   constexpr int kShifts[] = {1, 2, 3, 8, 16, 28};
   const int rows          = vme::LayoutRows(layout);
   const int cols          = vme::LayoutCols(layout);
@@ -205,7 +208,7 @@ int TestRoundingTies(vme::Layout layout, bool with_zero_shift) {
       acc[r * cols + c]         = 2 * (q * (1 << s) + remainder[r % 4]);
     }
   }
-  return CheckRequantize(layout, rows, cols, {0, -128, 127});
+  return CheckRequantize(layout, rows, cols, stage);
 }
 
 alignas(16) float row_scales[kMaxRows];
@@ -276,12 +279,25 @@ int main() {
       failures += TestGemm(rng, layout, 144, 3 * (48 + 8), cols, rows, false, 3);
       failures += TestGemm(rng, layout, 144, 3 * (48 + 8), cols, 16, false, 3);
     }
-    for (int i = 0; i < 100; ++i) {
-      failures += TestRequantize(rng, layout, rng.Uniform(1, rows),
-                                 rng.Uniform(1, vme::LayoutCols(layout)));
+    // Shifts to both sides or only to the right, with the output ranges of no activation, ReLU,
+    // ReLU with an output zero point above -128, and anything else
+    for (int i = 0; i < 200; ++i) {
+      const vme::OutputStage stages[] = {
+          {rng.Uniform(-127, 127), -128, 127},
+          {-128, -128, 127},
+          {0, 0, 127},
+          {rng.Uniform(-128, 127), rng.Uniform(-128, 0), rng.Uniform(0, 127)},
+      };
+      const int test_rows = i < 16 ? 1 : rng.Uniform(1, rows);
+      failures +=
+          TestRequantize(rng, layout, test_rows, rng.Uniform(1, vme::LayoutCols(layout)),
+                         i % 2 == 0 ? 7 : -1, stages[i / 2 % 4], /*per_channel=*/i / 8 % 2 == 0);
     }
-    failures += TestRoundingTies(layout, false);
-    failures += TestRoundingTies(layout, true);
+    for (const bool with_zero_shift : {false, true}) {
+      failures += TestRoundingTies(layout, with_zero_shift, {0, -128, 127});
+      failures += TestRoundingTies(layout, with_zero_shift, {-128, -128, 127});
+      failures += TestRoundingTies(layout, with_zero_shift, {0, -1, 1});
+    }
     for (int i = 0; i < 50; ++i) {
       failures += TestDequantize(rng, layout, rng.Uniform(1, rows),
                                  rng.Uniform(1, vme::LayoutCols(layout)), i % 2 == 0);

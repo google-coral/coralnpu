@@ -9,89 +9,90 @@ namespace coralnpu_v2::opt::vme {
 
 namespace {
 
-// RVV implementation of MultiplyByQuantizedMultiplier
-// left and right are the per-channel shifts split by sign, round_down = -1 if shifting right
-// Only max_shift > 0 needs left, only max_shift >= 0 needs round_down
-// lo/hi are interleaved rows processed together
-inline void RequantizeRowsToInt16(vint32m4_t lo, vint32m4_t hi, vint32m4_t bias,
-                                  vint32m4_t multiplier, vuint32m4_t left, vuint16m2_t right,
-                                  vint32m4_t round_down, int32_t max_shift, size_t vl,
-                                  vint16m2_t &lo16, vint16m2_t &hi16) {
-  lo = __riscv_vadd_vv_i32m4(lo, bias, vl);
-  hi = __riscv_vadd_vv_i32m4(hi, bias, vl);
-  if (max_shift > 0) {  // branch is faster than always shifting
-    lo = __riscv_vsll_vv_i32m4(lo, left, vl);
-    hi = __riscv_vsll_vv_i32m4(hi, left, vl);
+// All but kAny need all shifts negative and the full int8 output range
+enum class Path {
+  kAny,
+  kRightShift,
+  // Output zero point -128, negative values saturate and their rounding does not matter
+  kRightShiftNonNegative,
+};
+
+// TFLM's MultiplyByQuantizedMultiplier, add offset, clamp
+// Vectors hold 32 columns of one row, or up to 16 columns of two rows if there are no more, as
+// half-filled vectors would wait for their own results
+template <Path kPath>
+void RequantizeBlock(Layout layout, int rows, int cols, const ChannelParams &params,
+                     int first_channel, const OutputStage &stage, int8_t *out, int out_stride) {
+  const int32_t offset         = stage.offset;
+  const int32_t activation_min = stage.activation_min;
+  const int32_t activation_max = stage.activation_max;
+  const size_t vl              = 32;
+  for (int c0 = 0; c0 < cols; c0 += 32) {
+    const int left      = std::min(32, cols - c0);
+    const bool two_rows = left <= 16;
+    const auto load     = [&](const int32_t *values) {
+      const vint32m8_t row = __riscv_vle32_v_i32m8(values + first_channel + c0, left);
+      return two_rows ? __riscv_vset(row, 1, __riscv_vget_i32m4(row, 0)) : row;
+    };
+    const auto load_scale = [&](const int32_t *values) {
+      return params.per_channel ? load(values) : __riscv_vmv_v_x_i32m8(*values, vl);
+    };
+    const vint32m8_t shift  = load_scale(params.shift);
+    const vuint16m4_t right = __riscv_vreinterpret_u16m4(
+        __riscv_vncvt_x(__riscv_vmax(__riscv_vneg(shift, vl), 0, vl), vl));
+    const vint32m8_t multiplier = load_scale(params.multiplier);
+    const vint32m8_t bias       = load(params.bias);
+    const vint32m8_t minus_bias = __riscv_vneg(bias, vl);
+    // Left shifts as factors, (row + bias) << left = row * factor + (bias << left)
+    const vuint32m8_t left_shift  = __riscv_vreinterpret_u32m8(__riscv_vmax(shift, 0, vl));
+    const vint32m8_t factor       = __riscv_vsll(__riscv_vmv_v_x_i32m8(1, vl), left_shift, vl);
+    const vint32m8_t shifted_bias = __riscv_vsll(bias, left_shift, vl);
+    const vbool4_t rounds         = __riscv_vmslt(shift, 0, vl);  // only right shifts round
+    for (int r = 0; r < rows; r += two_rows ? 2 : 1) {
+      const int next = std::min(r + 1, rows - 1);  // stores an odd last row twice
+      const uint32_t half =
+          two_rows ? BlockRowSelector(layout, next, c0) : BlockRowSelector(layout, r, c0 + 16);
+      vint32m8_t row = ReadWideRow(BlockRowSelector(layout, r, c0), half);
+      // vnclip rounds ties up, TFLM's RoundingDivideByPOT away from zero, so -1 for negative values
+      // vsmul keeps the sign, values it rounds to 0 stay 0
+      vbool4_t negative;
+      if constexpr (kPath == Path::kAny) {
+        row      = __riscv_vmadd(row, factor, shifted_bias, vl);
+        negative = __riscv_vmand(__riscv_vmslt(row, 0, vl), rounds, vl);
+      } else {
+        negative = __riscv_vmslt(row, minus_bias, vl);  // does not wait for the sum
+        row      = __riscv_vsub(row, minus_bias, vl);
+      }
+      row = __riscv_vsmul(row, multiplier, __RISCV_VXRM_RNU, vl);
+      if constexpr (kPath != Path::kRightShiftNonNegative) {
+        row = __riscv_vsbc(row, 0, negative, vl);
+      }
+      vint16m4_t row16 = __riscv_vnclip(row, right, __RISCV_VXRM_RNU, vl);
+      row16            = __riscv_vsadd(row16, offset, vl);
+      vint8m2_t row8   = __riscv_vnclip(row16, 0, __RISCV_VXRM_RNU, vl);
+      if constexpr (kPath == Path::kAny) {
+        row8 = __riscv_vmin(__riscv_vmax(row8, activation_min, vl), activation_max, vl);
+      }
+      if (two_rows) {
+        __riscv_vse8(out + r * out_stride + c0, __riscv_vget_i8m1(row8, 0), left);
+        __riscv_vse8(out + next * out_stride + c0, __riscv_vget_i8m1(row8, 1), left);
+      } else {
+        __riscv_vse8(out + r * out_stride + c0, row8, left);
+      }
+    }
   }
-  lo = __riscv_vsmul_vv_i32m4(lo, multiplier, __RISCV_VXRM_RNU, vl);
-  hi = __riscv_vsmul_vv_i32m4(hi, multiplier, __RISCV_VXRM_RNU, vl);
-
-  // vnclip rounds up, TFLM RoundingDivideByPOT rounds away from zero, so -1 for negative values
-  // No overflow: vsmul never returns INT32_MIN for a non-negative multiplier
-  // Can be removed for performance if exact behavior is not required
-  vint32m4_t lo_sign = __riscv_vsra_vx_i32m4(lo, 31, vl);
-  vint32m4_t hi_sign = __riscv_vsra_vx_i32m4(hi, 31, vl);
-  if (max_shift >= 0) {  // do not round_down non-right shifted values
-    lo_sign = __riscv_vand_vv_i32m4(lo_sign, round_down, vl);
-    hi_sign = __riscv_vand_vv_i32m4(hi_sign, round_down, vl);
-  }
-  lo = __riscv_vadd_vv_i32m4(lo, lo_sign, vl);
-  hi = __riscv_vadd_vv_i32m4(hi, hi_sign, vl);
-
-  lo16 = __riscv_vnclip_wv_i16m2(lo, right, __RISCV_VXRM_RNU, vl);
-  hi16 = __riscv_vnclip_wv_i16m2(hi, right, __RISCV_VXRM_RNU, vl);
-}
-
-// Saturated add offset, clamp, narrow to int8, and store (for hi, only hi_vl values)
-inline void StoreRowsAsInt8(vint16m2_t lo, vint16m2_t hi, int16_t offset, int16_t activation_min,
-                            int16_t activation_max, size_t vl, int8_t *out_lo, int8_t *out_hi,
-                            size_t hi_vl) {
-  lo = __riscv_vsadd_vx_i16m2(lo, offset, vl);
-  hi = __riscv_vsadd_vx_i16m2(hi, offset, vl);
-  lo = __riscv_vmax_vx_i16m2(lo, activation_min, vl);
-  hi = __riscv_vmax_vx_i16m2(hi, activation_min, vl);
-  lo = __riscv_vmin_vx_i16m2(lo, activation_max, vl);
-  hi = __riscv_vmin_vx_i16m2(hi, activation_max, vl);
-  __riscv_vse8_v_i8m1(out_lo, __riscv_vncvt_x_x_w_i8m1(lo, vl), vl);
-  __riscv_vse8_v_i8m1(out_hi, __riscv_vncvt_x_x_w_i8m1(hi, vl), hi_vl);
 }
 
 }  // namespace
 
 void Requantize(Layout layout, int rows, int cols, const ChannelParams &params, int first_channel,
                 const OutputStage &stage, int8_t *out, int out_stride) {
-  const RowPairs pairs         = PairsOf(layout);
-  const int16_t offset         = stage.offset;
-  const int16_t activation_min = stage.activation_min;
-  const int16_t activation_max = stage.activation_max;
-  for (int c0 = 0; c0 < cols; c0 += 16) {
-    const int c = first_channel + c0;
-    // Clamp AVL at 16 <= VLMAX for exact vl
-    const size_t vl             = __riscv_vsetvl_e32m4(std::min(16, cols - c0));
-    const vint32m4_t bias       = __riscv_vle32_v_i32m4(params.bias + c, vl);
-    const vint32m4_t multiplier = __riscv_vle32_v_i32m4(params.multiplier + c, vl);
-    const vint32m4_t shift      = __riscv_vle32_v_i32m4(params.shift + c, vl);
-    const vuint32m4_t left =
-        __riscv_vreinterpret_v_i32m4_u32m4(__riscv_vmax_vx_i32m4(shift, 0, vl));
-    const vuint16m2_t right     = __riscv_vreinterpret_v_i16m2_u16m2(__riscv_vncvt_x_x_w_i16m2(
-        __riscv_vmax_vx_i32m4(__riscv_vneg_v_i32m4(shift, vl), 0, vl), vl));
-    const vint32m4_t round_down = __riscv_vsra_vx_i32m4(shift, 31, vl);
-    const int32_t max_shift     = __riscv_vmv_x_s_i32m1_i32(
-        __riscv_vredmax_vs_i32m4_i32m1(shift, __riscv_vlmul_trunc_v_i32m4_i32m1(shift), vl));
-    for (int base = 0; base < rows; base += 32) {
-      for (int a = base; a < std::min(rows, base + 16); a += pairs.step) {
-        const int b = a + pairs.distance;
-        vint32m4_t lo, hi;
-        vint16m2_t lo16, hi16;
-        ReadBlockRows(layout, c0, a, b, lo, hi);
-        RequantizeRowsToInt16(lo, hi, bias, multiplier, left, right, round_down, max_shift, vl,
-                              lo16, hi16);
-        // hi is masked automatically
-        StoreRowsAsInt8(lo16, hi16, offset, activation_min, activation_max, vl,
-                        out + a * out_stride + c0, out + b * out_stride + c0, b < rows ? vl : 0);
-      }
-    }
+  auto requantize = RequantizeBlock<Path::kAny>;
+  if (params.right_shifts && stage.activation_min == INT8_MIN && stage.activation_max == INT8_MAX) {
+    requantize = stage.offset == INT8_MIN ? RequantizeBlock<Path::kRightShiftNonNegative>
+                                          : RequantizeBlock<Path::kRightShift>;
   }
+  requantize(layout, rows, cols, params, first_channel, stage, out, out_stride);
 }
 
 }  // namespace coralnpu_v2::opt::vme

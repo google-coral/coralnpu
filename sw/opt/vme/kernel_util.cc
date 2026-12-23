@@ -100,17 +100,10 @@ TfLiteStatus PrepareWeights(TfLiteContext *context, const int8_t *weights, bool 
   }
   // TFLM's input offset is the negated zero point
   FoldZeroPoint(weights, stride, channels, depth, bias, -input_zero_point, folded_bias);
-  prepared->params = {folded_bias, multiplier, shift};
-  if (!per_channel) {
-    // Requantize indexes multiplier and shift by channel, repeat per-tensor values
-    auto *broadcast = static_cast<int32_t *>(
-        context->AllocatePersistentBuffer(context, 2 * sizeof(int32_t) * channels));
-    TF_LITE_ENSURE(context, broadcast != nullptr);
-    std::fill_n(broadcast, channels, *multiplier);
-    std::fill_n(broadcast + channels, channels, *shift);
-    prepared->params.multiplier = broadcast;
-    prepared->params.shift      = broadcast + channels;
-  }
+  prepared->params = {
+      folded_bias, multiplier, shift,
+      std::all_of(shift, shift + (per_channel ? channels : 1), [](int32_t s) { return s < 0; }),
+      per_channel};
   return kTfLiteOk;
 }
 

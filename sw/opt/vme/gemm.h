@@ -97,6 +97,8 @@ struct ChannelParams {
   const int32_t *bias;
   const int32_t *multiplier;
   const int32_t *shift;
+  bool right_shifts;        // all shifts are negative, which Requantize has a faster path for
+  bool per_channel = true;  // else multiplier and shift hold one value for all channels
 };
 
 struct OutputStage {

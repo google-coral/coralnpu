@@ -17,6 +17,7 @@ namespace {
 struct OpData {
   // First member so reference prepare and invoke cast user_data to OpDataFullyConnected
   tflite::OpDataFullyConnected reference;
+  int32_t output_shift;  // of all channels if per-tensor, int in reference
   Weights weights;
   Layout layout;
   int scratch_index;  // lhs rows of a block, empty if Eval copies none
@@ -44,15 +45,15 @@ TfLiteStatus Prepare(TfLiteContext *context, TfLiteNode *node) {
     const int depth        = filter->dims->data[1];
     const int channels     = filter->dims->data[0];
     const bool per_channel = data->reference.is_per_channel;
-    const int32_t shift    = data->reference.output_shift;
+    data->output_shift     = data->reference.output_shift;
     TF_LITE_ENSURE_STATUS(
         PrepareWeights(context, filter->data.int8, /*transposed=*/false,
                        tensors.bias != nullptr ? tensors.bias->data.i32 : nullptr, channels, depth,
                        data->reference.input_zero_point,
                        per_channel ? data->reference.per_channel_output_multiplier
                                    : &data->reference.output_multiplier,
-                       per_channel ? data->reference.per_channel_output_shift : &shift, per_channel,
-                       kPackWeights, &data->weights));
+                       per_channel ? data->reference.per_channel_output_shift : &data->output_shift,
+                       per_channel, kPackWeights, &data->weights));
     const int rows        = tflite::NumElements(tensors.input) / depth;
     data->layout          = BlockLayout(rows, channels);
     const int block_size  = LayoutRows(data->layout);
