@@ -508,10 +508,6 @@ class LsuCell(p: Parameters) extends Bundle {
   val rowAddr = UInt(p.dbusRowAddrBits.W)
   val mask    = UInt(p.lsuDataBytes.W)
 
-  def canAcceptResp(respRowAddr: UInt): Bool = {
-    rowAddr === respRowAddr && state.isOneOf(LsuCellState.W_START, LsuCellState.W_RESP)
-  }
-
   def next(
     write: Bool,
     initData: ValidIO[UInt],
@@ -533,9 +529,7 @@ class LsuCell(p: Parameters) extends Bundle {
         x.valid && x.bits
       }
       .getOrElse(false.B)
-    // If we snoop a valid response when we start a transaction, we take the
-    // response and ignore the start.
-    val doStart = start && !respData.valid
+    val doStart = start
     val doResp  = respData.valid && !wb
     val doWb    = wb
 
@@ -545,9 +539,9 @@ class LsuCell(p: Parameters) extends Bundle {
     val noBadInvalidate = !doInvalidate || (state === LsuCellState.W_DATA)
     val noBadData       = !doData || (state === LsuCellState.W_DATA)
     val noBadStart      = !doStart || (state === LsuCellState.W_START)
-    val noBadResp       = !doResp || state.isOneOf(LsuCellState.W_START, LsuCellState.W_RESP)
-    val noBadWb = !doWb || state.isOneOf(LsuCellState.W_WB, LsuCellState.DONE) || (write && state
-      .isOneOf(LsuCellState.W_START, LsuCellState.W_RESP))
+    val noBadResp       = !doResp || (state === LsuCellState.W_RESP)
+    val noBadWb         = !doWb || state.isOneOf(LsuCellState.W_WB, LsuCellState.DONE) ||
+      (write && state === LsuCellState.W_RESP)
     // Wb must not be skipped when reading
     val noBadSkipWb      = write || !respData.valid || !wb
     val noBadInit        = !initData.valid || (state === LsuCellState.DONE) || doWb
@@ -869,9 +863,8 @@ class LsuSuperSlot(p: Parameters) extends Module {
         val started = VecInit
           .tabulate(nCells) { i =>
             cellCanStart(i) &&
-            // if we're reading, we can always snoop. This implies always reading
-            // a full row.
-            // if we're writing, we can only snoop on active bytes.
+            // Reads fetch the full row and start all its cells, also those beyond the window.
+            // Writes only start cells whose byte they carry.
             (!write || (cells(i).mask & wMask) =/= 0.U)
           }
           .asUInt
@@ -1105,7 +1098,6 @@ class LsuSuperSlot(p: Parameters) extends Module {
       moveLeadOH: Valid[UInt],
       resp: Bool,
       fault: Bool,
-      respRowAddr: UInt,
       respData: Vec[UInt],
       respMask: UInt,
       writebacks: UInt,
@@ -1210,18 +1202,10 @@ class LsuSuperSlot(p: Parameters) extends Module {
         }
       }
 
-      // If we're in strict mode, or we're writing, there's no snooping.
-      // In strict mode respMask only includes what's bundled in the tx,
-      // but in non-strict writing, respMask also includes skippable cells.
-      val cellAcceptResp = VecInit
-        .tabulate(nCells) { i =>
-          resp && Mux(
-            strictMode || write,
-            respMask(i),
-            cells(i).canAcceptResp(respRowAddr)
-          )
-        }
-        .asUInt
+      // Cells only accept responses to transactions they started. A cell taking data from an
+      // earlier transaction to the same row would let this instruction finish with its own
+      // transaction in flight, whose response then hits cells of the next instruction.
+      val cellAcceptResp    = Mux(resp, respMask, 0.U(nCells.W))
       val cellWriteback     = Mux(skipWriteback, cellAcceptResp, writebacks)
       val cellVectorIndices = Option.when(p.enableRvv) {
         VecInit.tabulate(nCells) { i =>
@@ -1925,7 +1909,6 @@ class LsuSuperSlot(p: Parameters) extends Module {
   txidAllocator.io.free.bits  := respTxid
 
   val respEntry        = bookkeeping(respTxid)
-  val busRespRowAddr   = respEntry.addr(p.lsuAddrBits - 1, p.dbusOffsetBits)
   val busRespMask      = respEntry.mask
   val busRespCellIndex = respEntry.cellIndex
 
@@ -2010,7 +1993,6 @@ class LsuSuperSlot(p: Parameters) extends Module {
     moveLeadOH = MakeValid(canMoveLead, moveLeadOH),
     resp = respValid,
     fault = newFault, // state will latch the fault
-    respRowAddr = busRespRowAddr,
     respData = respData,
     respMask = busRespMask,
     writebacks = Mux(

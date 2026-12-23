@@ -26,7 +26,7 @@ flowchart TD
     end
 
     subgraph Response & Writeback
-        IBUS & DBUS & EBUS -->|Bus Responses & Snooping| SS
+        IBUS & DBUS & EBUS -->|Bus Responses| SS
         SS -->|Scalar Int| RD["io.rd (Scalar Regfile)"]
         SS -->|Scalar Float| RDFLT["io.rd_flt (Float Regfile)"]
         SS -->|Vector Streaming| RVV_OUT["io.lsu2rvv / io.lsu2vme"]
@@ -42,7 +42,7 @@ The LSU operates as a decoupled, in-order execution pipeline:
 2. **Reservation Station (`rs`)**: Dispatched micro-operations are packed by an `Aligner` and stored in a multi-lane circular buffer (`CircularBufferMulti`) to buffer commands ahead of execution.
 3. **Execution Engine (`LsuSuperSlot`)**: Dequeues a single `LsuUOp` at a time and instantiates an array of byte-level tracking cells (`LsuCell`) sized to the maximum architectural vector register group ($8 \times \text{VLENB}$, or 4 bytes for scalar configurations).
 4. **Windowed Bus Bundling**: Scans active cells using a sliding window (`windowSizeNormal` or `windowSizeStrict`), bundling matching row addresses into coalesced 16-byte (`p.lsuDataBytes`) memory transactions.
-5. **Writeback & Streaming**: Routes read responses back into cells (with single-cycle response snooping across identical rows) and streams completed elements to scalar writeback ports or the vector core (`io.lsu2rvv`).
+5. **Writeback & Streaming**: Routes read responses back into the cells of their transaction and streams completed elements to scalar writeback ports or the vector core (`io.lsu2rvv`).
 
 ## Ingestion & Reservation Station (`rs`)
 
@@ -101,7 +101,7 @@ Each `LsuCell` stores:
 
 CoralNPU bus transactions are aligned to 16-byte rows (`p.lsuDataBytes`). `LsuSuperSlot` maintains a sliding window of cells starting at `leadIndex`:
 
-### Normal Mode (Coalesced & Snooped)
+### Normal Mode (Coalesced)
 
 - Examines up to `windowSizeNormal` (16) cells ahead of `leadIndex`.
 - Coalesces all cells targeting the same `rowAddr` into a single bus transaction with an aggregated byte mask (`wmask`) and write data (`wdata`).
@@ -112,7 +112,7 @@ CoralNPU bus transactions are aligned to 16-byte rows (`p.lsuDataBytes`). `LsuSu
   - Non-zero strided vector operations (`VLOAD_STRIDED`, `VSTORE_STRIDED`).
   - Unconstrained zero-stride vector operations where `rs2 == x0`. Per the RISC-V Vector specification, strided instructions encoding `rs2 == x0` permit combining multiple elements into fewer memory accesses.
   - Matrix/tile operations (`VTLOAD`, `VTSTORE` under VME).
-- **Response Snooping**: On read responses, all cells in the slot matching `respRowAddr` in states `W_START` or `W_RESP` capture data in parallel, drastically reducing bus bandwidth for duplicate or clustered accesses.
+- **Reads**: A read transaction starts every cell in state `W_START` with its `rowAddr`, also those beyond the window. Its response completes exactly these cells. Cells that reach `W_START` later need another transaction, even for the same row.
 
 ### Strict Mode (Spec-Ordered Execution)
 

@@ -2334,6 +2334,52 @@ async def load32_index16_seg(fixture):
     )
 
 
+# Slow, narrow external memory spreads responses out, so a load that finishes too early leaves
+# transactions in flight during the store
+@coralflow_test(read_delay_cycles=16, ext_bus_width_bits=16)
+async def load32_index16_shared_row(fixture):
+    """Indexed loads from external memory leave a following store alone."""
+    impls = {f'vluxei16_v_u32m{lmul}': 4 * lmul for lmul in (1, 2, 4, 8)}
+    impls['vloxei16_v_u32m4'] = 16
+    r = runfiles.Create()
+    await fixture.load_elf_and_lookup_symbols(
+        r.Rlocation(
+            'coralnpu_hw/tests/cocotb/rvv/load_store/load32_index16_shared_row.elf'
+        ),
+        ['impl', 'in_buf', 'index_buf', 'store_data', 'store_buf', 'out_buf'] +
+        list(impls)
+    )
+    rng = np.random.default_rng(0)
+    table = rng.integers(0, 2**32, 64, dtype=np.uint32)
+    store_data = rng.integers(1, 2**32, 32, dtype=np.uint32)
+    # Element indices, a bus row holds four
+    patterns = {
+        'one_element': np.zeros(32, dtype=np.uint16),
+        'transposed': np.tile(np.arange(16).reshape(4, 4).T.ravel(), 2),
+        'unaligned': np.arange(1, 33),
+        'random': rng.integers(0, 32, 32),
+    }
+
+    await fixture.write('in_buf', table)
+    await fixture.write('store_data', store_data)
+    for name, elements in patterns.items():
+        await fixture.write('index_buf', (elements * 4).astype(np.uint16))
+        for impl, vl in impls.items():
+            await fixture.write_ptr('impl', impl)
+            await fixture.write('store_buf', np.zeros(32, dtype=np.uint32))
+            await fixture.write('out_buf', np.zeros(32, dtype=np.uint32))
+            await fixture.run_to_halt()
+
+            loaded = (await fixture.read('out_buf', vl * 4)).view(np.uint32)
+            stored = (await fixture.read('store_buf', vl * 4)).view(np.uint32)
+            np.testing.assert_array_equal(
+                loaded, table[elements[:vl]], f'{impl} {name} load'
+            )
+            np.testing.assert_array_equal(
+                stored, store_data[:vl], f'{impl} {name} store'
+            )
+
+
 @coralflow_test
 async def load32_index32_seg(fixture):
     """Test vl*xseg*ei32_v_u32 usage accessible from intrinsics."""
