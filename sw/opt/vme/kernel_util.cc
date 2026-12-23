@@ -1,10 +1,9 @@
 #include "sw/opt/vme/kernel_util.h"
 
-#include <riscv_vector.h>
-
 #include <algorithm>
 #include <cstring>
 
+#include "sw/opt/rvv_opt.h"
 #include "tensorflow/lite/kernels/kernel_util.h"
 
 namespace coralnpu_v2::opt::vme {
@@ -47,41 +46,60 @@ bool PrepareTensors::Int8WithConstantWeights() const {
 
 namespace {
 
+// weights[c][k] is weights[c * channel_stride + k * depth_stride]
+struct Strides {
+  int channel, depth;
+};
+
+// Into zeroed groups, see PackedRhs
+void PackWeights(const int8_t *__restrict weights, Strides stride, int channels, int depth,
+                 int8_t *__restrict groups) {
+  for (int c = 0; c < channels; ++c) {
+    const int8_t *row = weights + c * stride.channel;
+    int8_t *packed    = groups + c / 16 * 16 * PaddedDepth(depth) + c % 16;
+    for (int k = 0; k < depth; ++k) {
+      packed[16 * k] = row[k * stride.depth];
+    }
+  }
+}
+
 // sum((x + input_offset) * w) = sum(x * w) + input_offset * sum(w), so second term goes into bias
 // and GEMM multiplies raw int8 inputs
-void FoldZeroPoint(const int8_t *weights, int channels, int depth, const int32_t *bias,
-                   int32_t input_offset, int32_t *folded) {
+void FoldZeroPoint(const int8_t *weights, Strides stride, int channels, int depth,
+                   const int32_t *bias, int32_t input_offset, int32_t *__restrict folded) {
   for (int c = 0; c < channels; ++c) {
-    const int8_t *row = weights + c * depth;
-    vint32m1_t sum    = __riscv_vmv_s_x_i32m1(0, 1);
-    for (int k = 0; k < depth;) {
-      const size_t vl = __riscv_vsetvl_e8m4(depth - k);
-      // Sign-extend to int16 not int32 for m4 loads, then widening int32 reduce to avoid overflow
-      const vint16m8_t row16 = __riscv_vsext_vf2_i16m8(__riscv_vle8_v_i8m4(row + k, vl), vl);
-      sum                    = __riscv_vwredsum_vs_i16m8_i32m1(row16, sum, vl);
-      k += vl;
+    const int8_t *row = weights + c * stride.channel;
+    int32_t sum       = 0;
+    for (int k = 0; k < depth; ++k) {
+      sum += row[k * stride.depth];
     }
-    folded[c] = (bias != nullptr ? bias[c] : 0) + input_offset * __riscv_vmv_x_s_i32m1_i32(sum);
+    folded[c] = (bias != nullptr ? bias[c] : 0) + input_offset * sum;
   }
 }
 
 }  // namespace
 
-TfLiteStatus PrepareWeights(TfLiteContext *context, const int8_t *weights, const int32_t *bias,
-                            int channels, int depth, int32_t input_zero_point,
+TfLiteStatus PrepareWeights(TfLiteContext *context, const int8_t *weights, bool transposed,
+                            const int32_t *bias, int channels, int depth, int32_t input_zero_point,
                             const int32_t *multiplier, const int32_t *shift, bool per_channel,
-                            Weights *prepared) {
-  const size_t copy_bytes = RhsCopyBytes(channels, depth);
-  void *copy = copy_bytes > 0 ? context->AllocatePersistentBuffer(context, copy_bytes) : nullptr;
+                            bool pack, Weights *prepared) {
+  const size_t copy_bytes =
+      pack ? PaddedCols(channels) * PaddedDepth(depth) : RhsCopyBytes(channels, depth);
+  auto *copy        = static_cast<int8_t *>(context->AllocatePersistentBuffer(context, copy_bytes));
   auto *folded_bias = static_cast<int32_t *>(
       context->AllocatePersistentBuffer(context, sizeof(int32_t) * channels));
+  TF_LITE_ENSURE(context, copy != nullptr && folded_bias != nullptr);
 
-  TF_LITE_ENSURE(context, (copy_bytes == 0 || copy != nullptr) && folded_bias != nullptr);
-  // Zero-pad and copy weights if depth does not match
-  // weights[channels][depth] -> rhs[PaddedCols(channels)][PaddedDepth(depth)]
-  prepared->rhs = PrepareRhs(weights, channels, depth, static_cast<int8_t *>(copy));
+  const Strides stride = transposed ? Strides{1, channels} : Strides{depth, 1};
+  if (pack) {
+    Memset(copy, 0, copy_bytes);
+    PackWeights(weights, stride, channels, depth, copy);
+    prepared->rhs = PackedRhs(copy, channels, PaddedDepth(depth));
+  } else {
+    prepared->rhs = PrepareRhs(weights, channels, depth, copy);
+  }
   // TFLM's input offset is the negated zero point
-  FoldZeroPoint(weights, channels, depth, bias, -input_zero_point, folded_bias);
+  FoldZeroPoint(weights, stride, channels, depth, bias, -input_zero_point, folded_bias);
   prepared->params = {folded_bias, multiplier, shift};
   if (!per_channel) {
     // Requantize indexes multiplier and shift by channel, repeat per-tensor values

@@ -20,6 +20,21 @@ ops.AddDepthwiseConv2D(coralnpu_v2::opt::vme::Register_DEPTHWISE_CONV_2D());
 ops.AddFullyConnected(coralnpu_v2::opt::vme::Register_FULLY_CONNECTED());
 ```
 
+Weights are read in place. `Prepare` only copies the last `channels % 32` output channels to the
+persistent arena, or all of them if the weights per channel are no multiple of 8. Depthwise weights
+are always copied, as they have to be transposed.
+
+`Register_CONV_2D(/*pack_weights=*/true)` and `Register_FULLY_CONNECTED(/*pack_weights=*/true)` are
+faster, as they load packed weights in half the bus transfers. The persistent arena then needs room
+for a copy of all weights, with output channels rounded up to a multiple of 16 and weights per
+channel to one of 8. `AllocateTensors` fails if it does not fit.
+
+Convolutions need scratch for a band of about 8 output rows of padded input, and for 32 or 64 rows
+of gathered input windows (`Im2col`) unless `GemmBlock` can read all of them in place. The windows
+can take more than the RVV kernel's scratch, e.g. 73,728 bytes for a 3x3 filter on 256 channels.
+They are kept as blocks without them hold fewer pixels and load all weights more often, which made
+two models 6 to 14% slower with weights in external memory.
+
 Depthwise convolutions run on the VME only with one input channel, others use
 `//sw/opt/litert-micro:depthwise_conv`. Other ops the kernels do not cover fall back to TFLM's
 reference kernels.

@@ -36,14 +36,15 @@ OutputStage MakeOutputStage(const Reference &reference) {
           reference.output_activation_max};
 }
 
-// Pads weights for GemmBlock, folds zero point into bias, repeats per-tensor multiplier and shift
-// weights[channels][depth] may be read in place so must outlive the op
-// bias may be null
-// multiplier and shift hold one entry per channel, or just one if !per_channel
-TfLiteStatus PrepareWeights(TfLiteContext *context, const int8_t *weights, const int32_t *bias,
-                            int channels, int depth, int32_t input_zero_point,
+// Packs weights into the persistent arena, see PackedRhs, fails if they do not fit
+// Unless pack is set, which transposed weights need, only copies the part PrepareRhs has to pad and
+// reads the rest in place Folds zero point into bias, repeats per-tensor multiplier and shift
+// weights are [channels][depth], or [depth][channels] if transposed bias may be null multiplier and
+// shift hold one entry per channel, or just one if !per_channel
+TfLiteStatus PrepareWeights(TfLiteContext *context, const int8_t *weights, bool transposed,
+                            const int32_t *bias, int channels, int depth, int32_t input_zero_point,
                             const int32_t *multiplier, const int32_t *shift, bool per_channel,
-                            Weights *prepared);
+                            bool pack, Weights *prepared);
 
 // Layout of all blocks of an op with `rows` rows (output pixels or rows)
 // kTall doubles lhs scratch, so only when grid blocks fill 16 columns and rows need several blocks

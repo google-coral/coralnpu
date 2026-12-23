@@ -31,6 +31,7 @@ bool NeedsCopy(int depth, int block_rows) {
   return depth != PaddedDepth(depth) || block_rows != PaddedRows(block_rows);
 }
 
+template <bool kPackWeights>
 TfLiteStatus Prepare(TfLiteContext *context, TfLiteNode *node) {
   TF_LITE_ENSURE_OK(context, tflite::Register_FULLY_CONNECTED().prepare(context, node));
   auto *data = static_cast<OpData *>(node->user_data);
@@ -44,13 +45,14 @@ TfLiteStatus Prepare(TfLiteContext *context, TfLiteNode *node) {
     const int channels     = filter->dims->data[0];
     const bool per_channel = data->reference.is_per_channel;
     const int32_t shift    = data->reference.output_shift;
-    TF_LITE_ENSURE_STATUS(PrepareWeights(
-        context, filter->data.int8, tensors.bias != nullptr ? tensors.bias->data.i32 : nullptr,
-        channels, depth, data->reference.input_zero_point,
-        per_channel ? data->reference.per_channel_output_multiplier
-                    : &data->reference.output_multiplier,
-        per_channel ? data->reference.per_channel_output_shift : &shift, per_channel,
-        &data->weights));
+    TF_LITE_ENSURE_STATUS(
+        PrepareWeights(context, filter->data.int8, /*transposed=*/false,
+                       tensors.bias != nullptr ? tensors.bias->data.i32 : nullptr, channels, depth,
+                       data->reference.input_zero_point,
+                       per_channel ? data->reference.per_channel_output_multiplier
+                                   : &data->reference.output_multiplier,
+                       per_channel ? data->reference.per_channel_output_shift : &shift, per_channel,
+                       kPackWeights, &data->weights));
     const int rows        = tflite::NumElements(tensors.input) / depth;
     data->layout          = BlockLayout(rows, channels);
     const int block_size  = LayoutRows(data->layout);
@@ -107,10 +109,10 @@ TfLiteStatus Eval(TfLiteContext *context, TfLiteNode *node) {
 
 }  // namespace
 
-TFLMRegistration Register_FULLY_CONNECTED() {
+TFLMRegistration Register_FULLY_CONNECTED(bool pack_weights) {
   TFLMRegistration registration = tflite::Register_FULLY_CONNECTED();
   registration.init             = Init;
-  registration.prepare          = Prepare;
+  registration.prepare          = pack_weights ? Prepare<true> : Prepare<false>;
   registration.invoke           = Eval;
   return registration;
 }

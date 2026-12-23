@@ -29,9 +29,15 @@ cc_library(
     name = "kernel_util",
     srcs = ["kernel_util.cc"],
     hdrs = ["kernel_util.h"],
+    # Vectorizes the weight packing, also in fastbuild
+    copts = [
+        "-O3",
+        "-mrvv-max-lmul=m8",
+    ],
     target_compatible_with = ["//platforms/cpu:coralnpu_v2"],
     deps = [
         ":gemm",
+        "//sw/opt:rvv_opt",
         "@tflite_micro//tensorflow/lite/micro:op_resolvers",
     ],
 )

@@ -17,14 +17,13 @@ namespace {
       "v15", "v16", "v17", "v18", "v19", "v20", "v21", "v22", "v23", "v24", "v25", "v26", "v27", \
       "v28", "v29", "v30", "v31"
 
-// Rows [first, last) of weights into blocks of kBlockCols rows, padded with zero rows and depth
+// Rows [first, last) of weights, padded with zeros in depth
+// Rows missing in the last group of 16 are read but their columns are not stored
 void CopyRows(const int8_t *weights, int first, int last, int depth, int padded_depth,
               int8_t *dst) {
-  for (int n = first; n < first + PaddedCols(last - first); ++n, dst += padded_depth) {
-    memset(dst, 0, padded_depth);  // some duplicate zeroing, needs benchmarking
-    if (n < last) {
-      memcpy(dst, weights + n * depth, depth);
-    }
+  for (int n = first; n < last; ++n, dst += padded_depth) {
+    memcpy(dst, weights + n * depth, depth);
+    memset(dst + depth, 0, padded_depth - depth);
   }
 }
 

@@ -7,7 +7,11 @@ namespace {
 
 int TestCase(Rng &rng, const ConvCase &c) {
   const bool faster = c.constant_weights && c.groups == 1;
-  return TestConv(rng, c, coralnpu_v2::opt::vme::Register_CONV_2D(), faster);
+  int failures      = 0;
+  for (const bool pack_weights : {true, false}) {
+    failures += TestConv(rng, c, coralnpu_v2::opt::vme::Register_CONV_2D(pack_weights), faster);
+  }
+  return failures;
 }
 
 }  // namespace

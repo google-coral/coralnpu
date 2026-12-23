@@ -37,7 +37,7 @@ constexpr int PaddedRows(int rows) { return rows <= 16 ? rows : (rows + 15) / 16
 constexpr int PaddedDepth(int depth) {
   return (depth + kDepthAlign - 1) / kDepthAlign * kDepthAlign;
 }
-constexpr int PaddedCols(int cols) { return (cols + kBlockCols - 1) / kBlockCols * kBlockCols; }
+constexpr int PaddedCols(int cols) { return (cols + 15) / 16 * 16; }
 
 // Weights rhs[cols][depth] for GemmBlock, kBlockCols rows (output channels) per block.
 struct Rhs {
@@ -56,7 +56,7 @@ struct Rhs {
 // Bytes needed for PrepareRhs to copy
 size_t RhsCopyBytes(int cols, int depth);
 // Copies all rows with zero padding when depth is not a multiple of kDepthAlign
-// Rows read in place when depth is a multiple, only last partial block is copied and padded
+// Rows read in place when depth is a multiple, last partial block copied with room for 16 rows
 Rhs PrepareRhs(const int8_t *weights, int cols, int depth, int8_t *copy);
 
 // Weights packed as groups[ceil(cols / 16)][depth][16], missing rows of the last group are zero
