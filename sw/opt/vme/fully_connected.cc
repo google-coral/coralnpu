@@ -70,6 +70,9 @@ TfLiteStatus Eval(TfLiteContext *context, TfLiteNode *node) {
     return tflite::Register_FULLY_CONNECTED().invoke(context, node);
   }
 
+  // On the stack as op data may be in slow external memory and int8 stores force reloads of it
+  const Weights weights = data.weights;
+  const Layout layout   = data.layout;
   const TfLiteEvalTensor *input =
       tflite::micro::GetEvalInput(context, node, tflite::kFullyConnectedInputTensor);
   const TfLiteEvalTensor *filter =
@@ -87,7 +90,7 @@ TfLiteStatus Eval(TfLiteContext *context, TfLiteNode *node) {
   const int8_t *in        = tflite::micro::GetTensorData<int8_t>(input);
   int8_t *out             = tflite::micro::GetTensorData<int8_t>(output);
 
-  const int block_size = LayoutRows(data.layout);
+  const int block_size = LayoutRows(layout);
   for (int m0 = 0; m0 < rows; m0 += block_size) {
     const int block_rows = std::min(block_size, rows - m0);
     const int8_t *lhs    = in + m0 * depth;
@@ -102,7 +105,7 @@ TfLiteStatus Eval(TfLiteContext *context, TfLiteNode *node) {
       lhs_stride = padded_depth;
     }
     const Lhs block = ContiguousLhs(lhs, block_rows, lhs_stride, padded_depth / kDepthAlign);
-    GemmRows(data.layout, block, block_rows, data.weights, channels, stage, out + m0 * channels);
+    GemmRows(layout, block, block_rows, weights, channels, stage, out + m0 * channels);
   }
   return kTfLiteOk;
 }

@@ -156,22 +156,29 @@ void CopyInput(const Geometry &g, const int8_t *image, int first, int8_t zero_po
 }
 
 // Gather lhs rows of output pixels [first, first + rows) of one image from padded copy or image
-void Im2col(const Geometry &g, const int8_t *source, int first, int rows, int8_t *lhs) {
+// Not inlined and with locals for the inner loops, loads of spilled values or Geometry fields would
+// wait for the vector store before them
+[[gnu::noinline]] void Im2col(const Geometry &g, const int8_t *source, int first, int rows,
+                              int8_t *lhs) {
   const int run          = g.RunBytes();
   const int runs_per_row = g.filter_w * g.in_c / run;
   const int src_stride   = g.stride_w * g.in_c;
+  const int row_pitch    = g.dilation_h * g.padded_w * g.in_c;
+  const int run_pitch    = g.dilation_w * g.in_c;
+  const int lhs_stride   = g.lhs_stride;
+  const int filter_h     = g.filter_h;
   for (int r = 0; r < rows;) {
     // Up to 16 pixels in one output row, so source stride is constant
-    const size_t n   = std::min({rows - r, g.out_w - (first + r) % g.out_w, 16});
-    const int8_t *in = source + g.Window(first + r);
-    int8_t *dst      = lhs + r * g.lhs_stride;
-    for (int ky = 0; ky < g.filter_h; ++ky) {
-      for (int i = 0; i < runs_per_row; ++i, dst += run) {
-        const int8_t *src = in + (ky * g.dilation_h * g.padded_w + i * g.dilation_w) * g.in_c;
+    const size_t n    = std::min({rows - r, g.out_w - (first + r) % g.out_w, 16});
+    const int8_t *row = source + g.Window(first + r);
+    int8_t *dst       = lhs + r * lhs_stride;
+    for (int ky = 0; ky < filter_h; ++ky, row += row_pitch) {
+      const int8_t *src = row;
+      for (int i = 0; i < runs_per_row; ++i, src += run_pitch, dst += run) {
         for (int k = 0; k < run; k += kDepthAlign) {
           // Segment load/store moves 8 bytes per pixel
           // Partial runs spill into bytes written later or past depth, where weights are zero
-          __riscv_vssseg8e8_v_i8m1x8(dst + k, g.lhs_stride,
+          __riscv_vssseg8e8_v_i8m1x8(dst + k, lhs_stride,
                                      __riscv_vlsseg8e8_v_i8m1x8(src + k, src_stride, n), n);
         }
       }
@@ -206,14 +213,18 @@ void EvalConv(TfLiteContext *context, TfLiteNode *node, const Conv &conv,
               const tflite::OpDataConv &reference) {
   const TfLiteEvalTensor *input = tflite::micro::GetEvalInput(context, node, 0);
   TfLiteEvalTensor *output      = tflite::micro::GetEvalOutput(context, node, 0);
-  const Geometry &g             = conv.geometry;
-  const int batches             = input->dims->data[0];
-  const int pixels              = g.out_h * g.out_w;
-  const int channels            = output->dims->data[3];
-  const int depth_steps         = PaddedDepth(g.Depth()) / kDepthAlign;
+  // On the stack as op data may be in slow external memory and int8 stores force reloads of it
+  const Geometry g      = conv.geometry;
+  const Weights weights = conv.weights;
+  const Layout layout   = conv.layout;
+  const int batches     = input->dims->data[0];
+  const int pixels      = g.out_h * g.out_w;
+  const int channels    = output->dims->data[3];
+  const int depth_steps = PaddedDepth(g.Depth()) / kDepthAlign;
 
   auto *lhs_buffer = static_cast<int8_t *>(context->GetScratchBuffer(context, conv.scratch_index));
-  const int block_size    = LayoutRows(conv.layout);
+
+  const int block_size    = LayoutRows(layout);
   int8_t *copy            = lhs_buffer + g.lhs_rows * g.lhs_stride;
   const OutputStage stage = MakeOutputStage(reference);
 
@@ -249,7 +260,7 @@ void EvalConv(TfLiteContext *context, TfLiteNode *node, const Conv &conv,
         Im2col(g, source, m0, block_rows, lhs_buffer);
         lhs = ContiguousLhs(lhs_buffer, block_rows, g.lhs_stride, depth_steps);
       }
-      GemmRows(conv.layout, lhs, block_rows, conv.weights, channels, stage, out + m0 * channels);
+      GemmRows(layout, lhs, block_rows, weights, channels, stage, out + m0 * channels);
     }
   }
 }
