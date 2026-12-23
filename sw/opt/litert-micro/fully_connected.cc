@@ -65,7 +65,7 @@ void FullyConnected(const tflite::FullyConnectedParams &params,
             __riscv_vadd_vx_i16m2(__riscv_vsext_vf2_i16m2(weight_v8, vl), filter_offset, vl);
 
         // acc_v += (input + input_offset) * (weight + filter_offset)
-        acc_v = __riscv_vwmacc_vv_i32m4(acc_v, in_v16, weight_v16, vl);
+        acc_v = __riscv_vwmacc_vv_i32m4_tu(acc_v, in_v16, weight_v16, vl);
 
         d += vl;
         d_rem -= vl;
