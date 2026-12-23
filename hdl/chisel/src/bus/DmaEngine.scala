@@ -201,6 +201,14 @@ class DmaEngine(hostParams: TLULParameters, deviceParams: TLULParameters) extend
   ctrl := MuxCase(
     ctrl,
     Seq(
+      // Write wins over self-clearing, a pending start can be consumed in the same cycle
+      (dev_a_internal.fire && dev_is_write && dev_addr_reg === CTRL) -> {
+        val b = Wire(new DmaCtrl)
+        b.enable := dev_a_internal.bits.data(0)
+        b.start  := dev_a_internal.bits.data(1)
+        b.abort  := dev_a_internal.bits.data(2)
+        b
+      },
       abort_condition -> {
         val b = WireInit(ctrl)
         b.abort := false.B
@@ -209,13 +217,6 @@ class DmaEngine(hostParams: TLULParameters, deviceParams: TLULParameters) extend
       (state === sIdle && start_condition || ctrl.start && !ctrl.enable) -> {
         val b = WireInit(ctrl)
         b.start := false.B
-        b
-      },
-      (dev_a_internal.fire && dev_is_write && dev_addr_reg === CTRL) -> {
-        val b = Wire(new DmaCtrl)
-        b.enable := dev_a_internal.bits.data(0)
-        b.start  := dev_a_internal.bits.data(1)
-        b.abort  := dev_a_internal.bits.data(2)
         b
       }
     )

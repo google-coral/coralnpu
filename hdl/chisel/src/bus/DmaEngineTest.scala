@@ -234,6 +234,31 @@ class DmaEngineSpec extends AnyFreeSpec with ChiselSim {
         assert(dut.io.tl_device.d.bits.error.peek().litValue != 0)
       }
 
+      // CTRL write in the cycle a queued start is consumed
+      {
+        dut.reset.poke(true.B)
+        dut.clock.step()
+        dut.reset.poke(false.B)
+
+        val host = dut.io.tl_host
+        host.a.ready.poke(true.B)
+        csrWrite(dut.io.tl_device, dut.clock, 0x00.U, 0x03.U)
+        csrWrite(dut.io.tl_device, dut.clock, 0x00.U, 0x03.U) // queued
+
+        // Error response ends the first transfer, FSM is back in IDLE 3 cycles later
+        host.d.valid.poke(true.B)
+        host.d.bits.opcode.poke(TLULOpcodesD.AccessAckData.asUInt)
+        host.d.bits.error.poke(true.B)
+        dut.clock.step()
+        host.d.valid.poke(false.B)
+        dut.clock.step()
+        // Device queue adds a cycle, so the abort lands as the queued start is consumed
+        csrWrite(dut.io.tl_device, dut.clock, 0x00.U, 0x05.U)
+
+        val status = csrReadData(dut.io.tl_device, dut.clock, 0x04.U)
+        assert((status >> 4) == 5, s"Abort was dropped, STATUS 0x${status.toString(16)}")
+      }
+
       // Simple Mem-to-Mem Transfer
       {
         dut.reset.poke(true.B)
