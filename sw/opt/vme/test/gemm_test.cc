@@ -299,7 +299,7 @@ int main() {
       failures += TestRoundingTies(layout, with_zero_shift, {0, -1, 1});
     }
     for (int i = 0; i < 50; ++i) {
-      failures += TestDequantize(rng, layout, rng.Uniform(1, rows),
+      failures += TestDequantize(rng, layout, i < 10 ? 1 : rng.Uniform(1, rows),
                                  rng.Uniform(1, vme::LayoutCols(layout)), i % 2 == 0);
     }
   }

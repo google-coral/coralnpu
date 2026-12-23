@@ -226,17 +226,14 @@ void GemmBlock(Layout layout, const Lhs &lhs, int rows, const Rhs &rhs, int n0, 
 }
 
 void StoreBlock(Layout layout, int rows, int cols, int32_t *out, int out_stride) {
-  const RowPairs pairs = PairsOf(layout);
-  for (int c0 = 0; c0 < cols; c0 += 16) {
-    const size_t vl = __riscv_vsetvl_e32m4(std::min(16, cols - c0));
-    for (int base = 0; base < rows; base += 32) {
-      for (int a = base; a < std::min(rows, base + 16); a += pairs.step) {
-        const int b = a + pairs.distance;
-        vint32m4_t row_a, row_b;
-        ReadBlockRows(layout, c0, a, b, row_a, row_b);
-        __riscv_vse32_v_i32m4(out + a * out_stride + c0, row_a, vl);
-        __riscv_vse32_v_i32m4(out + b * out_stride + c0, row_b, b < rows ? vl : 0);
-      }
+  for (int c0 = 0; c0 < cols; c0 += 32) {
+    const size_t vl = std::min(32, cols - c0);
+    // Without columns past 16, right is not used but must come from an existing tile
+    const int right_c0 = vl > 16 ? c0 + 16 : c0;
+    for (int r = 0; r < rows; ++r) {
+      const vint32m8_t row =
+          ReadWideRow(BlockRowSelector(layout, r, c0), BlockRowSelector(layout, r, right_c0));
+      __riscv_vse32(out + r * out_stride + c0, row, vl);
     }
   }
 }

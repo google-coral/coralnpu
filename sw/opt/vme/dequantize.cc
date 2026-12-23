@@ -7,40 +7,27 @@
 
 namespace coralnpu_v2::opt::vme {
 
-namespace {
-
-// out = row * scale * row_scale + bias, vl values
-inline void DequantizeRow(vint32m4_t row, vfloat32m4_t scale, float row_scale, vfloat32m4_t bias,
-                          size_t vl, float *out) {
-  const vfloat32m4_t row_float = __riscv_vfcvt_f_x_v_f32m4(row, vl);
-  __riscv_vse32_v_f32m4(
-      out,
-      __riscv_vfmadd_vv_f32m4(row_float, __riscv_vfmul_vf_f32m4(scale, row_scale, vl), bias, vl),
-      vl);
-}
-
-}  // namespace
-
+// out = row * scale * row_scale + bias, 32 columns at a time
 void Dequantize(Layout layout, int rows, int cols, const float *row_scales,
                 const FloatChannelParams &params, int first_channel, float *out, int out_stride) {
-  const RowPairs pairs = PairsOf(layout);
-  for (int c0 = 0; c0 < cols; c0 += 16) {
-    const int c              = first_channel + c0;
-    const size_t vl          = __riscv_vsetvl_e32m4(std::min(16, cols - c0));
-    const vfloat32m4_t scale = __riscv_vle32_v_f32m4(params.scale + c, vl);
-    const vfloat32m4_t bias  = params.bias != nullptr ? __riscv_vle32_v_f32m4(params.bias + c, vl)
-                                                      : __riscv_vfmv_v_f_f32m4(0, vl);
-    for (int base = 0; base < rows; base += 32) {
-      for (int a = base; a < std::min(rows, base + 16); a += pairs.step) {
-        const int b         = a + pairs.distance;
-        const bool stored_b = b < rows;
-        vint32m4_t row_a, row_b;
-        ReadBlockRows(layout, c0, a, b, row_a, row_b);
-        DequantizeRow(row_a, scale, row_scales[a], bias, vl, out + a * out_stride + c0);
-        // row_scales ends at rows
-        DequantizeRow(row_b, scale, stored_b ? row_scales[b] : 0.0f, bias, stored_b ? vl : 0,
-                      out + b * out_stride + c0);
-      }
+  for (int c0 = 0; c0 < cols; c0 += 32) {
+    const size_t vl          = __riscv_vsetvl_e32m8(std::min(32, cols - c0));
+    const int channel        = first_channel + c0;
+    const vfloat32m8_t scale = __riscv_vle32_v_f32m8(params.scale + channel, vl);
+    const vfloat32m8_t bias  = params.bias != nullptr
+                                   ? __riscv_vle32_v_f32m8(params.bias + channel, vl)
+                                   : __riscv_vfmv_v_f_f32m8(0, vl);
+    // Without columns past 16, right is not used but must come from an existing tile
+    const int right_c0 = vl > 16 ? c0 + 16 : c0;
+    float row_scale    = row_scales[0];
+    for (int r = 0; r < rows; ++r) {
+      const vfloat32m8_t row = __riscv_vfcvt_f(
+          ReadWideRow(BlockRowSelector(layout, r, c0), BlockRowSelector(layout, r, right_c0)), vl);
+      const vfloat32m8_t scales = __riscv_vfmul(scale, row_scale, vl);
+      // Scalar loads wait for the vector stores before them, so the next one before this store
+      if (r + 1 < rows)
+        row_scale = row_scales[r + 1];
+      __riscv_vse32(out + r * out_stride + c0, __riscv_vfmadd(row, scales, bias, vl), vl);
     }
   }
 }
