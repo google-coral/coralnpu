@@ -52,10 +52,10 @@ void Logistic(int32_t input_zero_point, int32_t input_range_radius, int32_t inpu
   if (input_size <= 0)
     return;
 
-  // CoralNPU VLEN=128, SEW=8, LMUL=8 -> VLMAX=128.
-  size_t vlmax     = __riscv_vsetvlmax_e8m8();
-  vint8m8_t lut0_v = __riscv_vle8_v_i8m8(lut, vlmax);
-  vint8m8_t lut1_v = __riscv_vle8_v_i8m8(lut + 128, vlmax);
+  // Load each 128-byte half of the 256-entry LUT without reading past lut[256].
+  size_t half_vl   = __riscv_vsetvl_e8m8(128);
+  vint8m8_t lut0_v = __riscv_vle8_v_i8m8(lut, half_vl);
+  vint8m8_t lut1_v = __riscv_vle8_v_i8m8(lut + 128, half_vl);
 
   int i     = 0;
   int n_rem = input_size;
