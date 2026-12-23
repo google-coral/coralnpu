@@ -31,15 +31,26 @@ class DmaEngineSpec extends AnyFreeSpec with ChiselSim {
 
   // --- Device-port (CSR) TL-UL helpers ---
 
-  def csrWrite(tl: OpenTitanTileLink.Host2Device, clock: Clock, addr: UInt, data: UInt): Unit = {
+  // `inFlight` runs after the request is accepted, a cycle before the write takes effect
+  def csrWrite(
+    tl: OpenTitanTileLink.Host2Device,
+    clock: Clock,
+    addr: UInt,
+    data: UInt,
+    mask: Int = 0xf,
+    inFlight: () => Unit = () => ()
+  ): Unit = {
     tl.a.valid.poke(true.B)
-    tl.a.bits.opcode.poke(TLULOpcodesA.PutFullData.asUInt)
+    tl.a.bits.opcode.poke(
+      if (mask == 0xf) TLULOpcodesA.PutFullData.asUInt else TLULOpcodesA.PutPartialData.asUInt
+    )
     tl.a.bits.address.poke(addr)
     tl.a.bits.data.poke(data)
-    tl.a.bits.mask.poke(0xf.U)
+    tl.a.bits.mask.poke(mask.U)
     while (tl.a.ready.peek().litValue == 0) clock.step()
     clock.step()
     tl.a.valid.poke(false.B)
+    inFlight()
     while (tl.d.valid.peek().litValue == 0) clock.step()
     tl.d.ready.poke(true.B)
     clock.step()
@@ -206,6 +217,46 @@ class DmaEngineSpec extends AnyFreeSpec with ChiselSim {
         assert(status == 0)
       }
 
+      // Partial CSR writes only change enabled bytes
+      {
+        dut.reset.poke(true.B)
+        dut.clock.step()
+        dut.reset.poke(false.B)
+
+        def write(addr: UInt, data: UInt, mask: Int): Unit =
+          csrWrite(dut.io.tl_device, dut.clock, addr, data, mask)
+        def read(addr: UInt): BigInt = csrReadData(dut.io.tl_device, dut.clock, addr)
+
+        write(0x08.U, 0x11223344L.U, mask = 0xf)
+        for (
+          (mask, expected) <- Seq(
+            0x0 -> 0x11223344L,
+            0x1 -> 0x112233ddL,
+            0x4 -> 0x11bb33ddL,
+            0xa -> 0xaabbccddL
+          )
+        ) {
+          write(0x08.U, 0xaabbccddL.U, mask)
+          assert(read(0x08.U) == expected, s"DESC_ADDR after write with mask $mask")
+        }
+
+        // Without byte 0, CTRL neither changes enable nor starts or aborts
+        dut.io.tl_host.a.ready.poke(false.B)
+        write(0x00.U, 0x01.U, mask = 0x1)
+        for (mask <- Seq(0x0, 0x2, 0xe)) {
+          write(0x00.U, "hffffffff".U, mask)
+          write(0x00.U, 0x00.U, mask)
+          assert(read(0x00.U) == 0x1, s"CTRL after write with mask $mask")
+          assert(read(0x04.U) == 0x0, s"STATUS after write with mask $mask")
+        }
+        write(0x00.U, 0x03.U, mask = 0x1)
+        assert(read(0x04.U) == 0x1, "Byte 0 starts a transfer")
+        write(0x00.U, "hffffffff".U, mask = 0xe)
+        assert(read(0x04.U) == 0x1, "Running transfer is not aborted")
+        write(0x00.U, 0x05.U, mask = 0x1)
+        assert(read(0x04.U) == 0x55, "Byte 0 aborts a transfer")
+      }
+
       // CSR Error on Invalid Address
       {
         dut.reset.poke(true.B)
@@ -232,6 +283,31 @@ class DmaEngineSpec extends AnyFreeSpec with ChiselSim {
         dut.io.tl_device.a.valid.poke(false.B)
         while (dut.io.tl_device.d.valid.peek().litValue == 0) dut.clock.step()
         assert(dut.io.tl_device.d.bits.error.peek().litValue != 0)
+      }
+
+      // CTRL write in the cycle a queued start is consumed
+      {
+        dut.reset.poke(true.B)
+        dut.clock.step()
+        dut.reset.poke(false.B)
+
+        val host = dut.io.tl_host
+        host.a.ready.poke(true.B)
+        csrWrite(dut.io.tl_device, dut.clock, 0x00.U, 0x03.U)
+        csrWrite(dut.io.tl_device, dut.clock, 0x00.U, 0x03.U) // queued
+
+        // Error response ends the first transfer, FSM is back in IDLE 3 cycles later
+        host.d.valid.poke(true.B)
+        host.d.bits.opcode.poke(TLULOpcodesD.AccessAckData.asUInt)
+        host.d.bits.error.poke(true.B)
+        dut.clock.step()
+        host.d.valid.poke(false.B)
+        dut.clock.step()
+        // Device queue adds a cycle, so the abort lands as the queued start is consumed
+        csrWrite(dut.io.tl_device, dut.clock, 0x00.U, 0x05.U)
+
+        val status = csrReadData(dut.io.tl_device, dut.clock, 0x04.U)
+        assert((status >> 4) == 5, s"Abort was dropped, STATUS 0x${status.toString(16)}")
       }
 
       // Simple Mem-to-Mem Transfer
@@ -350,38 +426,86 @@ class DmaEngineSpec extends AnyFreeSpec with ChiselSim {
         assert((status & 0x2) != 0, "STATUS.done should be set")
       }
 
-      // Abort Transfer
+      // Abort while the request is stalled on the host port, then run a queued start
       {
         dut.reset.poke(true.B)
         dut.clock.step()
         dut.reset.poke(false.B)
 
         val mem = scala.collection.mutable.Map[Long, Byte]()
+        memWrite32(mem, 0x1000L, 0xdeadbeefL)
+        buildDescriptor(mem, 0x2000L, 0x1000L, 0x3000L, xferLen = 4)
 
-        for (i <- 0 until 64) mem(0x1000L + i) = i.toByte
-        buildDescriptor(mem, 0x2000L, 0x1000L, 0x3000L, xferLen = 64, xferWidth = 2)
+        def write(data: UInt): Unit = csrWrite(dut.io.tl_device, dut.clock, 0x00.U, data)
+        def status(): BigInt        = csrReadData(dut.io.tl_device, dut.clock, 0x04.U)
 
-        csrWrite(dut.io.tl_device, dut.clock, 0x08.U, 0x2000.U)
-        csrWrite(dut.io.tl_device, dut.clock, 0x00.U, 0x03.U)
-
-        // Let DMA start but don't service host port — it will be stuck waiting for A.ready
         dut.io.tl_host.a.ready.poke(false.B)
+        csrWrite(dut.io.tl_device, dut.clock, 0x08.U, 0x2000.U)
+        write(0x03.U)
         dut.clock.step(5)
 
-        // Abort
-        csrWrite(dut.io.tl_device, dut.clock, 0x00.U, 0x05.U) // enable=1, abort=1
+        write(0x05.U) // enable=1, abort=1
+        assert(status() == 0x55, "Busy with abort error while a request is outstanding")
+        assert(dut.io.tl_host.a.valid.peek().litToBoolean, "Held request must stay valid")
 
+        write(0x03.U)
+        assert(status() == 0x01, "Pending start hides the aborted transfer")
+        write(0x05.U)
+        assert(status() == 0x55, "Second abort cancels the pending start")
+
+        write(0x03.U)
+        runDmaWithMemory(dut, mem, maxCycles = 100)
+        assert(status() == 0x02, "Pending start runs once drained")
+        assert(memRead32(mem, 0x3000L) == 0xdeadbeefL)
+
+        write(0x05.U)
+        assert(status() == 0x56, "Abort while idle is done at once")
+      }
+
+      // Abort while waiting for a response, which arrives later or as the abort takes effect
+      for (sameCycle <- Seq(false, true)) {
+        dut.reset.poke(true.B)
+        dut.clock.step()
+        dut.reset.poke(false.B)
+
+        val mem = scala.collection.mutable.Map[Long, Byte]()
+        memWrite32(mem, 0x1000L, 0xdeadbeefL)
+        buildDescriptor(mem, 0x2000L, 0x1000L, 0x3000L, xferLen = 4)
+
+        def write(data: UInt, inFlight: () => Unit = () => ()): Unit =
+          csrWrite(dut.io.tl_device, dut.clock, 0x00.U, data, inFlight = inFlight)
+        def status(): BigInt = csrReadData(dut.io.tl_device, dut.clock, 0x04.U)
+
+        // Error response, must not replace the abort code
+        def respond(): Unit = {
+          dut.io.tl_host.d.valid.poke(true.B)
+          dut.io.tl_host.d.bits.opcode.poke(TLULOpcodesD.AccessAckData.asUInt)
+          dut.io.tl_host.d.bits.error.poke(true.B)
+          dut.clock.step()
+          dut.io.tl_host.d.valid.poke(false.B)
+          // Response takes a cycle through the host queue, then one in DONE
+          dut.clock.step(2)
+        }
+
+        dut.io.tl_host.a.ready.poke(true.B)
+        csrWrite(dut.io.tl_device, dut.clock, 0x08.U, 0x2000.U)
+        write(0x03.U)
         dut.clock.step(5)
 
-        val status = csrReadData(dut.io.tl_device, dut.clock, 0x04.U)
-        assert(
-          (status & 0x4) != 0,
-          s"STATUS.error should be set after abort, got 0x${status.toString(16)}"
-        )
-        assert(
-          (status & 0x1) == 0,
-          s"STATUS.busy should be clear after abort, got 0x${status.toString(16)}"
-        )
+        if (sameCycle) {
+          write(0x05.U, inFlight = () => respond())
+        } else {
+          write(0x05.U)
+          assert(status() == 0x55, "Busy until the response arrives")
+          respond()
+        }
+        assert(status() == 0x56, s"Done with abort error, sameCycle $sameCycle")
+
+        // Next transfer gets its own responses
+        write(0x03.U)
+        runDmaWithMemory(dut, mem, maxCycles = 100)
+        assert(status() == 0x02)
+        assert(memRead32(mem, 0x3000L) == 0xdeadbeefL)
       }
     }
   }

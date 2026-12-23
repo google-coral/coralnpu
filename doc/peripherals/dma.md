@@ -51,6 +51,9 @@ Base address: `0x40050000` (4 KB region, after I2C at `0x40040000`)
 | `0x0C` | CUR_DESC | RO | [31:0] | Address of currently executing descriptor |
 | `0x10` | XFER_REMAIN | RO | [23:0] | Bytes remaining in current transfer |
 
+Partial writes only change the enabled bytes, a CTRL write without byte 0 has
+no effect.
+
 ### Programming Sequence
 
 ```text
@@ -171,9 +174,14 @@ IDLE ──[start]──► FETCH_DESC_0 ──[d.fire]──► FETCH_DESC_1 �
 - **XFER_WRITE_RESP**: On D ack, updates addresses (unless fixed) and remaining
   length. If remaining > 0, loop to POLL_CHECK. If remaining == 0 and
   `next_desc != 0`, go to FETCH_DESC_0. Otherwise DONE.
+- **DRAIN**: After an abort, waits for the response to the outstanding request
+  and discards it, then DONE.
 - **DONE**: Sets `STATUS.done`, returns to IDLE.
 
-Abort from any state transitions to IDLE with error flag set.
+Abort from any state sets the error flag and transitions to DRAIN if a request
+is outstanding, otherwise to DONE. `STATUS.busy` stays set until DONE.
+A start written while the engine is busy or draining stays pending until IDLE,
+STATUS then reads as busy without done or error.
 TL-UL D channel error transitions to DONE with error code.
 
 ## TileLink Host Interface
