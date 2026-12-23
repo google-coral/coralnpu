@@ -1861,7 +1861,8 @@ class LsuSuperSlot(p: Parameters) extends Module {
   val faultQueue = Module(new Queue(UInt(p.lsuSlotTxidWidth.W), entries = 1, pipe = true))
 
   val isBlocked = state.faulted || newFault
-  val txFire    = txOutgoing.valid && (io.busReq.ready || isBlocked)
+  // Blocked transactions wait for faultQueue, cells of a lost one would never complete
+  val txFire = txOutgoing.valid && Mux(isBlocked, faultQueue.io.enq.ready, io.busReq.ready)
 
   faultQueue.io.enq.valid := txOutgoing.valid && isBlocked
   faultQueue.io.enq.bits  := txOutgoing.bits.txid

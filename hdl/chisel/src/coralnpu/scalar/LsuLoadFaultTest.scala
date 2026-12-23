@@ -18,6 +18,7 @@ import bus.TLULOpcodesD
 import chisel3._
 import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.freespec.AnyFreeSpec
+import scala.collection.mutable
 
 class LsuLoadFaultSpec extends AnyFreeSpec with ChiselSim {
   private def initDut(dut: LsuV3, p: Parameters): Unit = {
@@ -57,6 +58,97 @@ class LsuLoadFaultSpec extends AnyFreeSpec with ChiselSim {
       guard += 1
     }
     dut.io.active.expect(false.B)
+  }
+
+  /** Runs one e32, m8 vector access and checks that it completes with the right trap or vl.
+    *
+    * Unit-stride loads are fault-only-first. Requests are answered in order, `latency` cycles after
+    * they are accepted, and only transaction `faultIdx` returns an error.
+    */
+  private def runVectorFault(dut: LsuV3, op: LsuOp.Type, latency: Int, faultIdx: Int): Unit = {
+    val store = op == LsuOp.VSTORE_STRIDED
+    val req   = dut.io.req(0)
+    req.bits.store.poke(store.B)
+    req.bits.op.poke(op)
+    req.bits.elemWidth.get.poke("b110".U)
+    req.bits.nfields.get.poke(0.U)
+    // umop for unit-stride, nonzero rs2 for strided
+    req.bits.bit24To20.get.poke("b10000".U)
+    req.bits.vm.get.poke(true.B)
+    req.bits.vstartCleared.get.poke(true.B)
+    dut.io.busPort.addr(0).poke(0xa0000000L.U)
+    dut.io.busPort.data(0).poke(16.U)
+    val rvvState = dut.io.rvvState.get
+    rvvState.valid.poke(true.B)
+    rvvState.bits.vl.poke(32.U)
+    rvvState.bits.sew.poke("b010".U)
+    rvvState.bits.lmul.poke(3.U)
+    rvvState.bits.lmul_orig.poke(3.U)
+    val storeData = dut.io.rvv2lsu.get(0)
+    storeData.valid.poke(store.B)
+    storeData.bits.vregfile.valid.poke(store.B)
+    storeData.bits.mask.valid.poke(store.B)
+    storeData.bits.mask.bits.poke(0xffff.U)
+    dut.io.lsu2rvv.get(0).ready.poke(true.B)
+
+    req.valid.poke(true.B)
+    dut.clock.step()
+    req.valid.poke(false.B)
+
+    val responses = mutable.Queue[(Int, UInt, Boolean)]() // (cycle, source, error)
+    var vl        = 32
+    var requests  = 0
+    var trapped   = false
+    var cycle     = 0
+    while (cycle < 300 && dut.io.active.peek().litToBoolean) {
+      // A trap retires after the fault and flushes the LSU
+      dut.io.pipelineFlush.poke(trapped.B)
+      val response = responses.headOption.filter(_._1 <= cycle)
+      dut.io.tlul.d.valid.poke(response.isDefined.B)
+      response.foreach { case (_, source, error) =>
+        responses.dequeue()
+        dut.io.tlul.d.bits.source.poke(source)
+        dut.io.tlul.d.bits.error.poke(error.B)
+      }
+      if (dut.io.tlul.a.valid.peek().litToBoolean) {
+        val source = dut.io.tlul.a.bits.source.peek()
+        responses.enqueue((cycle + latency, source, requests == faultIdx))
+        requests += 1
+      }
+      trapped = trapped || dut.io.fault.valid.peek().litToBoolean
+      if (dut.io.vlUpdate.get.valid.peek().litToBoolean) {
+        vl = dut.io.vlUpdate.get.bits.peek().litValue.toInt
+      }
+      dut.clock.step()
+      cycle += 1
+    }
+    dut.io.tlul.d.valid.poke(false.B)
+    dut.io.pipelineFlush.poke(false.B)
+
+    val clue     = s"op=$op latency=$latency faultIdx=$faultIdx"
+    val trimsVl  = op == LsuOp.VLOAD_UNIT && faultIdx > 0
+    val expected = if (trimsVl) 4 * faultIdx else 32
+    assert(!dut.io.active.peek().litToBoolean, s"LSU never went idle, $clue")
+    assert(trapped == !trimsVl, clue)
+    assert(vl == expected, clue)
+  }
+
+  "LsuV3 completes vector accesses whose bus error arrives before all requests are sent" in {
+    val p = new Parameters()
+    p.enableRvv = true
+    p.lsuDataBits = 128
+
+    simulate(new LsuV3(p)) { dut =>
+      initDut(dut, p)
+      dut.clock.step()
+
+      // Unit-stride has 8 transactions, strided has 32. Latency 12 uses up all transaction IDs
+      for {
+        op       <- Seq(LsuOp.VLOAD_UNIT, LsuOp.VLOAD_STRIDED, LsuOp.VSTORE_STRIDED)
+        latency  <- Seq(1, 2, 4, 12)
+        faultIdx <- Seq(0, 1, 3, 7)
+      } runVectorFault(dut, op, latency, faultIdx)
+    }
   }
 
   "LsuV3 marks scalar and float writebacks faulted after a TL-UL bus error" in {
