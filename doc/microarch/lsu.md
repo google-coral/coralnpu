@@ -173,7 +173,7 @@ Memory faults (DTCM access violation, ITCM write violation, or external bus slav
 | `io.queueCapacity`| Output | `UInt(3.W)` | Available capacity in the circular reservation station. |
 | `io.pipelineFlush`| Input | `Bool` | Global pipeline flush signal from branch/trap unit. |
 | `io.active` | Output | `Bool` | High if LSU has queued or executing instructions. |
-| `io.storeComplete`| Output | `Valid(UInt(32.W))` | Pulses with PC when a store instruction fully commits. |
+| `io.storeComplete`| Output | `Valid(UInt(32.W))` | Pulses with PC when a store instruction fully commits, unless a trap has flushed it. |
 
 ### Memory Bus Interfaces
 

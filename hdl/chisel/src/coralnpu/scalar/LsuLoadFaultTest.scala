@@ -151,6 +151,43 @@ class LsuLoadFaultSpec extends AnyFreeSpec with ChiselSim {
     }
   }
 
+  "LsuV3 reports finished stores, except those that a trap has flushed" in {
+    val p = new Parameters()
+
+    simulate(new LsuV3(p)) { dut =>
+      initDut(dut, p)
+      dut.clock.step()
+
+      for (flushed <- Seq(false, true)) {
+        dut.io.req(0).valid.poke(true.B)
+        dut.io.req(0).bits.store.poke(true.B)
+        dut.io.req(0).bits.op.poke(LsuOp.SW)
+        dut.io.req(0).bits.pc.poke(0x100.U)
+        dut.io.busPort.addr(0).poke(0xa0000000L.U)
+        dut.clock.step()
+        dut.io.req(0).valid.poke(false.B)
+        while (!dut.io.tlul.a.valid.peek().litToBoolean) dut.clock.step()
+        val source = dut.io.tlul.a.bits.source.peek()
+        dut.clock.step()
+
+        // The store is on the bus already, so it finishes also after the flush
+        dut.io.pipelineFlush.poke(flushed.B)
+        dut.clock.step()
+        dut.io.pipelineFlush.poke(false.B)
+
+        dut.io.tlul.d.valid.poke(true.B)
+        dut.io.tlul.d.bits.source.poke(source)
+        var completed = false
+        while (dut.io.active.peek().litToBoolean) {
+          completed = completed || dut.io.storeComplete.valid.peek().litToBoolean
+          dut.clock.step()
+          dut.io.tlul.d.valid.poke(false.B)
+        }
+        assert(completed == !flushed, s"flushed=$flushed")
+      }
+    }
+  }
+
   "LsuV3 marks scalar and float writebacks faulted after a TL-UL bus error" in {
     val p = new Parameters()
     p.enableFloat = true

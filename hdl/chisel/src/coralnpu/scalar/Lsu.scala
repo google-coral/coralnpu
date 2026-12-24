@@ -2227,7 +2227,9 @@ class LsuV3(p: Parameters) extends Lsu(p) {
 
   // status reporting
   io.active := rs.io.nEnqueued > 0.U || !slotsIdle || flushCmd.valid || isFaulted || isFlushing
-  io.storeComplete := MakeValid(slot.io.storeComplete, slot.io.pc)
+  // Stores finishing after a flush have no entry in the retirement buffer
+  // Prevent it from completing a newer store at the same PC
+  io.storeComplete := MakeValid(slot.io.storeComplete && !isFlushing, slot.io.pc)
 
   io.flush.valid  := flushCmd.valid
   io.flush.pcNext := flushCmd.bits.pcNext
