@@ -216,7 +216,7 @@ def write_ooc_synth_tcl(
             "set _muxf [get_cells -quiet -hierarchical -filter "
             "{REF_NAME =~ MUXF* && NAME !~ *u_zvt_rs*}]\n"
             "if {[llength $_muxf] > 0} {\n"
-            "    puts \"INFO: [OOC] Remapping [llength $_muxf] MUXF* cells...\"\n"
+            "    puts \"INFO: \\[OOC\\] Remapping [llength $_muxf] MUXF* cells...\"\n"
             "    set_property MUXF_REMAP 1 $_muxf\n"
             "    opt_design -muxf_remap\n"
             "}\n"
@@ -267,10 +267,10 @@ def write_link_tcl(link_path: Path, results: list[OocBlockResult]) -> None:
             f"set _cells [get_cells -quiet -hierarchical -filter "
             f"{{IS_BLACKBOX == 1 && (REF_NAME == {res.module} || ORIG_REF_NAME == {res.module})}}]",
             f"if {{[llength $_cells] == 0}} {{",
-            f"    puts \"WARNING: [OOCLink] No black-box instance found for module '{res.module}'.\"",
+            f"    puts \"WARNING: \\[OOCLink\\] No black-box instance found for module '{res.module}'.\"",
             f"}} else {{",
             f"    foreach _c $_cells {{",
-            f"        puts \"INFO: [OOCLink] Binding {res.module} ({res.cache_key}) -> $_c\"",
+            f"        puts \"INFO: \\[OOCLink\\] Binding {res.module} ({res.cache_key}) -> $_c\"",
             f"        read_checkpoint -cell $_c {q(res.dcp_path)}",
             f"    }}",
             f"}}",

@@ -104,6 +104,8 @@ class OocBuildManagerTest(unittest.TestCase):
             self.assertTrue((out_dir / "SCore_bb.sv").is_file())
             link_tcl = (out_dir / "link_ooc_blocks.tcl").read_text()
             self.assertIn("read_checkpoint -cell $_c", link_tcl)
+            # Tcl runs unescaped brackets as commands
+            self.assertIn(r"INFO: \[OOCLink\]", link_tcl)
             self.assertIn("RvvCore", link_tcl)
             self.assertIn("SCore", link_tcl)
 
