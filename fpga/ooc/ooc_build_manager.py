@@ -245,6 +245,7 @@ def write_ooc_synth_tcl(
         f"-mode out_of_context -directive {q(directive)} "
         f"-flatten_hierarchy rebuilt",
         remap_block.rstrip(),
+        f"rename_ref -prefix_all {module_name}_",
         f"report_utilization -file {q(str((rpt_dir / f'{module_name}_util.rpt').resolve()))}",
         f"write_checkpoint -force {q(str(out_dcp.resolve()) + '.tmp')}",
         f"file rename -force {q(str(out_dcp.resolve()) + '.tmp')} {q(str(out_dcp.resolve()))}",
