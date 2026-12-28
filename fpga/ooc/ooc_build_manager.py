@@ -197,17 +197,13 @@ def write_ooc_synth_tcl(
     clk_candidates = " ".join(
         c.strip() for c in clock_port.split(",") if c.strip()
     )
+    # XDCs do not allow control flow, they are silently ignored instead
+    # Ignore candidate ports missing from the block
     xdc_path.write_text(
         f"# Auto-generated OOC clock constraint for {module_name}\n"
-        f"set _clk_ports [list]\n"
-        f"foreach _cname [list {clk_candidates}] {{\n"
-        f"    set _p [get_ports -quiet $_cname]\n"
-        f"    if {{[llength $_p] > 0}} {{ lappend _clk_ports [lindex $_p 0]; break }}\n"
-        f"}}\n"
-        f"if {{[llength $_clk_ports] > 0}} {{\n"
-        f"    create_clock -period {period_ns:.3f} -name ooc_clk "
-        f"-waveform {{0 {half_ns:.3f}}} $_clk_ports\n"
-        f"}}\n"
+        f"create_clock -period {period_ns:.3f} -name ooc_clk "
+        f"-waveform {{0 {half_ns:.3f}}} "
+        f"[get_ports -quiet {{{clk_candidates}}}]\n"
     )
 
     sv_list = " ".join(q(str(p.resolve())) for p in sv_files)

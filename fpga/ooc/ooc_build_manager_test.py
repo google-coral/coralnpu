@@ -178,6 +178,30 @@ class OocBuildManagerTest(unittest.TestCase):
                     m2["blocks"][0]["cache_key"], by_mod["SCore"]["cache_key"]
                 )
 
+    def test_clock_constraint_has_no_control_flow(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            sv = tmp_dir / "subsys.sv"
+            cache_dir = tmp_dir / "cache"
+            sv.write_text(SAMPLE_SV)
+
+            rc = ooc_build_manager.main([
+                "--sv",
+                str(sv),
+                "--block",
+                "SCore",
+                "--out-dir",
+                str(tmp_dir / "out"),
+                "--cache-dir",
+                str(cache_dir),
+                "--dry-run",
+            ])
+            self.assertEqual(rc, 0)
+            xdc = next(cache_dir.glob("work_SCore_*/SCore_ooc.xdc")
+                       ).read_text()
+            self.assertIn("[get_ports -quiet {clock clk ", xdc)
+            self.assertNotRegex(xdc, r"(?m)^\s*(foreach|if|set)\b")
+
     def test_fails_when_requested_block_missing(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_dir = Path(tmp)
