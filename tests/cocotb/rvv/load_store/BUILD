@@ -155,6 +155,10 @@ template_rule(
             "srcs": ["load32_index8.cc"],
             "hdrs": ["rvv_lsu_test_utils.h"],
         },
+        "load32_index16_shared_row": {
+            "srcs": ["load32_index16_shared_row.cc"],
+            "hdrs": ["rvv_lsu_test_utils.h"],
+        },
         "load32_index32_seg": {
             "srcs": ["load32_index32_seg.cc"],
             "hdrs": ["rvv_lsu_test_utils.h"],
@@ -264,6 +268,7 @@ filegroup(
         ":load16_stride4_m1_partial.elf",
         ":load16_stride4_mf2.elf",
         ":load32_index16_seg.elf",
+        ":load32_index16_shared_row.elf",
         ":load32_index32_seg.elf",
         ":load32_index8.elf",
         ":load32_index8_seg.elf",

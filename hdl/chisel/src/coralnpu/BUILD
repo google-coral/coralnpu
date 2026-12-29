@@ -354,13 +354,14 @@ chisel_test(
 
 chisel_test(
     name = "coralnpu_lsu_tests",
-    size = "medium",
+    size = "large",
     srcs = [
         "scalar/LsuLoadFaultTest.scala",
         "scalar/LsuTest.scala",
     ],
     deps = [
         ":coralnpu_base",
+        ":coralnpu_rvv",
         ":coralnpu_scalar",
         "//hdl/chisel/src/bus",
         "//hdl/chisel/src/common:testing",

@@ -183,7 +183,7 @@
     <rect x="0" y="0" width="430" height="80" rx="5" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
     <text x="12" y="16" fill="#334155" font-size="10" font-weight="700">Cell State Machine Transitions:</text>
     <text x="12" y="31" fill="#64748b" font-size="8.5"><tspan fill="#0284c7" font-weight="600">W_DATA</tspan> ──(index/data)──► <tspan fill="#16a34a" font-weight="600">W_START</tspan> ──(bus tx fires)──► <tspan fill="#ca8a04" font-weight="600">W_RESP</tspan></text>
-    <text x="12" y="45" fill="#64748b" font-size="8.5"><tspan fill="#ca8a04" font-weight="600">W_RESP</tspan> ──(resp/snoop)──► <tspan fill="#9333ea" font-weight="600">W_WB</tspan> ──(stream/scalar wb)──► <tspan fill="#475569" font-weight="600">DONE</tspan></text>
+    <text x="12" y="45" fill="#64748b" font-size="8.5"><tspan fill="#ca8a04" font-weight="600">W_RESP</tspan> ──(bus resp)──► <tspan fill="#9333ea" font-weight="600">W_WB</tspan> ──(stream/scalar wb)──► <tspan fill="#475569" font-weight="600">DONE</tspan></text>
     <text x="12" y="60" fill="#b45309" font-size="8">• Prestart [0, start) &amp; Tail [end, unreach) are inactive: init directly to <tspan font-weight="600">W_WB</tspan></text>
     <text x="12" y="72" fill="#e11d48" font-size="8">• Masked-off elements (mask=0) bypass directly from W_DATA to W_WB</text>
   </g>
@@ -220,8 +220,8 @@
     <text x="12" y="46" fill="#475569" font-size="8.5">• Unit-stride &amp; strided accesses</text>
     <text x="12" y="60" fill="#475569" font-size="8.5">• Unconstrained 0-stride (rs2=x0)</text>
     <text x="12" y="74" fill="#475569" font-size="8.5">• Unordered indexed (V*_UINDEXED)</text>
-    <text x="12" y="92" fill="#d97706" font-size="9" font-weight="600">★ Full-Row Response Snooping</text>
-    <text x="12" y="104" fill="#d97706" font-size="8">Reads satisfy matching cells instantly</text>
+    <text x="12" y="92" fill="#d97706" font-size="9" font-weight="600">★ Full-Row Reads</text>
+    <text x="12" y="104" fill="#d97706" font-size="8">One read starts all cells of its row</text>
 
     <!-- Strict Mode -->
     <rect x="220" y="0" width="210" height="114" rx="5" fill="#ffffff" stroke="#cbd5e1" stroke-width="1"/>
@@ -231,7 +231,7 @@
     <text x="232" y="60" fill="#475569" font-size="8.5">• Serializes overlapping row bytes</text>
     <text x="232" y="74" fill="#475569" font-size="8.5">• Enforces RVV element order</text>
     <text x="232" y="92" fill="#9f1239" font-size="9" font-weight="600">Strict Serial Execution:</text>
-    <text x="232" y="104" fill="#64748b" font-size="8">No response snooping · Sequential txs</text>
+    <text x="232" y="104" fill="#64748b" font-size="8">Sequential txs</text>
   </g>
 
   <!-- Sub-block 4: Writeback Control & Streaming -->
@@ -350,9 +350,9 @@
   <path d="M 965 540 L 1025 180" stroke="#059669" stroke-width="2.5" fill="none" marker-end="url(#arrow-emerald)"/>
   <text x="995" y="401" fill="#059669" font-size="9" font-weight="700" text-anchor="middle" transform="rotate(-80.5 995 401)">busReq</text>
 
-  <!-- Response Snooping Loop (Col 4 back to Col 3) -->
+  <!-- Responses (Col 4 back to Col 3) -->
   <path d="M 1025 330 L 980 330 L 980 230 L 965 230" stroke="#d97706" stroke-width="2" stroke-dasharray="5,3" fill="none" marker-end="url(#arrow-amber)"/>
-  <text x="993" y="280" fill="#d97706" font-size="8.5" font-weight="700" text-anchor="middle" transform="rotate(-90 993 280)">busResp &amp; Snoop</text>
+  <text x="993" y="280" fill="#d97706" font-size="8.5" font-weight="700" text-anchor="middle" transform="rotate(-90 993 280)">busResp</text>
 
   <!-- SuperSlot to Writeback Outputs -->
   <!-- Integer Writeback -->

@@ -949,9 +949,9 @@ package coralnpu_cosim_checker_pkg;
 
         // In LsuSuperSlot (Lsu.scala), bus_req_wmask on reads is driven from the
         // active byte cells in the 16-cell scheduling window (bundle.reduce(_ | _)).
-        // For multi-window vector loads (>16 cells), subsequent cells targeting the
-        // same 16-byte row snoop the full 128-bit read response without re-requesting,
-        // so rtl_rmask is a non-empty subset of mpact_rmask/spike_rmask while all
+        // For multi-window vector loads (>16 cells), cells beyond the window that wait
+        // for the same 16-byte row start with this request and take their bytes from its
+        // response, so rtl_rmask is a non-empty subset of mpact_rmask/spike_rmask while all
         // architecturally read bytes in the 128-bit row are checked in rtl_rdata_masked.
         rtl_eq_mpact = (rtl_addr == mpact_addr) && (rtl_rmask != 16'h0) &&
                        ((rtl_rmask & ~mpact_rmask) == 16'h0) &&
