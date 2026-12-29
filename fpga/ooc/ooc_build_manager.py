@@ -148,7 +148,7 @@ def compute_cache_key(
     """Computes a deterministic 16-hex-char SHA-256 key for an OOC block."""
     h = hashlib.sha256()
     meta = {
-        "schema": "coralnpu-ooc-v1",
+        "schema": "coralnpu-ooc-v2",
         "module": module_name,
         "part": part,
         "profile": profile,
@@ -197,17 +197,13 @@ def write_ooc_synth_tcl(
     clk_candidates = " ".join(
         c.strip() for c in clock_port.split(",") if c.strip()
     )
+    # XDCs do not allow control flow, they are silently ignored instead
+    # Ignore candidate ports missing from the block
     xdc_path.write_text(
         f"# Auto-generated OOC clock constraint for {module_name}\n"
-        f"set _clk_ports [list]\n"
-        f"foreach _cname [list {clk_candidates}] {{\n"
-        f"    set _p [get_ports -quiet $_cname]\n"
-        f"    if {{[llength $_p] > 0}} {{ lappend _clk_ports [lindex $_p 0]; break }}\n"
-        f"}}\n"
-        f"if {{[llength $_clk_ports] > 0}} {{\n"
-        f"    create_clock -period {period_ns:.3f} -name ooc_clk "
-        f"-waveform {{0 {half_ns:.3f}}} $_clk_ports\n"
-        f"}}\n"
+        f"create_clock -period {period_ns:.3f} -name ooc_clk "
+        f"-waveform {{0 {half_ns:.3f}}} "
+        f"[get_ports -quiet {{{clk_candidates}}}]\n"
     )
 
     sv_list = " ".join(q(str(p.resolve())) for p in sv_files)
@@ -220,7 +216,7 @@ def write_ooc_synth_tcl(
             "set _muxf [get_cells -quiet -hierarchical -filter "
             "{REF_NAME =~ MUXF* && NAME !~ *u_zvt_rs*}]\n"
             "if {[llength $_muxf] > 0} {\n"
-            "    puts \"INFO: [OOC] Remapping [llength $_muxf] MUXF* cells...\"\n"
+            "    puts \"INFO: \\[OOC\\] Remapping [llength $_muxf] MUXF* cells...\"\n"
             "    set_property MUXF_REMAP 1 $_muxf\n"
             "    opt_design -muxf_remap\n"
             "}\n"
@@ -249,6 +245,7 @@ def write_ooc_synth_tcl(
         f"-mode out_of_context -directive {q(directive)} "
         f"-flatten_hierarchy rebuilt",
         remap_block.rstrip(),
+        f"rename_ref -prefix_all {module_name}_",
         f"report_utilization -file {q(str((rpt_dir / f'{module_name}_util.rpt').resolve()))}",
         f"write_checkpoint -force {q(str(out_dcp.resolve()) + '.tmp')}",
         f"file rename -force {q(str(out_dcp.resolve()) + '.tmp')} {q(str(out_dcp.resolve()))}",
@@ -271,10 +268,10 @@ def write_link_tcl(link_path: Path, results: list[OocBlockResult]) -> None:
             f"set _cells [get_cells -quiet -hierarchical -filter "
             f"{{IS_BLACKBOX == 1 && (REF_NAME == {res.module} || ORIG_REF_NAME == {res.module})}}]",
             f"if {{[llength $_cells] == 0}} {{",
-            f"    puts \"WARNING: [OOCLink] No black-box instance found for module '{res.module}'.\"",
+            f"    puts \"WARNING: \\[OOCLink\\] No black-box instance found for module '{res.module}'.\"",
             f"}} else {{",
             f"    foreach _c $_cells {{",
-            f"        puts \"INFO: [OOCLink] Binding {res.module} ({res.cache_key}) -> $_c\"",
+            f"        puts \"INFO: \\[OOCLink\\] Binding {res.module} ({res.cache_key}) -> $_c\"",
             f"        read_checkpoint -cell $_c {q(res.dcp_path)}",
             f"    }}",
             f"}}",
