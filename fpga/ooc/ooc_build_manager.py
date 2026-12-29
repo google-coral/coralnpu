@@ -148,7 +148,7 @@ def compute_cache_key(
     """Computes a deterministic 16-hex-char SHA-256 key for an OOC block."""
     h = hashlib.sha256()
     meta = {
-        "schema": "coralnpu-ooc-v1",
+        "schema": "coralnpu-ooc-v2",
         "module": module_name,
         "part": part,
         "profile": profile,
