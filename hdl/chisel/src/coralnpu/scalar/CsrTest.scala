@@ -18,13 +18,23 @@ import chisel3._
 import chisel3.simulator.scalatest.ChiselSim
 import org.scalatest.freespec.AnyFreeSpec
 
+class CsrPmuHarness(p: Parameters) extends Module {
+  val csr      = Module(new Csr(p))
+  val pmu      = Module(new HartPmu(p))
+  val io       = IO(chiselTypeOf(csr.io))
+  val counters = IO(Input(new HartPmuEvents(p)))
+  csr.io <> io
+  csr.pmu <> pmu.io.csr
+  pmu.io.events := counters
+}
+
 class CsrSpec extends AnyFreeSpec with ChiselSim {
   val p = new Parameters
   p.enableFloat = true
   p.enableRvv = true
   p.enableVerification = true
 
-  def initDut(dut: Csr): Unit = {
+  def initDut(dut: CsrPmuHarness): Unit = {
     for (i <- 0 until p.csrInCount) {
       dut.io.csr.in.value(i).poke(0.U)
     }
@@ -39,7 +49,7 @@ class CsrSpec extends AnyFreeSpec with ChiselSim {
     dut.io.bru.in.mtval.bits.poke(0.U)
     dut.io.bru.in.halt.poke(false.B)
     dut.io.bru.in.fault.poke(false.B)
-    dut.io.counters.nRetired.poke(0.U)
+    dut.counters.nRetired.poke(0.U)
     dut.io.dm.debug_req.poke(false.B)
     dut.io.dm.resume_req.poke(false.B)
     dut.io.dm.current_pc.poke(0.U)
@@ -66,8 +76,30 @@ class CsrSpec extends AnyFreeSpec with ChiselSim {
     dut.io.rs1.data.poke(0.U)
   }
 
+  // Reads use rs1=x0, writes return legalized trace data
+  def accessCsr(
+    dut: CsrPmuHarness,
+    address: CsrAddress.Type,
+    value: Option[BigInt] = None,
+    op: CsrOp.Type = CsrOp.CSRRW
+  ): BigInt = {
+    dut.io.req.valid.poke(true.B)
+    dut.io.req.bits.index.poke(address.litValue.U)
+    dut.io.req.bits.op.poke(if (value.isDefined) op else CsrOp.CSRRS)
+    dut.io.req.bits.rs1.poke((if (value.isDefined) 5 else 0).U)
+    dut.io.rs1.data.poke(value.getOrElse(BigInt(0)).U)
+    dut.clock.step()
+    dut.io.trace.valid.expect(value.isDefined.B)
+    val result =
+      if (value.isDefined) dut.io.trace.data.peek().litValue
+      else dut.io.rd.bits.data.peek().litValue
+    dut.io.req.valid.poke(false.B)
+    dut.clock.step()
+    result
+  }
+
   "CSR Operations" in {
-    simulate(new Csr(p)) { dut =>
+    simulate(new CsrPmuHarness(p)) { dut =>
       initDut(dut)
       dut.clock.step()
 
@@ -396,9 +428,9 @@ class CsrSpec extends AnyFreeSpec with ChiselSim {
         csrWrite(0xb00, BigInt("ffffffff", 16)) // mcycle
         csrWrite(0xb80, BigInt(7))              // mcycleh
 
-        dut.io.counters.nRetired.poke(2.U)
+        dut.counters.nRetired.poke(2.U)
         dut.clock.step(4)
-        dut.io.counters.nRetired.poke(0.U)
+        dut.counters.nRetired.poke(0.U)
 
         val frozenMcycle  = csrRead(0xb00)
         val frozenMcycleh = csrRead(0xb80)
@@ -422,12 +454,12 @@ class CsrSpec extends AnyFreeSpec with ChiselSim {
         val beforeIrInhibitWrite = csrRead(0xb02)
         csrWrite(0x320, BigInt(4))
         // Cycle 1 after Execute: RetirementBuffer deqReady_reg for the csrw itself arrives (must count)
-        dut.io.counters.nRetired.poke(1.U)
+        dut.counters.nRetired.poke(1.U)
         dut.clock.step()
         // Cycles 2..5 after Execute: subsequent instructions must be inhibited while IR=1
-        dut.io.counters.nRetired.poke(3.U)
+        dut.counters.nRetired.poke(3.U)
         dut.clock.step(4)
-        dut.io.counters.nRetired.poke(0.U)
+        dut.counters.nRetired.poke(0.U)
 
         val frozenMinstret = csrRead(0xb02)
         assert(
@@ -941,6 +973,60 @@ class CsrSpec extends AnyFreeSpec with ChiselSim {
         assert(!rDirectVxrm.vxsatValid)
         assert(rDirectVxrm.traceValid && rDirectVxrm.traceData == 1)
       }
+
+      // 8. mcountinhibit CY and IR without programmable counters
+      {
+        dut.reset.poke(true.B)
+        dut.clock.step()
+        dut.reset.poke(false.B)
+        initDut(dut)
+        dut.clock.step()
+
+        // Check reset value, writable-bit masking, and inhibition of both counters
+        assert(accessCsr(dut, CsrAddress.MCOUNTINHIBIT) == 0)
+        assert(accessCsr(dut, CsrAddress.MCOUNTINHIBIT, Some(BigInt("ffffffff", 16))) == 5)
+        val cycles = accessCsr(dut, CsrAddress.MCYCLE)
+        dut.counters.nRetired.poke(2.U)
+        dut.clock.step(3)
+        dut.counters.nRetired.poke(0.U)
+        assert(accessCsr(dut, CsrAddress.MCYCLE) == cycles)
+        assert(accessCsr(dut, CsrAddress.MINSTRET) == 0)
+
+        // Counter writes remain effective while counting is inhibited
+        accessCsr(dut, CsrAddress.MCYCLE, Some(10))
+        accessCsr(dut, CsrAddress.MINSTRET, Some(20))
+        assert(accessCsr(dut, CsrAddress.MCYCLE) == 10)
+        assert(accessCsr(dut, CsrAddress.MINSTRET) == 20)
+
+        // Clear CY independently while IR keeps retirement count frozen
+        accessCsr(dut, CsrAddress.MCOUNTINHIBIT, Some(4))
+        dut.counters.nRetired.poke(2.U)
+        dut.clock.step(3)
+        dut.counters.nRetired.poke(0.U)
+        assert(accessCsr(dut, CsrAddress.MCYCLE) > 10)
+        assert(accessCsr(dut, CsrAddress.MINSTRET) == 20)
+
+        // Unfreezing instruction is excluded from retirement
+        accessCsr(dut, CsrAddress.MCOUNTINHIBIT, Some(1))
+        dut.counters.nRetired.poke(1.U)
+        dut.clock.step()
+        dut.io.csr.out.value(6).expect(20.U)
+        dut.counters.nRetired.poke(2.U)
+        dut.clock.step()
+        dut.counters.nRetired.poke(0.U)
+        assert(accessCsr(dut, CsrAddress.MINSTRET) == 22)
+        val frozenCycles = accessCsr(dut, CsrAddress.MCYCLE)
+
+        // Freezing instruction still retires under previous IR setting
+        accessCsr(dut, CsrAddress.MCOUNTINHIBIT, Some(5))
+        dut.counters.nRetired.poke(1.U)
+        dut.clock.step()
+        dut.counters.nRetired.poke(2.U)
+        dut.clock.step(3)
+        dut.counters.nRetired.poke(0.U)
+        assert(accessCsr(dut, CsrAddress.MINSTRET) == 23)
+        assert(accessCsr(dut, CsrAddress.MCYCLE) == frozenCycles)
+      }
     }
   }
 
@@ -949,7 +1035,7 @@ class CsrSpec extends AnyFreeSpec with ChiselSim {
     p64.enableFloat = false
     p64.enableRvv = false
     p64.enableVme = false
-    simulate(new Csr(p64)) { dut =>
+    simulate(new CsrPmuHarness(p64)) { dut =>
       dut.io.csr.in.value.foreach(_.poke(0.U))
       dut.io.req.valid.poke(false.B)
       dut.io.req.bits.addr.poke(0.U)
@@ -968,7 +1054,7 @@ class CsrSpec extends AnyFreeSpec with ChiselSim {
       dut.io.bru.in.mtval.bits.poke(0.U)
       dut.io.bru.in.halt.poke(false.B)
       dut.io.bru.in.fault.poke(false.B)
-      dut.io.counters.nRetired.poke(0.U)
+      dut.counters.nRetired.poke(0.U)
       dut.io.irq.poke(false.B)
       dut.io.dm.debug_req.poke(false.B)
       dut.io.dm.resume_req.poke(false.B)
@@ -1011,9 +1097,9 @@ class CsrSpec extends AnyFreeSpec with ChiselSim {
       val fullIr = BigInt("99aabbccddeeff00", 16)
       csrWrite64(0xb00, fullCy)
       csrWrite64(0xb02, fullIr)
-      dut.io.counters.nRetired.poke(2.U)
+      dut.counters.nRetired.poke(2.U)
       dut.clock.step(4)
-      dut.io.counters.nRetired.poke(0.U)
+      dut.counters.nRetired.poke(0.U)
       assert(csrRead64(0xb00) == fullCy, "RV64 mcycle must freeze when CY=1")
       assert(csrRead64(0xb02) == fullIr, "RV64 minstret must freeze when IR=1")
     }
