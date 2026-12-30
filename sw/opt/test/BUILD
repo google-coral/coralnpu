@@ -22,3 +22,17 @@ cc_library(
         "@tflite_micro//tensorflow/lite/micro/kernels:kernel_runner",
     ],
 )
+
+cc_library(
+    name = "kernel_cases",
+    srcs = ["kernel_cases.cc"],
+    hdrs = ["kernel_cases.h"],
+    target_compatible_with = ["//platforms/cpu:coralnpu_v2"],
+    deps = [
+        ":kernel_runner",
+        ":test_util",
+        "@tflite_micro//tensorflow/lite/kernels:padding",
+        "@tflite_micro//tensorflow/lite/micro:op_resolvers",
+        "@tflite_micro//tensorflow/lite/micro:test_helpers",
+    ],
+)
