@@ -64,6 +64,7 @@ inline void PostprocessAcc(const int32_t *accs, const int32_t *bias_data, const 
     const vuint8m2_t rsh8    = __riscv_vle8_v_u8m2(&rshift[out_ch], vl);
     const vuint32m8_t lsh32  = __riscv_vzext_vf4_u32m8(lsh8, vl);
     const vuint32m8_t rsh32  = __riscv_vzext_vf4_u32m8(rsh8, vl);
+    const vbool4_t rsh_nz    = __riscv_vmsgtu_vx_u32m8_b4(rsh32, 0, vl);
     for (int out_x = 0; out_x < out_w; ++out_x) {
       vint32m8_t acc = __riscv_vle32_v_i32m8(&accs[out_x * out_d + out_ch], vl);
       // Apply bias
@@ -71,7 +72,11 @@ inline void PostprocessAcc(const int32_t *accs, const int32_t *bias_data, const 
       // int8 uses left shift BEFORE multiplier
       acc = __riscv_vsll_vv_i32m8(acc, lsh32, vl);
       acc = __riscv_vsmul_vv_i32m8(acc, mul_val, vxrm, vl);
-      // int8 uses rounding right shift
+      // int8 uses rounding right shift (round half away from zero to match TFLM
+      // RoundingDivideByPOT; adjust negative values when rsh > 0 before RNU).
+      const vbool4_t neg_adj =
+          __riscv_vmand_mm_b4(__riscv_vmslt_vx_i32m8_b4(acc, 0, vl), rsh_nz, vl);
+      acc = __riscv_vssub_vx_i32m8_mu(neg_adj, acc, acc, 1, vl);
       acc = __riscv_vssra_vv_i32m8(acc, rsh32, vxrm, vl);
       // Apply offset
       acc = __riscv_vadd_vx_i32m8(acc, out_offset, vl);
