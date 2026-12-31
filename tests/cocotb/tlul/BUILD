@@ -387,6 +387,7 @@ CORALNPU_XBAR_TESTCASES = [
     "test_wide_to_narrow_integrity",
     "test_16bit_writes_to_sram",
     ("test_interleaved_hosts_to_sram", "medium"),
+    "test_rom_reads_of_two_sizes",
 ]
 # END_TESTCASES_FOR_coralnpu_xbar_cocotb
 

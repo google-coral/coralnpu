@@ -754,3 +754,46 @@ async def test_width_bridge_same_source_pipelined(dut):
     assert resp1["source"] == test_source
 
     responder_task.cancel()
+
+
+@cocotb.test(timeout_time=10, timeout_unit="us")
+async def test_rom_reads_of_two_sizes(dut):
+    """The core has a 16-byte read and a 4-byte read of the ROM open."""
+    interfaces, _ = await setup_dut(dut)
+    core = interfaces["hosts"][HOST_MAP["coralnpu_core"]]
+    rom = interfaces["devices"][DEVICE_MAP["rom"]]
+
+    async def rom_device():
+        """Answers all requests in order."""
+        while True:
+            req = await rom.device_get_request()
+            await rom.device_respond(
+                opcode=1, param=0, size=req["size"], source=req["source"]
+            )
+
+    async def read(source, size):
+        txn = create_a_channel_req(
+            address=0x10000000,
+            size=size,
+            source=source,
+            width=core.width,
+            is_read=True
+        )
+        await core.host_put(txn)
+
+    rom_task = cocotb.start_soon(rom_device())
+    core_d_ready = dut.io_hosts_coralnpu_core_d_ready
+    core_d_ready.value = 0
+    await read(source=1, size=4)
+    await read(source=2, size=2)
+    await ClockCycles(dut.clock, 40)  # The ROM answers both reads.
+    core_d_ready.value = 1
+    await ClockCycles(dut.clock, 40)
+    await read(source=3, size=2)
+    await ClockCycles(dut.clock, 40)
+    rom_task.cancel()
+
+    answers = []
+    while not core.host_d_fifo.empty():
+        answers.append(int((await core.host_get_response())["source"]))
+    assert answers == [1, 2, 3], f"answers for sources {answers}"
