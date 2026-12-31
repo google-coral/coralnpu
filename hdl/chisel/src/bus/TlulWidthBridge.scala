@@ -63,7 +63,6 @@ class TlulWidthBridge(val host_p: TLULParameters, val device_p: TLULParameters) 
     val d_resp_reg = RegInit(
       VecInit(Seq.fill(numHostSources)(0.U.asTypeOf(new OpenTitanTileLink.D_Channel(host_p))))
     )
-    val d_valid_reg    = RegInit(0.U(numHostSources.W))
     val beats_received = RegInit(VecInit(Seq.fill(numHostSources)(0.U(ratio.W))))
 
     val host_source_idx = io.tl_d.d.bits.source >> log2Ceil(ratio)
@@ -112,19 +111,6 @@ class TlulWidthBridge(val host_p: TLULParameters, val device_p: TLULParameters) 
       )
     }
 
-    val d_valid_bits = VecInit((0 until numHostSources).map { s =>
-      MuxCase(
-        d_valid_reg(s),
-        Seq(
-          (io.tl_d.d.fire && s.U === host_source_idx && PopCount(
-            next_beats_received
-          ) === req_info_q.io.deq.bits.beats)            -> true.B,
-          (io.tl_h.d.fire && s.U === active_host_source) -> false.B
-        )
-      )
-    })
-    d_valid_reg := d_valid_bits.asUInt
-
     val aggregated_data = VecInit(d_data_reg(active_host_source).zipWithIndex.map { case (d, i) =>
       Mux(
         io.tl_d.d.fire && host_source_idx === active_host_source && i.U === beat_idx,
@@ -148,7 +134,10 @@ class TlulWidthBridge(val host_p: TLULParameters, val device_p: TLULParameters) 
     d_gen.io.d_i := wide_resp_wire
 
     io.tl_d.d.ready := true.B
-    io.tl_h.d.valid := d_valid_reg(active_host_source) && req_info_q.io.deq.valid
+    // The oldest request is complete once all of its own beats have arrived. Beats of younger
+    // requests may arrive in between.
+    io.tl_h.d.valid := req_info_q.io.deq.valid &&
+      PopCount(beats_received(active_host_source)) === req_info_q.io.deq.bits.beats
 
     val d_h_bits = Wire(new OpenTitanTileLink.D_Channel(host_p))
     d_h_bits.opcode := d_gen.io.d_o.opcode
