@@ -280,6 +280,8 @@ CORE_MINI_AXI_SIM_TESTCASES = [
     "core_mini_axi_wfi_irq_test",
     "core_mini_axi_multi_irq_priority_test",
     "core_mini_axi_slow_bready",
+    "core_mini_axi_slow_bready_two_writes",
+    "core_mini_axi_slow_rready",
     "core_mini_axi_write_read_memory_stress_test",
     "core_mini_axi_master_write_alignment",
     "core_mini_axi_finish_txn_before_halt_test",
@@ -394,6 +396,8 @@ template_rule(
                     "core_mini_axi_basic_write_read_memory",
                     # Hardcodes AXI slave writes/reads at ITCM base 0x0.
                     "core_mini_axi_slow_bready",
+                    "core_mini_axi_slow_bready_two_writes",
+                    "core_mini_axi_slow_rready",
                     # Third-party riscv-tests ELFs are linked at ITCM 0x0.
                     "core_mini_axi_riscv_tests",
                     # Pre-compiled riscv-dv .o binaries are linked at ITCM 0x0.

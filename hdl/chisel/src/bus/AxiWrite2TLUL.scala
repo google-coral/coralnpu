@@ -77,16 +77,22 @@ class AxiWrite2TLUL(p: TLULParameters) extends Module {
   val wDLast   = activeWrites(dSource).bits.beatsLeft === 0.U
   val wRespErr = io.tl.d.bits.error || activeWrites(dSource).bits.errAccum
 
-  io.axiWrite.resp.valid     := io.tl.d.valid && wDLast
-  io.axiWrite.resp.bits.id   := dSource
-  io.axiWrite.resp.bits.resp := Mux(
+  // AXI does not allow a waiting response to change, TileLink does. The queue holds it.
+  val respQueue = Module(
+    new Queue(new AxiWriteResponse(p.o), entries = 1, pipe = true, flow = true)
+  )
+  respQueue.io.enq.valid     := io.tl.d.valid && wDLast
+  respQueue.io.enq.bits.id   := dSource
+  respQueue.io.enq.bits.resp := Mux(
     wRespErr,
     AxiResponseType.SLVERR.asUInt,
     AxiResponseType.OKAY.asUInt
   )
 
-  // Stalls D channel only on the last beat response if B channel is not ready.
-  io.tl.d.ready := Mux(wDLast, io.axiWrite.resp.ready, true.B)
+  io.axiWrite.resp <> respQueue.io.deq
+
+  // Stalls D channel only on the last beat response if the queue is full.
+  io.tl.d.ready := Mux(wDLast, respQueue.io.enq.ready, true.B)
 
   // Update burst tracking state.
   for (i <- 0 until (1 << p.o)) {

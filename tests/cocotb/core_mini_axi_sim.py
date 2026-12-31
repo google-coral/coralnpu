@@ -23,7 +23,7 @@ import random
 
 from coralnpu_test_utils.core_mini_axi_interface import AxiBurst, AxiResp, CoreMiniAxiInterface
 from bazel_tools.tools.python.runfiles import runfiles
-from cocotb.triggers import ClockCycles
+from cocotb.triggers import ClockCycles, FallingEdge
 
 
 def _is_rvv_core(fixture) -> bool:
@@ -224,6 +224,59 @@ async def core_mini_axi_slow_bready(fixture):
     for _ in tqdm.trange(100):
         rdata = await core_mini_axi.read(i * 32, 16)
         assert (wdata == rdata).all()
+
+
+@coralflow_test
+async def core_mini_axi_slow_rready(fixture):
+    """Test that a read response does not change until RREADY is presented"""
+    core_mini_axi = fixture.core_mini_axi
+    dut = core_mini_axi.dut
+    await core_mini_axi.write_word(0x0, 0xAAAA0000)  # ITCM
+    await core_mini_axi.write_word(0x10000, 0xBBBB0000)  # DTCM
+
+    dut.io_axi_slave_read_data_ready.value = 0
+    await core_mini_axi._read_addr(0x10000, 2, axi_id=1)
+    await core_mini_axi._read_addr(0x0, 2, axi_id=2)
+    seen = []
+    for _ in range(40):
+        await FallingEdge(dut.io_aclk)
+        if dut.io_axi_slave_read_data_valid.value == 1:
+            data = dut.io_axi_slave_read_data_bits_data.value.to_unsigned()
+            seen.append((
+                dut.io_axi_slave_read_data_bits_id.value.to_unsigned(),
+                hex(data & 0xFFFFFFFF),
+            ))
+        elif seen:
+            seen.append("RVALID low")
+    dut.io_axi_slave_read_data_ready.value = 1
+    assert set(seen) == {(1, "0xbbbb0000")}, f"RREADY low, seen: {seen[:4]}"
+
+
+@coralflow_test
+async def core_mini_axi_slow_bready_two_writes(fixture):
+    """Test that BVALID and BID stay until BREADY is presented"""
+    core_mini_axi = fixture.core_mini_axi
+    dut = core_mini_axi.dut
+    data = np.arange(64, dtype=np.uint8)
+    mask = np.ones(64, dtype=bool)
+    await core_mini_axi.write_word(0x0, 0)
+
+    dut.io_axi_slave_write_resp_ready.value = 0
+    await core_mini_axi._write_addr(0x10000, 4, 1, axi_id=1)
+    await core_mini_axi._write_data(0x10000, data[:16], mask[:16], 1)
+    await core_mini_axi._write_addr(0x0, 4, 4, axi_id=2)
+    await core_mini_axi._write_data(0x0, data, mask, 4)
+    seen = []
+    for _ in range(40):
+        await FallingEdge(dut.io_aclk)
+        if dut.io_axi_slave_write_resp_valid.value == 1:
+            seen.append(
+                dut.io_axi_slave_write_resp_bits_id.value.to_unsigned()
+            )
+        elif seen:
+            seen.append("BVALID low")
+    dut.io_axi_slave_write_resp_ready.value = 1
+    assert set(seen) == {1}, f"BREADY low, seen: {seen[:8]}"
 
 
 @coralflow_test

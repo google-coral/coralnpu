@@ -66,22 +66,27 @@ class AxiRead2TLUL(p: TLULParameters) extends Module {
   val dSource = io.tl.d.bits.source
   val rDLast  = activeBeats(dSource).bits === 0.U
 
-  io.axiRead.data.valid     := io.tl.d.valid
-  io.axiRead.data.bits.id   := dSource
-  io.axiRead.data.bits.data := io.tl.d.bits.data
-  io.axiRead.data.bits.resp := Mux(
+  // AXI does not allow a waiting response to change, TileLink does. The queue holds it.
+  val dataQueue = Module(
+    new Queue(new AxiReadData(p.w * 8, p.o), entries = 1, pipe = true, flow = true)
+  )
+  dataQueue.io.enq.valid     := io.tl.d.valid
+  dataQueue.io.enq.bits.id   := dSource
+  dataQueue.io.enq.bits.data := io.tl.d.bits.data
+  dataQueue.io.enq.bits.resp := Mux(
     io.tl.d.bits.error,
     AxiResponseType.SLVERR.asUInt,
     AxiResponseType.OKAY.asUInt
   )
-  io.axiRead.data.bits.last := rDLast
+  dataQueue.io.enq.bits.last := rDLast
 
-  io.tl.d.ready := io.axiRead.data.ready
+  io.tl.d.ready := dataQueue.io.enq.ready
+  io.axiRead.data <> dataQueue.io.deq
 
   // Update burst tracking state.
   for (i <- 0 until (1 << p.o)) {
     val isArFire = io.axiRead.addr.fire && io.axiRead.addr.bits.id === i.U
-    val isRFire  = io.axiRead.data.fire && dSource === i.U
+    val isRFire  = io.tl.d.fire && dSource === i.U
 
     activeBeats(i) := MuxCase(
       activeBeats(i),
