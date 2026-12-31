@@ -105,6 +105,7 @@ class Bru(p: Parameters, first: Boolean) extends Module {
     val target         = Flipped(new RegfileBranchTargetIO(p))
     val interlock      = Option.when(first)(Output(Bool()))
     val wfi            = Option.when(first)(Output(Valid(UInt(p.programCounterBits.W))))
+    val wfi_busy       = Option.when(first)(Output(Bool()))
     val bxx_fault      = Option.when(first)(Output(Valid(new FaultManagerOutput(p))))
 
     val fault_manager = Option.when(first)(Input(Valid(Flipped(new FaultManagerOutput(p)))))
@@ -200,9 +201,10 @@ class Bru(p: Parameters, first: Boolean) extends Module {
   }
 
   val wfiResume = Option.when(first) {
-    val state  = RegInit(MakeInvalid(UInt(p.programCounterBits.W)))
-    val entry  = stateReg.valid && (op === BruOp.WFI)
-    val resume = state.valid && io.csr.get.out.wfi_wakeup && !io.csr.get.out.interrupt
+    val state = RegInit(MakeInvalid(UInt(p.programCounterBits.W)))
+    val entry = stateReg.valid && (op === BruOp.WFI)
+    // The reason to wake up may be there already when the wfi arrives (a step, a halt request).
+    val resume = (state.valid || entry) && io.csr.get.out.wfi_wakeup && !io.csr.get.out.interrupt
     val exit   = resume || (state.valid && interrupt_req_valid)
     state := MuxCase(
       state,
@@ -211,9 +213,10 @@ class Bru(p: Parameters, first: Boolean) extends Module {
         entry -> MakeValid(stateReg.bits.target)
       )
     )
-    assert(!(exit && stateReg.valid))
-    io.wfi.get := state
-    MakeValid(resume, state.bits)
+    assert(!(exit && state.valid && stateReg.valid))
+    io.wfi.get      := state
+    io.wfi_busy.get := state.valid || entry
+    MakeValid(resume, Mux(state.valid, state.bits, stateReg.bits.target))
   }
 
   // This mux contains the subset of ops that are only emitted in pipeline slot 0.
