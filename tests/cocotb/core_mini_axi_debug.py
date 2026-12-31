@@ -16,7 +16,7 @@ from coralnpu_test_utils.coralflow.runner import coralflow_main, coralflow_test
 import random
 
 from cocotb.triggers import ClockCycles
-from coralnpu_test_utils.core_mini_axi_interface import CoreMiniAxiInterface, DmCmdType, DmRspOp
+from coralnpu_test_utils.core_mini_axi_interface import CoreMiniAxiInterface, DmAddress, DmCmdType, DmRspOp
 from coralnpu_test_utils.core_mini_axi_pyocd_gdbserver import CoreMiniAxiGDBServer
 from bazel_tools.tools.python.runfiles import runfiles
 
@@ -386,6 +386,49 @@ async def core_mini_axi_debug_abstract_access_nonexistent_register(fixture):
 
         # Read a non-existent register. This should fail.
         await core_mini_axi.dm_read_reg(0xDEAD, DmRspOp.FAILED)
+
+
+@coralflow_test
+async def core_mini_axi_debug_abstract_unsupported_command(fixture):
+    core_mini_axi = fixture.core_mini_axi
+
+    r = runfiles.Create()
+    with open(r.Rlocation("coralnpu_hw/tests/cocotb/loop.elf"), "rb") as f:
+        entry_point = await core_mini_axi.load_elf(f)
+    await core_mini_axi.dm_request_halt()
+    await core_mini_axi.execute_from(entry_point)
+    await core_mini_axi.dm_wait_for_halted()
+
+    # The command fails with cmderr = 2 (not supported) whether the core is
+    # halted or running.
+    for halted in (True, False):
+        if not halted:
+            await core_mini_axi.dm_request_resume()
+            await core_mini_axi.dm_wait_for_resumed()
+        rsp = await core_mini_axi.dm_write(
+            DmAddress.COMMAND, DmCmdType.QUICK_ACCESS << 24
+        )
+        assert rsp["op"] == DmRspOp.SUCCESS
+        status = await core_mini_axi.dm_read(DmAddress.ABSTRACTCS)
+        assert (status >> 8) & 0b111 == 2
+        assert await core_mini_axi.dm_check_for_halted() == halted
+        await core_mini_axi.dm_write(DmAddress.ABSTRACTCS, 0b111 << 8)
+
+    # Supported commands still work once cmderr is cleared.
+    await core_mini_axi.dm_request_halt()
+    await core_mini_axi.dm_wait_for_halted()
+    await core_mini_axi.dm_read_reg(0x1000)
+
+
+@coralflow_test
+async def core_mini_axi_debug_nonexistent_dm_register(fixture):
+    """Registers that the debug module does not have read as 0."""
+    core_mini_axi = fixture.core_mini_axi
+    await core_mini_axi.dm_write(DmAddress.DMCONTROL, 1)  # dmactive
+    for addr in (0x18, 0x1D, 0x40):  # abstractauto, nextdm, haltsum0
+        rsp = await core_mini_axi.dm_write(addr, 0xFFFFFFFF)
+        assert rsp["op"] == DmRspOp.SUCCESS
+        assert await core_mini_axi.dm_read(addr) == 0
 
 
 @coralflow_test
