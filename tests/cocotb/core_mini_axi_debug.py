@@ -593,6 +593,102 @@ async def core_mini_axi_debug_wfi_halt_with_mie(fixture):
 
 
 @coralflow_test
+async def core_mini_axi_debug_step_over_wfi(fixture):
+    """Steps over a wfi: it acts as a nop and the core halts behind it."""
+    core_mini_axi = fixture.core_mini_axi
+    r = runfiles.Create()
+    with open(r.Rlocation("coralnpu_hw/tests/cocotb/wfi_irq_test.elf"),
+              "rb") as f:
+        entry_point = await core_mini_axi.load_elf(f)
+        after_wfi = core_mini_axi.lookup_symbol(f, "after_wfi")
+
+    await core_mini_axi.dm_request_halt()
+    await core_mini_axi.execute_from(entry_point)
+    await core_mini_axi.dm_wait_for_halted()
+
+    # Run to the wfi, then clear the breakpoint.
+    await core_mini_axi.dm_write_reg(0x7A0, 0)
+    await core_mini_axi.dm_write_reg(0x7A1, 0x68001044)
+    await core_mini_axi.dm_write_reg(0x7A2, after_wfi - 4)
+    await core_mini_axi.dm_request_resume()
+    await core_mini_axi.dm_wait_for_halted(retry_count=1000)
+    assert await core_mini_axi.dm_read_reg(0x7B1) == after_wfi - 4
+    await core_mini_axi.dm_write_reg(0x7A1, 0)
+    await core_mini_axi.dm_write_reg(0x7A2, 0)
+
+    dcsr = await core_mini_axi.dm_read_reg(0x7B0)
+    await core_mini_axi.dm_write_reg(0x7B0, dcsr | (1 << 2))
+    await core_mini_axi.dm_request_resume()
+    await core_mini_axi.dm_wait_for_halted()
+    dcsr = await core_mini_axi.dm_read_reg(0x7B0)
+    assert (dcsr >> 6) & 0b111 == 4
+    dpc = await core_mini_axi.dm_read_reg(0x7B1)
+    assert dpc == after_wfi, f"Expected {hex(after_wfi)}, got {hex(dpc)}"
+
+
+@coralflow_test
+async def core_mini_axi_debug_halt_at_wfi(fixture):
+    """A halt request in the first cycle of a wfi gives the right dpc."""
+    core_mini_axi = fixture.core_mini_axi
+    r = runfiles.Create()
+    with open(r.Rlocation("coralnpu_hw/tests/cocotb/debug_wfi_test.elf"),
+              "rb") as f:
+        entry_point = await core_mini_axi.load_elf(f)
+        start = core_mini_axi.lookup_symbol(f, "delayed_wfi")
+        after_wfi = core_mini_axi.lookup_symbol(f, "after_delayed_wfi")
+
+    await core_mini_axi.dm_request_halt()
+    await core_mini_axi.execute_from(entry_point)
+    await core_mini_axi.dm_wait_for_halted()
+
+    # Halt one cycle later each time until the request reaches the wfi.
+    for delay in range(1, 300):
+        await core_mini_axi.dm_write_reg(0x7B1, start)
+        await core_mini_axi.dm_request_resume()
+        await ClockCycles(core_mini_axi.dut.io_aclk, delay)
+        await core_mini_axi.dm_request_halt()
+        await core_mini_axi.dm_wait_for_halted()
+        dpc = await core_mini_axi.dm_read_reg(0x7B1)
+        if dpc >= after_wfi:
+            break
+    assert delay > 1, "The first halt came too late"
+    assert dpc == after_wfi, f"Expected {hex(after_wfi)}, got {hex(dpc)}"
+
+
+@coralflow_test
+async def core_mini_axi_debug_trigger_behind_wfi(fixture):
+    """A breakpoint behind a wfi hits only after the core wakes up."""
+    core_mini_axi = fixture.core_mini_axi
+    r = runfiles.Create()
+    with open(r.Rlocation("coralnpu_hw/tests/cocotb/debug_wfi_test.elf"),
+              "rb") as f:
+        entry_point = await core_mini_axi.load_elf(f)
+        main = core_mini_axi.lookup_symbol(f, "main")
+        after_wfi = core_mini_axi.lookup_symbol(f, "after_wfi")
+
+    await core_mini_axi.dm_request_halt()
+    await core_mini_axi.execute_from(entry_point)
+    await core_mini_axi.dm_wait_for_halted()
+
+    await core_mini_axi.dm_write_reg(0x304, 1 << 11)  # mie.MEIE
+    await core_mini_axi.dm_write_reg(0x7A0, 0)
+    await core_mini_axi.dm_write_reg(0x7A1, 0x68001044)
+    await core_mini_axi.dm_write_reg(0x7A2, after_wfi)
+    await core_mini_axi.dm_write_reg(0x7B1, main)
+    await core_mini_axi.dm_request_resume()
+    await core_mini_axi.wait_for_wfi()
+    await ClockCycles(core_mini_axi.dut.io_aclk, 10)
+    assert not await core_mini_axi.dm_check_for_halted(), "Halted during wfi"
+
+    await core_mini_axi.raise_irq()
+    await core_mini_axi.dm_wait_for_halted()
+    dcsr = await core_mini_axi.dm_read_reg(0x7B0)
+    assert (dcsr >> 6) & 0b111 == 2
+    dpc = await core_mini_axi.dm_read_reg(0x7B1)
+    assert dpc == after_wfi, f"Expected {hex(after_wfi)}, got {hex(dpc)}"
+
+
+@coralflow_test
 async def core_mini_axi_debug_trigger_match(fixture):
     core_mini_axi = fixture.core_mini_axi
 

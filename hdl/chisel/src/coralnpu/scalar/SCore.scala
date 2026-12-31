@@ -259,6 +259,7 @@ class SCore(p: Parameters) extends Module {
 
   csr.io.dm.current_pc := fetch.io.nextPc
   csr.io.dm.next_pc    := nextInstPC
+  csr.io.dm.wfi_busy   := bru(0).io.wfi_busy.get
 
   val stepTriggered    = (!csr.io.dm.debug_mode && csr.io.dm.dcsr_step && dispatch.io.inst(0).fire)
   val stepTriggeredReg = RegNext(stepTriggered, false.B)

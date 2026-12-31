@@ -439,6 +439,7 @@ coralflow_test(
 
 COCOTB_DEBUG_TEST_BINARY_TARGETS = [
     ":debug_trigger_test.elf",
+    ":debug_wfi_test.elf",
     ":fptr.elf",
     ":loop.elf",
     ":math.elf",
@@ -694,6 +695,13 @@ coralnpu_v2_binary(
     name = "debug_trigger_test",
     srcs = [
         "debug_trigger_test.S",
+    ],
+)
+
+coralnpu_v2_binary(
+    name = "debug_wfi_test",
+    srcs = [
+        "debug_wfi_test.S",
     ],
 )
 

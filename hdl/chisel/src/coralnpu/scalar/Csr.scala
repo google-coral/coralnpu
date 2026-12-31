@@ -284,6 +284,7 @@ class Csr(p: Parameters) extends Module {
       val dcsr_step           = Output(Bool())
       val current_pc          = Input(UInt(p.programCounterBits.W))
       val next_pc             = Input(UInt(p.programCounterBits.W))
+      val wfi_busy            = Input(Bool())
       val debug_pc            = Valid(UInt(p.fetchAddrBits.W))
     }
     val timer_irq    = Input(Bool())
@@ -734,8 +735,9 @@ class Csr(p: Parameters) extends Module {
     io.rvv.get.vxsat_write.bits   := Mux(vcsrEn.get, vcsr_w(0), vxsat_w(0))
   }
 
-  val trigger_enabled     = tdata1.isTrigger6 && tdata1.m
-  val trigger_match       = trigger_enabled && io.dm.current_pc === tdata2
+  val trigger_enabled = tdata1.isTrigger6 && tdata1.m
+  // The trigger waits for an older wfi, which would redirect fetch once more.
+  val trigger_match       = trigger_enabled && io.dm.current_pc === tdata2 && !io.dm.wfi_busy
   val in_debug            = mode === CsrMode.Debug
   val entering_debug_mode = !in_debug && (io.dm.debug_req || trigger_match)
 
