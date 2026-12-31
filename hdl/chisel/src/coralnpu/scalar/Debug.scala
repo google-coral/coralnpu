@@ -202,6 +202,7 @@ class DebugModule(p: Parameters) extends Module {
   val abstractCmdValid        = req.valid && req.bits.isWrite && req.bits.isAddrCommand
   val cmdtypeIsAccessRegister = (req.bits.cmdtype === AccessRegisterCommand.Cmdtype)
   val cmdtypeIsAccessMemory   = (req.bits.cmdtype === AccessMemoryCommand.Cmdtype)
+  val cmdtypeUnsupported      = !cmdtypeIsAccessRegister && !cmdtypeIsAccessMemory
   val regnoIsCsr              = (req.bits.regno >= 0.U(16.W)) && (req.bits.regno < "x1000".U(16.W))
   val regnoIsScalar           =
     (req.bits.regno >= "x1000".U(16.W)) && (req.bits.regno < (0x1000 + p.scalarRegCount).U(16.W))
@@ -246,6 +247,7 @@ class DebugModule(p: Parameters) extends Module {
   val abstractCmdComplete = (abstractCmdValid && MuxCase(
     false.B,
     Seq(
+      cmdtypeUnsupported                                                                -> true.B,
       (cmdtypeIsAccessRegister && regnoInvalid)                                         -> true.B,
       (cmdtypeIsAccessRegister && regnoIsCsr && io.csr_rd.valid)                        -> true.B,
       (cmdtypeIsAccessRegister && regnoIsScalar && req.bits.write && io.scalar_rd.fire) -> true.B,
@@ -268,8 +270,9 @@ class DebugModule(p: Parameters) extends Module {
   cmderr := MuxCase(
     cmderr,
     Seq(
-      abstractcs_wvalid                   -> (cmderr & ~(req.bits.data(10, 8))), // cmderr is W1C
-      (abstractCmdValid && !io.halted(0)) -> 4.U(3.W),
+      abstractcs_wvalid -> (cmderr & ~(req.bits.data(10, 8))), // cmderr is W1C
+      (abstractCmdValid && cmdtypeUnsupported) -> 2.U(3.W), // not supported, halted or not
+      (abstractCmdValid && !io.halted(0))      -> 4.U(3.W),
       (abstractCmdValid && req.bits.isAddrCommand && cmdtypeIsAccessRegister && req.bits.isOp && sizeInvalid) -> 2
         .U(3.W), // not supported
       (memRespFire && io.tlul.d.bits.error) -> 5.U(3.W),
@@ -391,7 +394,10 @@ class DebugModule(p: Parameters) extends Module {
         (req.bits.isAddrCommand && cmdtypeIsAccessRegister && req.bits.isOp && regnoInvalid) -> DmRspOp.FAILED,
         (req.bits.isAddrCommand && cmdtypeIsAccessRegister && req.bits.isOp) -> DmRspOp.SUCCESS,
         // Accept any memory requests. We report failure (if necessary) via cmderr.
-        (req.bits.isAddrCommand && cmdtypeIsAccessMemory) -> DmRspOp.SUCCESS
+        (req.bits.isAddrCommand && cmdtypeIsAccessMemory) -> DmRspOp.SUCCESS,
+        // Unsupported commands are reported via cmderr as well. Registers that do not exist read as
+        // 0 and ignore writes.
+        req.bits.isOp -> DmRspOp.SUCCESS
       )
     )
     rspBits.data := MuxCase(
