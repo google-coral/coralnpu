@@ -270,6 +270,33 @@ class DmaEngineSpec extends AnyFreeSpec with ChiselSim {
         }
       }
 
+      // Length or Address That Is Not a Multiple of the Beat, Length 0
+      for (
+        (src, dst, len, width) <- Seq(
+          (0x1000L, 0x3000L, 10, 2),
+          (0x1002L, 0x3000L, 16, 2),
+          (0x1000L, 0x3004L, 16, 4),
+          (0x1000L, 0x3000L, 0, 2)
+        )
+      ) {
+        dut.reset.poke(true.B)
+        dut.clock.step()
+        dut.reset.poke(false.B)
+
+        val mem = scala.collection.mutable.Map[Long, Byte]()
+        buildDescriptor(mem, 0x2000L, src, dst, xferLen = len, xferWidth = width)
+
+        csrWrite(dut.io.tl_device, dut.clock, 0x08.U, 0x2000.U)
+        csrWrite(dut.io.tl_device, dut.clock, 0x00.U, 0x03.U)
+
+        runDmaWithMemory(dut, mem, maxCycles = 500)
+
+        val name   = f"src 0x$src%x, dst 0x$dst%x, length $len, beat ${1 << width}"
+        val status = csrReadData(dut.io.tl_device, dut.clock, 0x04.U)
+        assert(status == 0x66, s"$name: expected done and error 6, got 0x${status.toString(16)}")
+        assert(!mem.keys.exists(_ >= 0x3000L), s"$name: nothing should be written")
+      }
+
       // Descriptor Chaining
       {
         dut.reset.poke(true.B)

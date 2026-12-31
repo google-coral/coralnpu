@@ -29,6 +29,7 @@ Base address: `0x40050000`
 | 3    | Data read error |
 | 4    | Data write error |
 | 5    | Abort |
+| 6    | Invalid length or address (see [Constraints](#constraints)) |
 
 ## Descriptor Format
 
@@ -188,5 +189,8 @@ After abort, STATUS will show `done=1, error=1, error_code=5`.
 - Descriptors must be 32-byte aligned
 - Maximum transfer per descriptor: 16 MB (24-bit length field)
 - Beat width must not exceed the bus width (128 bits / 16 bytes)
+- Source address, destination address and transfer length must be multiples of
+  the beat width. The length must not be 0. Otherwise, the DMA stops before the
+  first beat with error code 6
 - The DMA issues one outstanding transaction at a time (no burst pipelining)
 - No interrupt support; use polling on STATUS.done

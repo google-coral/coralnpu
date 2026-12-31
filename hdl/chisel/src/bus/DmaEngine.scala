@@ -151,6 +151,9 @@ class DmaEngine(hostParams: TLULParameters, deviceParams: TLULParameters) extend
   val host_d_err      = host_d_internal.bits.error
   val beat_bytes      = 1.U << desc.xfer_width
   val new_remaining   = xfer.remaining - beat_bytes
+  // The length and both addresses must be multiples of the beat. A length of 0 would wrap around.
+  val desc_invalid = desc.xfer_len === 0.U ||
+    ((desc.src_addr | desc.dst_addr | desc.xfer_len) & (beat_bytes - 1.U)) =/= 0.U
 
   // Helper: compute mask for a given size (log2 bytes)
   def sizeMask(size: UInt): UInt = {
@@ -169,7 +172,11 @@ class DmaEngine(hostParams: TLULParameters, deviceParams: TLULParameters) extend
       (state === sFetchDesc0 && host_a_fire)     -> sFetchDesc0Resp,
       (state === sFetchDesc0Resp && host_d_fire) -> Mux(host_d_err, sDone, sFetchDesc1),
       (state === sFetchDesc1 && host_a_fire)     -> sFetchDesc1Resp,
-      (state === sFetchDesc1Resp && host_d_fire) -> Mux(host_d_err, sDone, sPollCheck),
+      (state === sFetchDesc1Resp && host_d_fire) -> Mux(
+        host_d_err || desc_invalid,
+        sDone,
+        sPollCheck
+      ),
       (state === sPollCheck) -> Mux(desc.poll_en && desc.poll_addr =/= 0.U, sPollReq, sXferReadReq),
       (state === sPollReq && host_a_fire)  -> sPollResp,
       (state === sPollResp && host_d_fire) -> Mux(
@@ -258,6 +265,12 @@ class DmaEngine(hostParams: TLULParameters, deviceParams: TLULParameters) extend
             sXferWriteResp  -> 4.U
           )
         )
+        b
+      },
+      (state === sFetchDesc1Resp && host_d_fire && desc_invalid) -> {
+        val b = WireDefault(status)
+        b.error      := true.B
+        b.error_code := 6.U
         b
       }
     )
