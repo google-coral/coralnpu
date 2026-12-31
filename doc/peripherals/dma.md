@@ -175,6 +175,8 @@ IDLE ──[start]──► FETCH_DESC_0 ──[d.fire]──► FETCH_DESC_1 �
 
 Abort from any state transitions to IDLE with error flag set.
 TL-UL D channel error transitions to DONE with error code.
+FETCH_DESC_1 transitions to DONE with error code 6 if the length is 0, or if the
+length or an address is not a multiple of the beat size.
 
 ## TileLink Host Interface
 
