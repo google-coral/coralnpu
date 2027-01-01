@@ -115,6 +115,7 @@ class RvvCoreIO(p: Parameters) extends Bundle {
 
   val rvv_idle       = Output(Bool())
   val queue_capacity = Output(UInt(4.W))
+  val inst_illegal   = Output(Vec(p.instructionLanes, Bool()))
   val flush          = Input(Bool())
   val clear_vstart   = Input(Bool())
   val vl_update      = Input(Valid(UInt(log2Ceil(p.rvvVlen + 1).W)))

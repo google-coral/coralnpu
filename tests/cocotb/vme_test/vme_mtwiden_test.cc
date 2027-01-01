@@ -226,7 +226,7 @@ VME_SUBTEST(vtmv_t_v_unconfigured) {
       : "x10", "vl", "vtype");
 }
 
-// Configure mtype/vtype and vl, then align an illegal OP-VE matmul at Slot 0
+// Configure mtype/vtype and vl, then align an illegal Zvt instruction at Slot 0
 // followed by a scalar ALU op in Slot 1 of the same 16-byte fetch packet to
 // verify Decode faults precisely without allowing Slot 1 to execute ahead of
 // the trap. Marked volatile because unmarked CSRs (mtvec, mtype, mcause, mtval,
@@ -277,6 +277,26 @@ VME_SUBTEST(vtmmu_sew16_mtwiden1_packet_trap) {
 VME_SUBTEST(vtfmm_bf16_altfmt0_packet_trap) {
   unconfigured_younger_count = RunOpVePacketTrapProbe</*kMtype=*/0x4042u, /*kVtype=*/0x008u,
                                                       ZvtMatmulFpWord(/*tile=*/0, /*alt=*/true)>();
+}
+
+// TEW=32 (SEW=8, mtwiden=3) vtzero of mt1 in Slot 0 + scalar ALU in Slot 1.
+VME_SUBTEST(vtzero_misaligned_tile_packet_trap) {
+  unconfigured_younger_count =
+      RunOpVePacketTrapProbe</*kMtype=*/0x4083u, /*kVtype=*/0x000u, ZvtVtzeroWord(/*tile=*/1)>();
+}
+
+// SEW=16 (mtwiden=2, LMUL=2) vtmv.v.t to v5 in Slot 0 + scalar ALU in Slot 1.
+VME_SUBTEST(vtmv_v_t_odd_vd_packet_trap) {
+  unconfigured_younger_count =
+      RunOpVePacketTrapProbe</*kMtype=*/0x4042u, /*kVtype=*/0x008u,
+                             ZvtWord(0x10, 31, /*rs1=*/10, 6, /*rd=*/5, kZvtOpcodeOpV)>();
+}
+
+// SEW=16 (mtwiden=2, LMUL=2) vtmv.t.v from v5 in Slot 0 + scalar ALU in Slot 1.
+VME_SUBTEST(vtmv_t_v_odd_vs2_packet_trap) {
+  unconfigured_younger_count =
+      RunOpVePacketTrapProbe</*kMtype=*/0x4042u, /*kVtype=*/0x008u,
+                             ZvtWord(0x17, /*vs2=*/5, /*rs1=*/10, 6, 0, kZvtOpcodeOpV)>();
 }
 
 // vtzero with vstart != 0 raises synchronous illegal-instruction trap

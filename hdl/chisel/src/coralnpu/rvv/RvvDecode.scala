@@ -268,6 +268,11 @@ class RvvCompressedInstruction(p: Parameters) extends Bundle {
     opcode === RvvCompressedOpcode.RVVALU && funct3() === "b101".U
   }
 
+  // OPFVV and OPFVF, including vtfmm. All of them require a valid frm.
+  def isFloatArithmetic(): Bool = {
+    opcode === RvvCompressedOpcode.RVVALU && funct3()(1, 0) === "b01".U
+  }
+
   def writesRd(): Bool = {
     (isVset() && !isMsetmtype() && !isMsetmtypei()) ||
     // OP MVV, VWXUNARY0 (all): vmv.x.s, vcpop, vfirst.

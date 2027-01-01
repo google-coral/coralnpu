@@ -43,6 +43,8 @@ module RvvFrontEnd#(parameter N = 4,
   input logic [N-1:0] inst_valid_i,
   input RVVInstruction [N-1:0] inst_data_i,
   output logic [N-1:0] inst_ready_o,
+  // Vector arithmetic that is illegal under the current vtype, mtype or frm.
+  output logic [N-1:0] inst_illegal_o,
 
   // Register file input
   input logic [(2*N)-1:0] reg_read_valid_i,
@@ -989,6 +991,14 @@ module RvvFrontEnd#(parameter N = 4,
     endcase
   endfunction
 
+  // Report illegal vector arithmetic before dispatch, so that Decode can trap it
+  // at Slot 0. Decode checks vstart and waits for pending vtype, mtype and frm
+  // updates.
+  for (genvar gi = 0; gi < N; gi++) begin : g_illegal
+    assign inst_illegal_o[gi] = (inst_data_i[gi].opcode == RVV) &&
+        !rvv_alu_is_legal_dynamic(inst_data_i[gi].bits, inst_config_state[0], '0);
+  end
+
   always_comb begin
     logic seen_trap;
     seen_trap = 1'b0;
@@ -1003,9 +1013,9 @@ module RvvFrontEnd#(parameter N = 4,
                         (inst_q[i].bits[12:11] == 2'b00);
 
       // Dynamic legality is checked here for vector arithmetic/ALU instructions (opcode == RVV).
-      // Defensive fallback: vill==1 and mtwiden==0 are trapped upstream at
-      // Slot 0 in scalar Decode.scala before dispatch, and retained here to
-      // guard the frontend/backend if RvvFrontEnd is driven directly.
+      // Defensive fallback: vill==1, mtwiden==0 and inst_illegal_o are trapped
+      // upstream at Slot 0 in scalar Decode.scala before dispatch, and retained
+      // here to guard the frontend/backend if RvvFrontEnd is driven directly.
       // Vector loads and stores (and whole-register moves) are excluded: loads/stores that
       // violate vill or dynamic legality are trapped in scalar decode to avoid hanging the scalar LSU.
       // Configuration instructions (vset*/msetmtype*/msettn) do not trap on vill.
