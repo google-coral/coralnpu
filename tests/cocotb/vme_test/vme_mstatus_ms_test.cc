@@ -516,6 +516,37 @@ VME_SUBTEST(squashed_vtdiscard_on_tile_store_fault) {
           : "t0", "x6", "x9", "x10", "x11", "vl", "vtype", "memory");
 }
 
+// Two instructions in one fetch packet with MS, FS and VS Clean (10), one of
+// which traps. The handler must see the Dirty state of an older Zvt
+// instruction and none of a younger one.
+#define ZVT_PACKET_TRAP(first, second)                                       \
+  asm volatile(                                                              \
+      "li x6, (4 << 10) | (1 << 5) | 1 \n"                                   \
+      "li x9, 0xD2 \n"                                                       \
+      ".word 0x84937057 \n" /* msetmtype x6, x9 (SEW32, LMUL4, mtwiden=1) */ \
+      "li x10, 4 \n"                                                         \
+      ".word 0x880575D7 \n" /* msettn x11, x10 */                            \
+      "li x16, 1 \n"                                                         \
+      "li t0, (2 << 29) | (2 << 13) | (3 << 11) | (2 << 9) \n"               \
+      ".balign 16 \n"                                                        \
+      "csrw mstatus, t0 \n" first " \n" second " \n" ::                      \
+          : "t0", "x6", "x9", "x10", "x11", "x16", "vl", "vtype")
+
+#define ILLEGAL_VADD "vadd.vv v9, v8, v16"  // v9 is not aligned to LMUL=4
+#define VTZERO       ".word 0x43E06057"     // vtzero mt0
+#define VTFMM        ".word 0xF2881077"     // vtfmm.tvv mt0, v8, v16
+#define MSETTK       ".word 0x88287057"     // msettk x0, x16
+
+VME_SUBTEST(vtzero_before_packet_trap) { ZVT_PACKET_TRAP(VTZERO, ILLEGAL_VADD); }
+
+VME_SUBTEST(vtfmm_before_packet_trap) { ZVT_PACKET_TRAP(VTFMM, ILLEGAL_VADD); }
+
+VME_SUBTEST(msettk_before_packet_trap) { ZVT_PACKET_TRAP(MSETTK, ILLEGAL_VADD); }
+
+VME_SUBTEST(vtzero_after_packet_trap) { ZVT_PACKET_TRAP(ILLEGAL_VADD, VTZERO); }
+
+VME_SUBTEST(vtfmm_after_packet_trap) { ZVT_PACKET_TRAP(ILLEGAL_VADD, VTFMM); }
+
 volatile test_func_t test_fn __attribute__((section(".data"))) = nullptr;
 
 int main(int argc, char **argv) {

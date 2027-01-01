@@ -2804,7 +2804,7 @@ async def core_mini_rvv_reserved_inst_test(fixture):
         count = min(num_failures, 96)
         raw = (await
                fixture.read("failures",
-                            count * 32)).view(np.uint32).reshape(count, 8)
+                            count * 36)).view(np.uint32).reshape(count, 9)
         failed_ids = []
         for row in raw:
             (
@@ -2816,12 +2816,14 @@ async def core_mini_rvv_reserved_inst_test(fixture):
                 exp_pc,
                 got_mtval,
                 exp_mtval,
+                younger,
             ) = [int(x) for x in row]
             failed_ids.append(case_id)
             logging.error(
                 f"  FAIL case {case_id}: exp_trap={exp_trap} got_trap={got_trap}"
                 f" mcause={got_mcause} mepc={hex(got_mepc)} (exp {hex(exp_pc)})"
                 f" mtval={hex(got_mtval)} (exp {hex(exp_mtval)})"
+                f" younger={younger} (exp 1)"
             )
         assert False, (
             f"{num_failures}/{num_cases} cases failed (hung={hung}):"

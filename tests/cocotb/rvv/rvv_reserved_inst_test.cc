@@ -127,6 +127,7 @@ struct FailureRecord {
   uint32_t expected_pc;
   uint32_t got_mtval;
   uint32_t expected_mtval;
+  uint32_t younger_count;
 };
 
 constexpr uint32_t kMaxFailures = 96;
@@ -209,17 +210,20 @@ struct StubCase {
   uint32_t inst_word;
 };
 
-// Declares and emits an 8-byte stub in ITCM: `<inst_word>; ret`.
+// Declares and emits a stub in ITCM: `<inst_word>; addi a3, a3, 1; ret`. The
+// younger addi shares a fetch packet with the instruction under test and must
+// execute exactly once, whether or not that instruction traps.
 #define DECLARE_STUB(ID) extern "C" void Stub##ID();
 
 #define EMIT_STUB(ID, INST_EXPR) \
   asm volatile(                  \
-      ".p2align 2 \n\t"          \
+      ".p2align 4 \n\t"          \
       ".global Stub" #ID         \
       " \n"                      \
       "Stub" #ID                 \
       ": \n\t"                   \
       ".word %0 \n\t"            \
+      "addi a3, a3, 1 \n\t"      \
       "ret \n\t"                 \
       :                          \
       : "i"(INST_EXPR));
@@ -435,7 +439,7 @@ StubCase kStubCases[] __attribute__((section(".data"))) = {
 
 void RecordResult(uint32_t case_id, bool ok, uint32_t expected_trap, uint32_t got_trap,
                   uint32_t got_mcause, uint32_t got_mepc, uint32_t expected_pc, uint32_t got_mtval,
-                  uint32_t expected_mtval) {
+                  uint32_t expected_mtval, uint32_t younger_count = 1) {
   num_cases++;
   if (ok) {
     num_passed++;
@@ -451,6 +455,7 @@ void RecordResult(uint32_t case_id, bool ok, uint32_t expected_trap, uint32_t go
     failures[idx].expected_pc    = expected_pc;
     failures[idx].got_mtval      = got_mtval;
     failures[idx].expected_mtval = expected_mtval;
+    failures[idx].younger_count  = younger_count;
   }
 }
 
@@ -499,12 +504,14 @@ __attribute__((noinline)) void RunStubCase(const StubCase &tc) {
   uintptr_t expected_pc             = reinterpret_cast<uintptr_t>(tc.stub);
   register uintptr_t r_a0 asm("a0") = reinterpret_cast<uintptr_t>(mem_buf);
   register uintptr_t r_a1 asm("a1") = 4;
+  register uintptr_t r_a3 asm("a3") = 0;
   register uintptr_t r_t3 asm("t3") = expected_pc;
   asm volatile("jalr ra, %[fn], 0"
-               : "+r"(r_a0), "+r"(r_a1)
+               : "+r"(r_a0), "+r"(r_a1), "+r"(r_a3)
                : [fn] "r"(r_t3)
-               : "ra", "t0", "t1", "t2", "t4", "t5", "t6", "a2", "a3", "a4", "a5", "a6", "a7",
-                 "memory");
+               : "ra", "t0", "t1", "t2", "t4", "t5", "t6", "a2", "a4", "a5", "a6", "a7", "memory");
+
+  uint32_t younger_count = r_a3;
 
   uint32_t got_trap   = trap_count;
   uint32_t got_mcause = trap_mcause;
@@ -520,8 +527,9 @@ __attribute__((noinline)) void RunStubCase(const StubCase &tc) {
   } else {
     ok = (got_trap == 0);
   }
+  ok = ok && (younger_count == 1);
   RecordResult(tc.case_id, ok, tc.expect_trap, got_trap, got_mcause, got_mepc,
-               static_cast<uint32_t>(expected_pc), got_mtval, tc.inst_word);
+               static_cast<uint32_t>(expected_pc), got_mtval, tc.inst_word, younger_count);
 }
 
 }  // namespace

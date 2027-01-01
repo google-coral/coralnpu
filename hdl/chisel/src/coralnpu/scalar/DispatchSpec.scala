@@ -53,6 +53,7 @@ class DispatchSpec extends AnyFreeSpec with ChiselSim {
     dut.io.rvv.foreach(_.foreach(_.ready.poke(true.B)))
     dut.io.rvvIdle.foreach(_.poke(true.B))
     dut.io.rvvQueueCapacity.foreach(_.poke(p.instructionLanes.U))
+    dut.io.rvvIllegal.foreach(_.foreach(_.poke(false.B)))
     dut.io.lsuFfLoadActive.foreach(_.poke(false.B))
     dut.io.mstatusMs.foreach(_.poke(1.U))
     dut.io.float.foreach(_.ready.poke(true.B))
@@ -406,6 +407,42 @@ class DispatchSpec extends AnyFreeSpec with ChiselSim {
         dut.io.inst(2).ready.expect(false.B)
         dut.io.rvvQueueCapacity.get.poke(2.U)
         dut.io.inst(2).ready.expect(true.B)
+      }
+
+      // Illegal vector arithmetic holds back younger lanes and traps from slot 0.
+      {
+        resetDut(dut, p)
+        dut.io.inst(0).valid.poke(true.B)
+        dut.io.inst(0).bits.inst.poke(0x93.U) // addi x1, x0, 0
+        dut.io.inst(1).valid.poke(true.B)
+        dut.io.inst(1).bits.inst.poke(0x020001d7.U) // vadd.vv v3, v0, v0
+        dut.io.inst(2).valid.poke(true.B)
+        dut.io.inst(2).bits.inst.poke(0x113.U) // addi x2, x0, 0
+        dut.io.rvvIllegal.get(1).poke(true.B)
+        dut.io.inst(0).ready.expect(true.B)
+        dut.io.inst(1).ready.expect(false.B)
+        dut.io.inst(2).ready.expect(false.B)
+        dut.io.rvvFault.get(0).expect(false.B)
+
+        dut.io.inst(0).bits.inst.poke(0x020001d7.U)
+        dut.io.rvvIllegal.get(0).poke(true.B)
+        dut.io.inst(0).ready.expect(false.B)
+        dut.io.inst(1).ready.expect(false.B)
+        dut.io.rvvFault.get(0).expect(true.B)
+      }
+
+      // Vector floating-point arithmetic waits for a CSR write that may change frm.
+      {
+        resetDut(dut, p)
+        dut.io.inst(0).valid.poke(true.B)
+        dut.io.inst(0).bits.inst.poke(0x00201073.U) // csrw frm, x0
+        dut.io.inst(0).ready.expect(true.B)
+        dut.clock.step()
+        dut.io.inst(0).bits.inst.poke(0x02001157.U) // vfadd.vv v2, v0, v0
+        dut.io.inst(0).ready.expect(false.B)
+        dut.io.rvvFault.get(0).expect(false.B)
+        dut.clock.step()
+        dut.io.inst(0).ready.expect(true.B)
       }
 
       // Vector, matrix, and float non-scalar-rd ops do not cause false scalar stalls.

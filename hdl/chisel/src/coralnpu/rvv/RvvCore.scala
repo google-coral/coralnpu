@@ -168,6 +168,7 @@ object GenerateCoreShimSource {
         |    output [${xlenMinus1}:0] configMtype,
         |    output logic rvv_idle,
         |    output logic [3:0] queue_capacity,
+        |    output logic [${instructionLanes - 1}:0] inst_illegal,
         |""".stripMargin
     if (p.enableVme) {
       for (i <- 0 until instructionLanes) {
@@ -476,6 +477,7 @@ object GenerateCoreShimSource {
         |      .vme_mtype_tag_o(vme_mtype_tag_o),
         |      .rvv_idle(rvv_idle),
         |      .queue_capacity(queue_capacity),
+        |      .inst_illegal(inst_illegal),
         |      .rd_valid_rob2rt_o(rd_valid_rob2rt_o),
         |      .rd_rob2rt_o(rd_rob2rt_o),
         |      .trap_valid_o(trap_valid),
@@ -770,6 +772,7 @@ class RvvCoreWrapper(p: Parameters)
     val rvv_idle     = Output(Bool())
 
     val queue_capacity = Output(UInt(4.W))
+    val inst_illegal   = Output(UInt(p.instructionLanes.W))
 
     val vmeMtypeWb = Option.when(p.enableVme)(
       Vec(p.instructionLanes, Valid(new MtypeWriteDataIO(p)))
@@ -1071,6 +1074,7 @@ class RvvCoreShim(p: Parameters) extends Module {
   }
   io.rvv_idle       := rvvCoreWrapper.io.rvv_idle
   io.queue_capacity := rvvCoreWrapper.io.queue_capacity
+  io.inst_illegal   := rvvCoreWrapper.io.inst_illegal.asBools
 
   val vstart_wdata = MuxCase(
     vstart,

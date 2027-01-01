@@ -699,6 +699,9 @@ async def vme_mtwiden_test(fixture):
         "vtmmu_sew16_odd_vs2_packet_trap",
         "vtmmu_sew16_mtwiden1_packet_trap",
         "vtfmm_bf16_altfmt0_packet_trap",
+        "vtzero_misaligned_tile_packet_trap",
+        "vtmv_v_t_odd_vd_packet_trap",
+        "vtmv_t_v_odd_vs2_packet_trap",
         "vtzero_nonzero_vstart_packet_trap",
         "vtdiscard_nonzero_vstart_packet_trap",
     ]
@@ -726,6 +729,9 @@ async def vme_mtwiden_test(fixture):
         "vtmmu_sew16_odd_vs2_packet_trap",
         "vtmmu_sew16_mtwiden1_packet_trap",
         "vtfmm_bf16_altfmt0_packet_trap",
+        "vtzero_misaligned_tile_packet_trap",
+        "vtmv_v_t_odd_vd_packet_trap",
+        "vtmv_t_v_odd_vs2_packet_trap",
         "vtzero_nonzero_vstart_packet_trap",
         "vtdiscard_nonzero_vstart_packet_trap",
     }
@@ -1613,6 +1619,15 @@ async def vme_mstatus_ms_test(fixture):
         "vill1_vtdiscard",
     ]
 
+    # (MS, FS, VS, SD) in the handler. All fields are Clean (2) before the packet.
+    packet_trap_cases = {
+        "vtzero_before_packet_trap": (3, 2, 3, 1),
+        "vtfmm_before_packet_trap": (3, 3, 3, 1),
+        "msettk_before_packet_trap": (2, 2, 3, 1),
+        "vtzero_after_packet_trap": (2, 2, 2, 0),
+        "vtfmm_after_packet_trap": (2, 2, 2, 0),
+    }
+
     await fixture.load_elf_and_lookup_symbols(
         elf_path,
         [
@@ -1628,7 +1643,7 @@ async def vme_mstatus_ms_test(fixture):
             "squashed_vtdiscard_on_lsu_fault",
             "squashed_vtdiscard_on_vec_store_fault",
             "squashed_vtdiscard_on_tile_store_fault",
-        ] + ms_off_trap_tests,
+        ] + ms_off_trap_tests + list(packet_trap_cases),
     )
 
     # 1. Verify MS == Off illegal instruction trap behavior
@@ -1831,6 +1846,31 @@ async def vme_mstatus_ms_test(fixture):
 
     assert not squashed_failures, "Squashed vtdiscard failures:\n  " + "\n  ".join(
         squashed_failures
+    )
+
+    # 5. Verify the handler's view after a trap in the same packet as a Zvt instruction
+    packet_failures = []
+    for name, expected in packet_trap_cases.items():
+        await fixture.write_ptr("test_fn", name)
+        await fixture.run_to_halt()
+
+        trap_count_val = await fixture.read_word("trap_count")
+        last_mcause_val = await fixture.read_word("last_mcause")
+        w = await fixture.read_word("last_mstatus")
+        got = ((w >> 29) & 3, (w >> 13) & 3, (w >> 9) & 3, (w >> 31) & 1)
+        logging.info(
+            f"[{name}] mstatus=0x{w:08x} (MS,FS,VS,SD)={got}, expected {expected}"
+        )
+        assert not fixture.fault(), f"[{name}] Core faulted unexpectedly"
+        assert trap_count_val == 1, f"[{name}] Expected 1 trap, got {trap_count_val}"
+        assert last_mcause_val == 2, f"[{name}] Expected mcause=2, got {last_mcause_val}"
+        if got != expected:
+            packet_failures.append(
+                f"{name}: expected (MS,FS,VS,SD)={expected}, got {got}"
+            )
+
+    assert not packet_failures, "Packet trap failures:\n  " + "\n  ".join(
+        packet_failures
     )
 
     logging.info("✓ mstatus.MS, VS, and FS transitions verified successfully")

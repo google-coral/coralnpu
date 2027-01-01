@@ -384,6 +384,7 @@ class Dispatch(p: Parameters) extends Module {
     val rvvState         = Option.when(p.enableRvv)(Input(Valid(new RvvConfigState(p))))
     val rvvIdle          = Option.when(p.enableRvv)(Input(Bool()))
     val rvvQueueCapacity = Option.when(p.enableRvv)(Input(UInt(4.W)))
+    val rvvIllegal       = Option.when(p.enableRvv)(Input(Vec(p.instructionLanes, Bool())))
     val lsuFfLoadActive  = Option.when(p.enableRvv)(Input(Bool()))
     val mstatusMs        = Option.when(p.enableVme)(Input(UInt(2.W)))
     val vmeDiscard       = Option.when(p.enableVme)(Output(Bool()))
@@ -610,8 +611,9 @@ class DispatchV2(p: Parameters) extends Dispatch(p) {
     Seq.fill(p.instructionLanes)(false.B)
   }
 
-  // CSR writes update frm in Csr one cycle after io.csr.valid; hold vtfmm for
-  // that cycle so isLegalVtxmmDynamic does not evaluate against a stale csrFrm.
+  // CSR writes update frm in Csr one cycle after io.csr.valid; hold vector
+  // floating-point arithmetic for that cycle so its legality is not evaluated
+  // against a stale frm.
   val csrInFlight = RegNext(io.csr.valid, false.B)
 
   // ---------------------------------------------------------------------------
@@ -644,7 +646,6 @@ class DispatchV2(p: Parameters) extends Dispatch(p) {
         dRvv.valid && (
           (dRvv.bits.requiresValidMtwiden() &&
             (vtypeMtwidenInvalid(i) || !io.rvvState.get.bits.mtwiden.get.orR)) ||
-            (dRvv.bits.isVtfmm() && csrInFlight) ||
             !isVtxmmLegal
         )
       } else {
@@ -657,7 +658,11 @@ class DispatchV2(p: Parameters) extends Dispatch(p) {
         io.rvvState.get.bits.mtwiden.getOrElse(0.U)
       )
       val invalidLsu = dRvv.valid && dRvv.bits.isLoadStore() && !configInvalid(i) && !isLsuLegal
-      !invalidVill && !invalidVme && !invalidLsu
+      // RvvFrontEnd judges register groups, overlaps, SEW and frm of vector
+      // arithmetic. Its own trap comes one cycle too late for this packet.
+      val invalidArithmetic = reqVillClear &&
+        (io.rvvIllegal.get(i) || (dRvv.bits.isFloatArithmetic() && csrInFlight))
+      !invalidVill && !invalidVme && !invalidLsu && !invalidArithmetic
     })
   } else {
     Seq.fill(p.instructionLanes)(true.B)
