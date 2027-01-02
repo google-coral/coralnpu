@@ -127,6 +127,47 @@ module i2c_master_tb;
     repeat (2) @(posedge clk);
   endtask
 
+  // Reads CLK_DIV and CTRL for two hosts. The second request waits on channel A
+  // while the first one is answered. Each answer must name its own request.
+  task automatic tl_read_two_hosts(output int errors);
+    logic [7:0] sources[2] = '{8'h11, 8'h22};
+    logic [31:0] addrs[2] = '{32'h018, 32'h008};  // CLK_DIV, CTRL
+    logic [31:0] expected[2] = '{32'h8, 32'h1};
+    int sent = 0;
+    int answered = 0;
+    errors = 0;
+    @(posedge clk);
+    #1;
+    tl_h2d.a_opcode = Get;
+    tl_h2d.a_mask   = 4'hF;
+    tl_h2d.a_size   = 2;
+    tl_h2d.d_ready  = 1;
+    while (answered < 2) begin
+      tl_h2d.a_valid = sent < 2;
+      if (sent < 2) begin
+        tl_h2d.a_source  = top_pkg::TL_AIW'(sources[sent]);
+        tl_h2d.a_address = addrs[sent];
+      end
+      #1;
+      if (tl_d2h.d_valid) begin
+        if (tl_d2h.d_source != top_pkg::TL_AIW'(sources[answered]) ||
+            tl_d2h.d_data != expected[answered]) begin
+          $display("[%0d] Answer %0d: source 0x%h data 0x%h (Expected 0x%h, 0x%h)", cycles,
+                   answered, tl_d2h.d_source, tl_d2h.d_data, sources[answered], expected[answered]);
+          errors++;
+        end
+        answered++;
+      end
+      if (tl_h2d.a_valid && tl_d2h.a_ready) sent++;
+      @(posedge clk);
+      #1;
+    end
+    tl_h2d.a_valid  = 0;
+    tl_h2d.a_source = '0;
+    tl_h2d.d_ready  = 0;
+    repeat (2) @(posedge clk);
+  endtask
+
   task automatic wait_idle();
     logic [31:0] status;
     int count = 0;
@@ -247,6 +288,11 @@ module i2c_master_tb;
     // Configure and Enable Master
     tl_write(32'h018, 32'h8);  // CLK_DIV
     tl_write(32'h008, 32'h1);  // CTRL (enable)
+
+    // Two hosts share the registers
+    tl_read_two_hosts(err_count);
+    if (err_count == 0) $display("Two Hosts PASSED");
+    else $display("Two Hosts FAILED with %0d errors", err_count);
 
     // Transaction 1: Write 0xDE to Slave Register 2
     $display("[%0d] Writing 0xDE to Slave Reg 2", cycles);
