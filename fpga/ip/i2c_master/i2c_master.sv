@@ -54,6 +54,8 @@ module i2c_master
   logic tl_d_valid, tl_d_error;
   tl_d_op_e tl_d_opcode;
   logic [top_pkg::TL_DW-1:0] tl_d_data;
+  logic [top_pkg::TL_SZW-1:0] tl_d_size;
+  logic [top_pkg::TL_AIW-1:0] tl_d_source;
 
   logic rx_fifo_clr;
 
@@ -64,8 +66,8 @@ module i2c_master
   assign tl_o.d_data = tl_d_data;
   assign tl_o.d_error = tl_d_error | intg_error_i;
   assign tl_o.d_param = 3'h0;
-  assign tl_o.d_size = tl_i.a_size;
-  assign tl_o.d_source = tl_i.a_source;
+  assign tl_o.d_size = tl_d_size;
+  assign tl_o.d_source = tl_d_source;
   assign tl_o.d_sink = 1'b0;
   assign tl_o.d_user = '0;
 
@@ -79,6 +81,8 @@ module i2c_master
       tl_d_opcode <= AccessAck;
       tl_d_data <= 0;
       tl_d_error <= 0;
+      tl_d_size <= 0;
+      tl_d_source <= 0;
       reg_intr_state <= 0;
       reg_intr_enable <= 0;
       reg_ctrl <= 0;
@@ -94,8 +98,10 @@ module i2c_master
       if (fifo_empty && state == StIdle && reg_ctrl[0]) reg_intr_state[0] <= 1'b1;
 
       if (tl_i.a_valid && tl_o.a_ready) begin
-        tl_d_valid <= 1;
-        tl_d_error <= 0;
+        tl_d_valid  <= 1;
+        tl_d_error  <= 0;
+        tl_d_size   <= tl_i.a_size;
+        tl_d_source <= tl_i.a_source;
         if (intg_error_i) begin
           tl_d_opcode <= (tl_i.a_opcode == Get) ? AccessAckData : AccessAck;
           tl_d_data   <= 32'hFFFFFFFF;
